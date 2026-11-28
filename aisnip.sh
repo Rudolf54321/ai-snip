@@ -1,10 +1,15 @@
 #!/bin/bash
-# AI Snip 1.2 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 1.3 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
 mkdir -p aisnip
 cd aisnip
+
+mkdir -p "$(dirname "VERSION")"
+cat > 'VERSION' <<'AISNIP_EOF'
+1.3
+AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
 cat > 'app/build.gradle.kts' <<'AISNIP_EOF'
@@ -15,6 +20,7 @@ plugins {
 }
 
 val runNr = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+val appVersion = rootProject.file("VERSION").readText().trim()
 val repo = System.getenv("GITHUB_REPOSITORY") ?: ""
 val ks = rootProject.file("release.jks")
 
@@ -26,7 +32,7 @@ android {
         minSdk = 31
         targetSdk = 35
         versionCode = runNr
-        versionName = "1.0.$runNr"
+        versionName = appVersion
         buildConfigField("String", "REPO", "\"$repo\"")
     }
     signingConfigs {
@@ -503,7 +509,7 @@ object Alarm {
     fun planen(ctx: Context) {
         try {
             val wm = WorkManager.getInstance(ctx)
-            if (Einst.alarmAn) {
+            if (Einst.alarmAn || Einst.eilAlarm) {
                 val req = PeriodicWorkRequestBuilder<AlarmWorker>(1, TimeUnit.HOURS)
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                     .build()
@@ -538,7 +544,13 @@ object Alarm {
         treffer.take(6).forEach { stil.addLine("${it.quelle}: ${it.titel}") }
         val n = NotificationCompat.Builder(ctx, KANAL)
             .setSmallIcon(R.drawable.ic_tile)
-            .setContentTitle(if (treffer.size == 1) "AI Snip: 1 neuer Treffer" else "AI Snip: ${treffer.size} neue Treffer")
+            .setContentTitle(
+                when {
+                    treffer.any { Feeds.istEil(it) } -> "🔴 Eilmeldung"
+                    treffer.size == 1 -> "AI Snip: 1 neuer Treffer"
+                    else -> "AI Snip: ${treffer.size} neue Treffer"
+                }
+            )
             .setContentText(treffer.first().titel)
             .setStyle(stil)
             .setContentIntent(pi)
@@ -554,10 +566,11 @@ object Alarm {
 
 class AlarmWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
-        if (!Einst.alarmAn) return Result.success()
+        if (!Einst.alarmAn && !Einst.eilAlarm) return Result.success()
         return try {
             val neu = Feeds.aktualisieren(applicationContext)
-            Alarm.melden(applicationContext, neu.filter { Feeds.istAlarm(it) })
+            val treffer = neu.filter { (Einst.alarmAn && Feeds.istAlarm(it)) || (Einst.eilAlarm && Feeds.istEil(it)) }
+            Alarm.melden(applicationContext, treffer)
             Result.success()
         } catch (e: Exception) {
             DevLog.log("E812", "Stichwort-Prüfung fehlgeschlagen", e)
@@ -578,7 +591,7 @@ class App : Application() {
         super.onCreate()
         DevLog.init(this)
         Einst.init(this)
-        if (Einst.alarmAn) Alarm.planen(this)
+        if (Einst.alarmAn || Einst.eilAlarm) Alarm.planen(this)
         val standard = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             DevLog.log("E900", "Absturz in Thread ${t.name}", e)
@@ -634,11 +647,23 @@ object ArtikelLeser {
         url
     }
 
-    fun ohneHtml(s: String): String =
-        Html.fromHtml(s, Html.FROM_HTML_MODE_LEGACY).toString()
-            .replace("￼", "")
+    fun ohneHtml(s: String): String {
+        var t = s
+        // Manche Feeds (z. B. Tagesschau) sind doppelt kodiert: bei Bedarf zweimal dekodieren
+        repeat(2) {
+            if (Regex("<[a-zA-Z/!]|&[a-zA-Z#0-9]+;").containsMatchIn(t)) {
+                t = Html.fromHtml(t, Html.FROM_HTML_MODE_LEGACY).toString()
+            }
+        }
+        return t.replace("\uFFFC", "")
             .replace(Regex("[ \\t\\u00A0]+"), " ")
             .trim()
+    }
+
+    /** Wandelt kodierte HTML-Zeichen zurück (&lt;img … → <img …). */
+    fun entkodieren(s: String): String = s
+        .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#34;", "\"")
+        .replace("&#39;", "'").replace("&apos;", "'").replace("&amp;", "&")
 
     suspend fun lade(url: String): ArtikelText = withContext(Dispatchers.IO) {
         if (host(url).contains("news.google.")) {
@@ -716,7 +741,7 @@ object Backup {
         }
         val db = Db.get(ctx)
         val quellen = JSONArray()
-        db.quellen().forEach { quellen.put(JSONObject().put("url", it.url).put("name", it.name).put("aktiv", it.aktiv)) }
+        db.quellen().forEach { quellen.put(JSONObject().put("url", it.url).put("name", it.name).put("aktiv", it.aktiv).put("fav", it.fav)) }
         val apps = JSONArray()
         db.apps().forEach { apps.put(JSONObject().put("pkg", it.pkg).put("label", it.label).put("an", it.enabled)) }
         return JSONObject()
@@ -753,6 +778,7 @@ object Backup {
             val q = quellen.getJSONObject(i)
             db.quelleSpeichere(q.getString("url"), q.getString("name"))
             if (!q.optBoolean("aktiv", true)) db.quelleAktiv(q.getString("url"), false)
+            if (q.optBoolean("fav", false)) db.quelleFav(q.getString("url"), true)
         }
         val apps = o.optJSONArray("apps") ?: JSONArray()
         for (i in 0 until apps.length()) {
@@ -997,9 +1023,9 @@ fun BildVollbild(url: String, titel: String, onClose: () -> Unit) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent)))
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent)))
                     .statusBarsPadding()
-                    .padding(8.dp)
+                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 16.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -1008,19 +1034,7 @@ fun BildVollbild(url: String, titel: String, onClose: () -> Unit) {
                     )
                     IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Schließen", tint = Color.White) }
                 }
-            }
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
-                    .navigationBarsPadding()
-                    .padding(start = 12.dp, end = 12.dp, top = 24.dp, bottom = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                val m = meldung
-                if (m != null) Text(m, color = Color.White, style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(onClick = {
                         scope.launch {
                             val b = ladeBitmap(ctx, url)
@@ -1030,10 +1044,12 @@ fun BildVollbild(url: String, titel: String, onClose: () -> Unit) {
                     OutlinedButton(onClick = {
                         scope.launch {
                             val b = ladeBitmap(ctx, url)
-                            meldung = if (b != null && speichereBild(ctx, b)) "In Galerie gespeichert (Bilder/AI Snip)" else "E480: Speichern fehlgeschlagen"
+                            meldung = if (b != null && speichereBild(ctx, b)) "Gespeichert (Bilder/AI Snip)" else "E480: Speichern fehlgeschlagen"
                         }
                     }) { Text("Speichern", color = Color.White) }
                 }
+                val m = meldung
+                if (m != null) Text(m, color = Color.White, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -1117,7 +1133,7 @@ data class VerlaufEintrag(val id: Long, val url: String, val titel: String, val 
 
 data class Merk(val url: String, val titel: String, val quelle: String, val ts: Long, val bild: String = "")
 
-data class Quelle(val url: String, val name: String, val aktiv: Boolean)
+data class Quelle(val url: String, val name: String, val aktiv: Boolean, val fav: Boolean = false)
 
 data class FeedArtikel(
     val link: String,
@@ -1128,7 +1144,8 @@ data class FeedArtikel(
     val gelesen: Boolean = false,
     val bild: String = "",
     val herkunft: String = "",
-    val herkunftUrl: String = ""
+    val herkunftUrl: String = "",
+    val video: Boolean = false
 ) {
     val istGoogle: Boolean get() = link.contains("news.google.")
     val anzeige: String get() = herkunft.ifBlank { quelle }
@@ -1155,7 +1172,7 @@ object Bekannt {
 fun sha(s: String): String =
     MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 3) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 4) {
 
     companion object {
         @Volatile
@@ -1174,17 +1191,27 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             tabellenV2(db)
-        } else if (oldVersion < 3) {
-            db.execSQL("ALTER TABLE feed ADD COLUMN herkunft TEXT DEFAULT ''")
-            db.execSQL("ALTER TABLE feed ADD COLUMN herkunft_url TEXT DEFAULT ''")
+        } else {
+            if (oldVersion < 3) {
+                db.execSQL("ALTER TABLE feed ADD COLUMN herkunft TEXT DEFAULT ''")
+                db.execSQL("ALTER TABLE feed ADD COLUMN herkunft_url TEXT DEFAULT ''")
+            }
+            if (oldVersion < 4) {
+                db.execSQL("ALTER TABLE quellen ADD COLUMN fav INTEGER DEFAULT 0")
+                db.execSQL("ALTER TABLE feed ADD COLUMN video INTEGER DEFAULT 0")
+            }
+        }
+        if (oldVersion < 4) {
+            // Alte Google-News-Einträge ohne echte Quelle aufräumen
+            db.execSQL("DELETE FROM feed WHERE link LIKE '%news.google.%' AND (herkunft IS NULL OR herkunft = '')")
         }
     }
 
     private fun tabellenV2(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS verlauf(id INTEGER PRIMARY KEY AUTOINCREMENT, schluessel TEXT UNIQUE, url TEXT, titel TEXT, quelle TEXT, text TEXT, ts INTEGER)")
         db.execSQL("CREATE TABLE IF NOT EXISTS merk(url TEXT PRIMARY KEY, titel TEXT, quelle TEXT, ts INTEGER, bild TEXT DEFAULT '')")
-        db.execSQL("CREATE TABLE IF NOT EXISTS quellen(url TEXT PRIMARY KEY, name TEXT, aktiv INTEGER)")
-        db.execSQL("CREATE TABLE IF NOT EXISTS feed(link TEXT PRIMARY KEY, titel TEXT, quelle TEXT, beschreibung TEXT, ts INTEGER, gelesen INTEGER DEFAULT 0, bild TEXT DEFAULT '', herkunft TEXT DEFAULT '', herkunft_url TEXT DEFAULT '')")
+        db.execSQL("CREATE TABLE IF NOT EXISTS quellen(url TEXT PRIMARY KEY, name TEXT, aktiv INTEGER, fav INTEGER DEFAULT 0)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS feed(link TEXT PRIMARY KEY, titel TEXT, quelle TEXT, beschreibung TEXT, ts INTEGER, gelesen INTEGER DEFAULT 0, bild TEXT DEFAULT '', herkunft TEXT DEFAULT '', herkunft_url TEXT DEFAULT '', video INTEGER DEFAULT 0)")
     }
 
     fun insertMsg(m: Msg, schluessel: String): Boolean {
@@ -1307,15 +1334,22 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
     // ---------- Quellen & Feed ----------
     fun quellen(): List<Quelle> {
         val out = mutableListOf<Quelle>()
-        readableDatabase.rawQuery("SELECT url, name, aktiv FROM quellen ORDER BY name", null).use { c ->
-            while (c.moveToNext()) out += Quelle(c.getString(0), c.getString(1), c.getInt(2) == 1)
+        readableDatabase.rawQuery("SELECT url, name, aktiv, fav FROM quellen ORDER BY fav DESC, name", null).use { c ->
+            while (c.moveToNext()) out += Quelle(c.getString(0), c.getString(1), c.getInt(2) == 1, c.getInt(3) == 1)
         }
         return out
     }
 
     fun quelleSpeichere(url: String, name: String) {
         val cv = ContentValues().apply { put("url", url); put("name", name); put("aktiv", 1) }
-        writableDatabase.insertWithOnConflict("quellen", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        if (writableDatabase.insertWithOnConflict("quellen", null, cv, SQLiteDatabase.CONFLICT_IGNORE) == -1L) {
+            writableDatabase.update("quellen", ContentValues().apply { put("name", name); put("aktiv", 1) }, "url = ?", arrayOf(url))
+        }
+        Live.rev++
+    }
+
+    fun quelleFav(url: String, fav: Boolean) {
+        writableDatabase.update("quellen", ContentValues().apply { put("fav", if (fav) 1 else 0) }, "url = ?", arrayOf(url))
         Live.rev++
     }
 
@@ -1334,7 +1368,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         val cv = ContentValues().apply {
             put("link", a.link); put("titel", a.titel); put("quelle", a.quelle)
             put("beschreibung", a.beschreibung); put("ts", a.ts); put("gelesen", 0); put("bild", a.bild)
-            put("herkunft", a.herkunft); put("herkunft_url", a.herkunftUrl)
+            put("herkunft", a.herkunft); put("herkunft_url", a.herkunftUrl); put("video", if (a.video) 1 else 0)
         }
         return writableDatabase.insertWithOnConflict("feed", null, cv, SQLiteDatabase.CONFLICT_IGNORE) != -1L
     }
@@ -1342,12 +1376,12 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
     fun feed(limit: Int = 500): List<FeedArtikel> {
         val out = mutableListOf<FeedArtikel>()
         readableDatabase.rawQuery(
-            "SELECT link, titel, quelle, beschreibung, ts, gelesen, bild, herkunft, herkunft_url FROM feed ORDER BY ts DESC LIMIT ?", arrayOf(limit.toString())
+            "SELECT link, titel, quelle, beschreibung, ts, gelesen, bild, herkunft, herkunft_url, video FROM feed ORDER BY ts DESC LIMIT ?", arrayOf(limit.toString())
         ).use { c ->
             while (c.moveToNext()) {
                 out += FeedArtikel(
                     c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), c.getInt(5) == 1,
-                    c.getString(6) ?: "", c.getString(7) ?: "", c.getString(8) ?: ""
+                    c.getString(6) ?: "", c.getString(7) ?: "", c.getString(8) ?: "", c.getInt(9) == 1
                 )
             }
         }
@@ -1647,6 +1681,8 @@ object Einst {
     var letzteAktualisierung by LongP("letzte_akt", 0L)
     var bilder by StrP("bilder", "immer")
     var stil by StrP("stil", "gemischt")
+    var eilAlarm by BoolP("eil_alarm", false)
+    var bewegterHg by BoolP("parallax", true)
     var tempo by FloatP("tempo", 1f)
     var stimme by StrP("stimme", "")
     var kartenFormat by StrP("karte_format", "quadrat")
@@ -1785,7 +1821,37 @@ object Feeds {
         return kopf.contains("<rss") || kopf.contains("<feed") || kopf.contains("<rdf:rdf")
     }
 
-    /** Findet zu einer Eingabe (Webseite oder Feed-Link) den Feed. Gibt (Feed-Adresse, Name) zurück. */
+    private fun istSitemap(s: String): Boolean {
+        val kopf = s.take(3000).lowercase()
+        return kopf.contains("<urlset") || kopf.contains("<sitemapindex")
+    }
+
+    /** Folgt einem Sitemap-Index zur News-Sitemap. Gibt (Adresse, Inhalt) einer News-Sitemap zurück oder null. */
+    private fun newsSitemap(url: String, inhalt: String, tiefe: Int = 0): Pair<String, String>? {
+        if (inhalt.contains("<urlset", ignoreCase = true)) {
+            return if (inhalt.contains("news:", ignoreCase = true) || inhalt.contains("<lastmod", ignoreCase = true)) url to inhalt else null
+        }
+        if (tiefe > 1 || !inhalt.contains("<sitemapindex", ignoreCase = true)) return null
+        val locs = Regex("<loc>\\s*(?:<!\\[CDATA\\[)?([^<\\]]+)", RegexOption.IGNORE_CASE).findAll(inhalt).map { it.groupValues[1].trim() }.toList()
+        val bevorzugt = locs.filter { it.contains("news", ignoreCase = true) } + locs.take(2)
+        for (l in bevorzugt.distinct().take(4)) {
+            try {
+                val (_, t) = Net.get(l, "E461")
+                newsSitemap(l, t, tiefe + 1)?.let { return it }
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    /** Google-News-Ersatz für Seiten ohne eigenen Feed. */
+    fun googleSeite(adresse: String): String =
+        "https://news.google.com/rss/search?q=" + URLEncoder.encode("site:" + ArtikelLeser.host(adresse), "UTF-8") + "&hl=de&gl=DE&ceid=DE:de"
+
+    /**
+     * Findet zu einer Eingabe (Webseite oder Feed-Link) einen Feed: RSS/Atom → weitere Pfade → News-Sitemap.
+     * Wirft E462, wenn nichts gefunden wurde (dann kann Google News als Ausweg angeboten werden).
+     */
     suspend fun hinzufuegen(ctx: Context, eingabe: String, name: String? = null): String = withContext(Dispatchers.IO) {
         var u = eingabe.trim()
         if (u.isEmpty()) throw AiFehler("E461", "Bitte eine Adresse eingeben")
@@ -1793,7 +1859,7 @@ object Feeds {
         val (endUrl, inhalt) = Net.get(u, "E461")
         var feedUrl: String? = null
         var feedInhalt: String? = null
-        if (istFeed(inhalt)) {
+        if (istFeed(inhalt) || istSitemap(inhalt)) {
             feedUrl = u
             feedInhalt = inhalt
         } else {
@@ -1803,9 +1869,12 @@ object Feeds {
             ).findAll(inhalt).mapNotNull {
                 Regex("href=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).find(it.value)?.groupValues?.get(1)
             }.toList()
-            val kandidaten = treffer.map { URL(URL(endUrl), it.replace("&amp;", "&")).toString() } +
-                listOf("/feed", "/rss", "/rss.xml", "/feed.xml", "/index.rss", "/feeds/latest.rss", "/feed/")
-                    .map { URL(URL(endUrl), it).toString() }
+            val pfade = listOf(
+                "/feed", "/rss", "/rss.xml", "/feed.xml", "/index.rss", "/feeds/latest.rss", "/feed/", "/rss/",
+                "/feed/rss", "/atom.xml", "/index.xml", "/rss.php", "/feeds/all.rss", "/rss/news.xml"
+            )
+            val kandidaten = (treffer.map { URL(URL(endUrl), it.replace("&amp;", "&")).toString() } +
+                pfade.map { URL(URL(endUrl), it).toString() }).distinct()
             for (k in kandidaten) {
                 try {
                     val (_, t) = Net.get(k, "E461")
@@ -1817,14 +1886,45 @@ object Feeds {
                 } catch (_: AiFehler) {
                 }
             }
+            // Ersatz: News-Sitemap (über robots.txt oder typische Pfade)
+            if (feedUrl == null) {
+                val robots = try {
+                    Net.get(URL(URL(endUrl), "/robots.txt").toString(), "E461").second
+                } catch (_: Exception) {
+                    ""
+                }
+                val ausRobots = Regex("(?im)^\\s*sitemap:\\s*(\\S+)").findAll(robots).map { it.groupValues[1] }.toList()
+                val sitemapKandidaten = (ausRobots.sortedByDescending { it.contains("news", ignoreCase = true) } +
+                    listOf("/news-sitemap.xml", "/sitemap-news.xml", "/sitemap_news.xml", "/news_sitemap.xml", "/sitemaps/news.xml")
+                        .map { URL(URL(endUrl), it).toString() }).distinct().take(8)
+                for (k in sitemapKandidaten) {
+                    try {
+                        val (_, t) = Net.get(k, "E461")
+                        val ns = newsSitemap(k, t)
+                        if (ns != null) {
+                            feedUrl = ns.first
+                            feedInhalt = ns.second
+                            break
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
         }
         if (feedUrl == null || feedInhalt == null) {
-            throw AiFehler("E461", "Auf dieser Seite wurde kein News-Feed gefunden")
+            throw AiFehler("E462", "Diese Seite bietet keinen eigenen News-Feed an")
         }
-        val (kanal, _) = parse(feedInhalt, "")
-        val anzeige = name ?: kanal?.takeIf { it.isNotBlank() }?.take(40) ?: ArtikelLeser.host(feedUrl)
+        val kanal = if (istSitemap(feedInhalt)) null else parse(feedInhalt, "").first
+        val anzeige = name ?: kanal?.takeIf { it.isNotBlank() }?.take(40) ?: ArtikelLeser.host(endUrl)
         Db.get(ctx).quelleSpeichere(feedUrl, anzeige)
         anzeige
+    }
+
+    /** Fügt eine Seite ohne eigenen Feed über die Google-News-Suche hinzu. */
+    fun ueberGoogle(ctx: Context, adresse: String, name: String): String {
+        val n = "$name (via Google)"
+        Db.get(ctx).quelleSpeichere(googleSeite(adresse), n)
+        return n
     }
 
     /** Lädt alle aktiven Quellen neu. Gibt die neu hinzugekommenen Artikel zurück. */
@@ -1833,8 +1933,8 @@ object Feeds {
         val neu = mutableListOf<FeedArtikel>()
         for (q in db.quellen().filter { it.aktiv }) {
             try {
-                val (_, xml) = Net.get(q.url, "E460")
-                val (_, artikel) = parse(xml, q.name)
+                val (_, inhalt) = Net.get(q.url, "E460")
+                val artikel = if (istSitemap(inhalt)) parseSitemap(inhalt, q.name) else parse(inhalt, q.name).second
                 for (a in artikel) if (db.feedEinfuegen(a)) neu += a
             } catch (e: Exception) {
                 DevLog.log("E460", "Feed „${q.name}“ nicht lesbar: ${e.message}")
@@ -1845,6 +1945,37 @@ object Feeds {
         Live.rev++
         neu
     }
+
+    /** Liest eine News-Sitemap wie einen Feed (Titel, Datum, Bild). */
+    fun parseSitemap(xml: String, quelle: String): List<FeedArtikel> {
+        val jetzt = System.currentTimeMillis()
+        val out = mutableListOf<FeedArtikel>()
+        fun feld(block: String, name: String): String? =
+            Regex("<$name[^>]*>\\s*(?:<!\\[CDATA\\[)?(.*?)(?:]]>)?\\s*</$name>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                .find(block)?.groupValues?.get(1)?.trim()
+        Regex("<url>(.*?)</url>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).findAll(xml).take(120).forEachIndexed { i, m ->
+            val b = m.groupValues[1]
+            val loc = feld(b, "loc") ?: return@forEachIndexed
+            val titel = feld(b, "news:title") ?: feld(b, "image:title") ?: return@forEachIndexed
+            val datum = feld(b, "news:publication_date") ?: feld(b, "lastmod") ?: ""
+            val bild = feld(b, "image:loc") ?: ""
+            out += FeedArtikel(
+                link = loc, titel = ArtikelLeser.ohneHtml(titel), quelle = quelle, beschreibung = "",
+                ts = datum(datum, jetzt - i * 60_000L), bild = if (bild.startsWith("http")) bild else "",
+                video = istVideo(loc, "")
+            )
+        }
+        return out
+    }
+
+    private val VIDEO = Regex("/video|/videos/|/mediathek|/multimedia/video|_20_uhr|tagesthemen/|/sendung|/podcast", RegexOption.IGNORE_CASE)
+
+    fun istVideo(link: String, typ: String): Boolean = typ.contains("video", ignoreCase = true) || VIDEO.containsMatchIn(link)
+
+    private val EIL = Regex("eilmeldung|\\beil\\s*[:+]|\\+\\+\\+|breaking", RegexOption.IGNORE_CASE)
+
+    fun istEil(a: FeedArtikel): Boolean =
+        !a.gelesen && EIL.containsMatchIn(a.titel) && System.currentTimeMillis() - a.ts < 6 * 3_600_000L
 
     private fun woerter(s: String) = s.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
@@ -1869,12 +2000,34 @@ object Feeds {
     fun abonniert(ctx: Context): Set<String> =
         Db.get(ctx).quellen().filter { !it.url.contains("news.google.") }.map { domain(it.url) }.toSet()
 
+    /** Mischt nach Zeit, aber höchstens 2 Artikel derselben Quelle direkt hintereinander. */
+    fun mischen(liste: List<FeedArtikel>): List<FeedArtikel> {
+        val rest = liste.sortedByDescending { it.ts }.toMutableList()
+        val out = mutableListOf<FeedArtikel>()
+        while (rest.isNotEmpty()) {
+            val letzte = out.takeLast(2).map { it.anzeige }
+            val gesperrt = letzte.size == 2 && letzte[0] == letzte[1]
+            val idx = if (gesperrt) rest.take(8).indexOfFirst { it.anzeige != letzte[1] } else 0
+            out += rest.removeAt(if (idx < 0) 0 else idx)
+        }
+        return out
+    }
+
+    fun favoriten(ctx: Context): Set<String> = Db.get(ctx).quellen().filter { it.fav }.map { it.name }.toSet()
+
+    /** Reihenfolge: Eilmeldungen → neue Favoriten-Artikel (24 h) → Rest, jeweils gemischt. */
     fun liste(ctx: Context): List<FeedArtikel> {
         val abo = abonniert(ctx)
-        return Db.get(ctx).feed().filter { a ->
+        val fav = favoriten(ctx)
+        val alle = Db.get(ctx).feed().filter { a ->
             passt(a) && (!Einst.nurUngelesen || !a.gelesen) &&
                 !(a.istGoogle && a.herkunftUrl.isNotBlank() && domain(a.herkunftUrl) in abo)
         }
+        val tag = System.currentTimeMillis() - 86_400_000L
+        val eil = alle.filter { istEil(it) }.sortedByDescending { it.ts }
+        val favNeu = alle.filter { it !in eil && it.quelle in fav && !it.gelesen && it.ts > tag }
+        val rest = alle.filter { it !in eil && it !in favNeu }
+        return eil + mischen(favNeu) + mischen(rest)
     }
 
     /** Gibt (Kanal-Titel, Artikel) zurück. */
@@ -1897,6 +2050,8 @@ object Feeds {
         var roh = StringBuilder()
         var herkunft = StringBuilder()
         var herkunftUrl = ""
+        var istVideoEintrag = false
+        val jetzt = System.currentTimeMillis()
         var ereignis = p.eventType
         while (ereignis != XmlPullParser.END_DOCUMENT) {
             when (ereignis) {
@@ -1909,11 +2064,13 @@ object Feeds {
                         roh = StringBuilder()
                         herkunft = StringBuilder()
                         herkunftUrl = ""
+                        istVideoEintrag = false
                     } else if (imEintrag && tag == "source") {
                         herkunftUrl = p.getAttributeValue(null, "url") ?: ""
                     } else if (imEintrag && (tag == "enclosure" || tag == "media:content" || tag == "media:thumbnail")) {
                         val u = p.getAttributeValue(null, "url")
                         val typ = (p.getAttributeValue(null, "type") ?: "") + (p.getAttributeValue(null, "medium") ?: "")
+                        if (typ.contains("video", ignoreCase = true)) istVideoEintrag = true
                         val istBild = tag == "media:thumbnail" || typ.contains("image") ||
                             (typ.isEmpty() && u != null && Regex("\\.(jpe?g|png|webp)", RegexOption.IGNORE_CASE).containsMatchIn(u))
                         if (u != null && istBild && (bild.isEmpty() || tag == "media:content")) bild = u
@@ -1953,17 +2110,26 @@ object Feeds {
                         var ti = ArtikelLeser.ohneHtml(titel.toString())
                         if (hk.isNotEmpty() && ti.endsWith(" - $hk")) ti = ti.removeSuffix(" - $hk").trim()
                         if (bild.isEmpty()) {
+                            val html = ArtikelLeser.entkodieren(ArtikelLeser.entkodieren(roh.toString()))
                             bild = Regex("<img[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-                                .find(roh.toString())?.groupValues?.get(1)?.replace("&amp;", "&") ?: ""
+                                .find(html)?.groupValues?.get(1)?.replace("&amp;", "&") ?: ""
+                        }
+                        val zeit = datum(datum.toString().trim(), jetzt - out.size * 60_000L)
+                        // Zu kurze Titel (z. B. nur „tagesschau“) mit Uhrzeit ergänzen
+                        if (ti.isNotEmpty() && (ti.equals(kanal ?: "", ignoreCase = true) || ti.equals(quelle, ignoreCase = true) ||
+                                (ti.length <= 14 && !ti.contains(' ')))
+                        ) {
+                            ti = "$ti – Sendung " + SimpleDateFormat("HH:mm 'Uhr'", Locale.GERMANY).format(java.util.Date(zeit))
                         }
                         if (l.isNotEmpty() && ti.isNotEmpty()) {
                             out += FeedArtikel(
                                 link = l, titel = ti, quelle = quelle,
                                 beschreibung = ArtikelLeser.ohneHtml(besch.toString()).take(300),
-                                ts = datum(datum.toString().trim()),
+                                ts = zeit,
                                 bild = if (bild.startsWith("http")) bild else "",
                                 herkunft = hk,
-                                herkunftUrl = herkunftUrl
+                                herkunftUrl = herkunftUrl,
+                                video = istVideoEintrag || istVideo(l, "")
                             )
                         }
                     }
@@ -1987,21 +2153,44 @@ object Feeds {
     }
 
     private val FORMATE = listOf(
-        "EEE, dd MMM yyyy HH:mm:ss Z", "EEE, dd MMM yyyy HH:mm:ss zzz", "EEE, d MMM yyyy HH:mm:ss Z",
-        "EEE, dd MMM yyyy HH:mm Z", "yyyy-MM-dd'T'HH:mm:ssXXX", "yyyy-MM-dd'T'HH:mm:ss.SSSXXX", "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        "EEE, dd MMM yyyy HH:mm:ss Z", "EEE, dd MMM yyyy HH:mm:ss zzz", "EEE, d MMM yyyy HH:mm:ss Z", "EEE, d MMM yyyy HH:mm:ss zzz",
+        "EEE, dd MMM yyyy HH:mm Z", "dd MMM yyyy HH:mm:ss Z", "EEE, dd MMM yy HH:mm:ss Z", "yyyy-MM-dd HH:mm:ss Z",
+        "yyyy-MM-dd'T'HH:mm:ssZ", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd"
     )
 
-    private fun datum(s: String): Long {
-        if (s.isNotEmpty()) {
-            for (f in FORMATE) {
-                try {
-                    val d = SimpleDateFormat(f, Locale.US).parse(s)
-                    if (d != null) return minOf(d.time, System.currentTimeMillis())
-                } catch (_: Exception) {
-                }
+    /** Liest ein Datum in vielen Formaten. Gelingt es nicht, wird [ersatz] verwendet (erhält die Reihenfolge). */
+    private fun datum(roh: String, ersatz: Long): Long {
+        val s = roh.trim().replace(Regex("\\s+"), " ")
+        val jetzt = System.currentTimeMillis()
+        if (s.isEmpty()) return ersatz
+        try {
+            return minOf(java.time.OffsetDateTime.parse(s).toInstant().toEpochMilli(), jetzt)
+        } catch (_: Exception) {
+        }
+        try {
+            return minOf(java.time.Instant.parse(s).toEpochMilli(), jetzt)
+        } catch (_: Exception) {
+        }
+        try {
+            return minOf(java.time.ZonedDateTime.parse(s, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli(), jetzt)
+        } catch (_: Exception) {
+        }
+        for (f in FORMATE) {
+            try {
+                val d = SimpleDateFormat(f, Locale.US).parse(s)
+                if (d != null) return minOf(d.time, jetzt)
+            } catch (_: Exception) {
             }
         }
-        return System.currentTimeMillis()
+        // deutsche Wochentage/Monate
+        for (f in FORMATE.take(4)) {
+            try {
+                val d = SimpleDateFormat(f, Locale.GERMAN).parse(s)
+                if (d != null) return minOf(d.time, jetzt)
+            } catch (_: Exception) {
+            }
+        }
+        return ersatz
     }
 }
 AISNIP_EOF
@@ -2085,7 +2274,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -2224,15 +2419,24 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
     val zurEinst = { seite = "einstellungen" }
     val zurueck = { seite = "tabs" }
 
+    // Scrollpositionen bleiben erhalten, solange die App läuft
+    val chatsState = rememberLazyListState()
+    val newsState = rememberLazyGridState()
+    val gemerktState = rememberLazyListState()
+    val verlaufState = rememberLazyListState()
+    val scrolls = remember { mutableMapOf<String, ScrollState>() }
+    fun sc(k: String): ScrollState = scrolls.getOrPut(k) { ScrollState(0) }
+    val scope = rememberCoroutineScope()
+
     when (seite) {
-        "einstellungen" -> EinstellungenScreen(onBack = zurueck, oeffne = oeffne)
-        "profile" -> ProfileScreen(onBack = zurEinst)
-        "apps" -> AppsScreen(onBack = zurEinst)
-        "aussehen" -> AussehenScreen(onBack = zurEinst)
-        "entwickler" -> EntwicklerScreen(onBack = zurEinst)
-        "ueber" -> UeberScreen(onBack = zurEinst)
-        "hilfe" -> HilfeScreen(onBack = zurEinst)
-        "quellen" -> QuellenScreen(onBack = zurueck)
+        "einstellungen" -> EinstellungenScreen(onBack = zurueck, oeffne = oeffne, scroll = sc("einst"))
+        "profile" -> ProfileScreen(onBack = zurEinst, scroll = sc("profile"))
+        "apps" -> AppsScreen(onBack = zurEinst, scroll = sc("apps"))
+        "aussehen" -> AussehenScreen(onBack = zurEinst, scroll = sc("aussehen"))
+        "entwickler" -> EntwicklerScreen(onBack = zurEinst, scroll = sc("entwickler"))
+        "ueber" -> UeberScreen(onBack = zurEinst, scroll = sc("ueber"))
+        "hilfe" -> HilfeScreen(onBack = zurEinst, scroll = sc("hilfe"))
+        "quellen" -> QuellenScreen(onBack = zurueck, scroll = sc("quellen"))
         "artikel" -> ArtikelAnsicht(url = artikelUrl, text = null, imFenster = false, onSchliessen = zurueck)
         else -> {
             val reiter = listOf(
@@ -2241,12 +2445,26 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                 Triple("gemerkt", "Gemerkt", Icons.Default.Star),
                 Triple("verlauf", "Verlauf", Icons.Default.DateRange)
             )
+            val antippen: (String) -> Unit = { k ->
+                if (tab == k) {
+                    scope.launch {
+                        when (k) {
+                            "news" -> newsState.animateScrollToItem(0)
+                            "gemerkt" -> gemerktState.animateScrollToItem(0)
+                            "verlauf" -> verlaufState.animateScrollToItem(0)
+                            else -> chatsState.animateScrollToItem(0)
+                        }
+                    }
+                } else {
+                    tab = k
+                }
+            }
             val inhalt: @Composable () -> Unit = {
                 when (tab) {
-                    "news" -> NewsScreen(oeffne, zeigeArtikel)
-                    "gemerkt" -> GemerktScreen(oeffne, zeigeArtikel)
-                    "verlauf" -> VerlaufScreen(oeffne)
-                    else -> StartScreen(schnell, schnellErledigt, oeffne)
+                    "news" -> NewsScreen(oeffne, zeigeArtikel, newsState)
+                    "gemerkt" -> GemerktScreen(oeffne, zeigeArtikel, gemerktState)
+                    "verlauf" -> VerlaufScreen(oeffne, verlaufState)
+                    else -> StartScreen(schnell, schnellErledigt, oeffne, chatsState)
                 }
             }
             if (istBreit()) {
@@ -2255,7 +2473,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                         reiter.forEach { (k, name, icon) ->
                             NavigationRailItem(
                                 selected = tab == k,
-                                onClick = { tab = k },
+                                onClick = { antippen(k) },
                                 icon = { Icon(icon, contentDescription = name) },
                                 label = { Text(name) }
                             )
@@ -2270,7 +2488,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                         reiter.forEach { (k, name, icon) ->
                             NavigationBarItem(
                                 selected = tab == k,
-                                onClick = { tab = k },
+                                onClick = { antippen(k) },
                                 icon = { Icon(icon, contentDescription = name) },
                                 label = { Text(name) }
                             )
@@ -3238,7 +3456,22 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
+import androidx.core.graphics.ColorUtils
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -3260,6 +3493,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -3334,13 +3568,12 @@ fun AiSnipTheme(mitHintergrund: Boolean = true, content: @Composable () -> Unit)
         "dunkel" -> true
         else -> isSystemInDarkTheme()
     }
-    val scheme = if (Einst.dynamisch) {
-        if (dunkel) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+    val basis = if (Einst.dynamisch) {
+        (if (dunkel) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)).primary
     } else {
-        val a = AKZENTE[Einst.akzent.coerceIn(AKZENTE.indices)]
-        if (dunkel) darkColorScheme(primary = a, secondary = a, tertiary = a)
-        else lightColorScheme(primary = a, secondary = a, tertiary = a)
+        AKZENTE[Einst.akzent.coerceIn(AKZENTE.indices)]
     }
+    val scheme = remember(basis, dunkel) { abgestimmt(basis, dunkel) }
     val d = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale * Einst.schrift)) {
         MaterialTheme(colorScheme = scheme) {
@@ -3356,26 +3589,136 @@ fun AiSnipTheme(mitHintergrund: Boolean = true, content: @Composable () -> Unit)
     }
 }
 
+private fun hsl(c: Color): FloatArray {
+    val a = FloatArray(3)
+    ColorUtils.colorToHSL(c.toArgb(), a)
+    return a
+}
+
+private fun ausHsl(h: Float, s: Float, l: Float): Color =
+    Color(ColorUtils.HSLToColor(floatArrayOf((h + 360f) % 360f, s.coerceIn(0f, 1f), l.coerceIn(0f, 1f))))
+
+/** Farbschema aus einer Akzentfarbe: dunkel = gedeckte Akzente, hell = kräftige Akzente. */
+fun abgestimmt(akzent: Color, dunkel: Boolean): ColorScheme {
+    val a = hsl(akzent)
+    val h = a[0]
+    val s = a[1].coerceAtLeast(0.35f)
+    val h2 = h + 35f
+    val h3 = h - 60f
+    return if (dunkel) {
+        darkColorScheme(
+            primary = ausHsl(h, s * 0.55f, 0.66f), onPrimary = ausHsl(h, 0.35f, 0.12f),
+            primaryContainer = ausHsl(h, s * 0.45f, 0.21f), onPrimaryContainer = ausHsl(h, 0.45f, 0.88f),
+            secondary = ausHsl(h2, s * 0.45f, 0.66f), onSecondary = ausHsl(h2, 0.35f, 0.12f),
+            secondaryContainer = ausHsl(h2, s * 0.40f, 0.19f), onSecondaryContainer = ausHsl(h2, 0.40f, 0.88f),
+            tertiary = ausHsl(h3, s * 0.50f, 0.68f), onTertiary = ausHsl(h3, 0.35f, 0.12f),
+            tertiaryContainer = ausHsl(h3, s * 0.40f, 0.21f), onTertiaryContainer = ausHsl(h3, 0.40f, 0.88f),
+            background = ausHsl(h, 0.14f, 0.06f), onBackground = Color(0xFFE7E5EE),
+            surface = ausHsl(h, 0.14f, 0.07f), onSurface = Color(0xFFE7E5EE),
+            surfaceVariant = ausHsl(h, 0.12f, 0.16f), onSurfaceVariant = Color(0xFFC7C4D0),
+            surfaceContainerLowest = ausHsl(h, 0.14f, 0.05f), surfaceContainerLow = ausHsl(h, 0.13f, 0.09f),
+            surfaceContainer = ausHsl(h, 0.13f, 0.11f), surfaceContainerHigh = ausHsl(h, 0.13f, 0.13f),
+            surfaceContainerHighest = ausHsl(h, 0.13f, 0.155f),
+            outline = ausHsl(h, 0.10f, 0.42f), outlineVariant = ausHsl(h, 0.10f, 0.25f)
+        )
+    } else {
+        lightColorScheme(
+            primary = ausHsl(h, maxOf(s, 0.75f), 0.47f), onPrimary = Color.White,
+            primaryContainer = ausHsl(h, 0.95f, 0.90f), onPrimaryContainer = ausHsl(h, 0.80f, 0.17f),
+            secondary = ausHsl(h2, 0.78f, 0.44f), onSecondary = Color.White,
+            secondaryContainer = ausHsl(h2, 0.95f, 0.90f), onSecondaryContainer = ausHsl(h2, 0.80f, 0.17f),
+            tertiary = ausHsl(h3, 0.82f, 0.48f), onTertiary = Color.White,
+            tertiaryContainer = ausHsl(h3, 0.95f, 0.90f), onTertiaryContainer = ausHsl(h3, 0.80f, 0.18f),
+            background = ausHsl(h, 0.60f, 0.985f), onBackground = Color(0xFF1B1A20),
+            surface = ausHsl(h, 0.60f, 0.985f), onSurface = Color(0xFF1B1A20),
+            surfaceVariant = ausHsl(h, 0.50f, 0.93f), onSurfaceVariant = Color(0xFF47454F),
+            surfaceContainerLowest = Color.White, surfaceContainerLow = ausHsl(h, 0.60f, 0.97f),
+            surfaceContainer = ausHsl(h, 0.60f, 0.96f), surfaceContainerHigh = ausHsl(h, 0.58f, 0.95f),
+            surfaceContainerHighest = ausHsl(h, 0.55f, 0.935f),
+            outline = ausHsl(h, 0.15f, 0.50f), outlineVariant = ausHsl(h, 0.30f, 0.82f)
+        )
+    }
+}
+
+/** Scrollposition für den bewegten Hintergrund. */
+object Parallax {
+    var y by mutableFloatStateOf(0f)
+}
+
+@Composable
+fun ParallaxMelden(state: LazyGridState) {
+    LaunchedEffect(state) {
+        snapshotFlow { state.firstVisibleItemIndex * 500f + state.firstVisibleItemScrollOffset }.collect { Parallax.y = it }
+    }
+}
+
+@Composable
+fun ParallaxMelden(state: LazyListState) {
+    LaunchedEffect(state) {
+        snapshotFlow { state.firstVisibleItemIndex * 300f + state.firstVisibleItemScrollOffset }.collect { Parallax.y = it }
+    }
+}
+
+@Composable
+fun ParallaxMelden(state: ScrollState) {
+    LaunchedEffect(state) { snapshotFlow { state.value.toFloat() }.collect { Parallax.y = it } }
+}
+
+/** Zwei weiche Farbflächen, die beim Scrollen langsam wandern. */
+@Composable
+private fun Wolken(a: Color, b: Color) {
+    Canvas(Modifier.fillMaxSize()) {
+        val y = if (Einst.bewegterHg) Parallax.y else 0f
+        val w = size.width
+        val h = size.height
+        drawCircle(
+            a.copy(alpha = 0.16f), radius = w * 0.75f,
+            center = Offset(w * (0.15f + 0.10f * sin(y / 2600f)), h * (0.18f + 0.12f * sin(y / 1700f)))
+        )
+        drawCircle(
+            b.copy(alpha = 0.12f), radius = w * 0.65f,
+            center = Offset(w * (0.90f - 0.12f * cos(y / 2100f)), h * (0.78f - 0.14f * sin(y / 1900f)))
+        )
+    }
+}
+
 @Composable
 private fun Hintergrund(scheme: ColorScheme, rev: Int) {
     val ctx = LocalContext.current
     val farbe = HG_FARBEN[Einst.hgFarbe.coerceIn(HG_FARBEN.indices)]
     val voll = Modifier.fillMaxSize()
     when (Einst.hgTyp) {
-        "farbe" -> Box(voll.background(farbe))
-        "verlauf" -> Box(voll.background(Brush.verticalGradient(listOf(farbe, scheme.background))))
+        "farbe" -> {
+            Box(voll.background(farbe))
+            Wolken(scheme.primary, scheme.tertiary)
+        }
+        "verlauf" -> {
+            Box(voll.background(Brush.verticalGradient(listOf(farbe, scheme.background))))
+            Wolken(scheme.primary, scheme.tertiary)
+        }
         "foto" -> {
             val bmp = remember(Einst.fotoRev) { ladeFoto(ctx) }
             if (bmp != null) {
                 Image(
                     bitmap = bmp, contentDescription = null, contentScale = ContentScale.Crop,
-                    modifier = voll.blur(Einst.unschaerfe.dp)
+                    modifier = voll
+                        .graphicsLayer {
+                            val y = if (Einst.bewegterHg) Parallax.y else 0f
+                            scaleX = 1.18f
+                            scaleY = 1.18f
+                            translationY = size.height * 0.07f * sin(y / 1800f)
+                            translationX = size.width * 0.03f * cos(y / 2500f)
+                        }
+                        .blur(Einst.unschaerfe.dp)
                 )
             } else {
                 Box(voll.background(scheme.background))
             }
         }
-        else -> Box(voll.background(scheme.background))
+        else -> {
+            Box(voll.background(scheme.background))
+            Wolken(scheme.primary, scheme.tertiary)
+        }
     }
     if (Einst.hgTyp != "standard") {
         Box(voll.background(Color.Black.copy(alpha = Einst.abdunkeln.coerceIn(0f, 0.9f))))
@@ -3431,7 +3774,13 @@ fun ladeFoto(ctx: Context): ImageBitmap? = try {
 // ---------- Gemeinsame Bausteine ----------
 
 @Composable
-fun Seite(titel: String, onBack: () -> Unit, inhalt: @Composable ColumnScope.() -> Unit) {
+fun Seite(
+    titel: String,
+    onBack: () -> Unit,
+    scroll: ScrollState = rememberScrollState(),
+    inhalt: @Composable ColumnScope.() -> Unit
+) {
+    ParallaxMelden(scroll)
     Scaffold(
         containerColor = Color.Transparent,
         contentColor = textFarbe(),
@@ -3451,7 +3800,7 @@ fun Seite(titel: String, onBack: () -> Unit, inhalt: @Composable ColumnScope.() 
             modifier = Modifier
                 .fillMaxSize()
                 .padding(pad)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             content = inhalt
@@ -3650,6 +3999,23 @@ fun VorleseLeiste() {
                 style = MaterialTheme.typography.labelSmall
             )
         }
+    }
+}
+
+/** Einheitlicher, größerer Artikeltitel (ein Drittel größer als vorher). */
+@Composable
+fun titelStil(): TextStyle = MaterialTheme.typography.titleSmall.copy(fontSize = 19.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold)
+
+/** Kleines farbiges Abzeichen, z. B. „EIL“ oder „▶ Video“. */
+@Composable
+fun Abzeichen(text: String, farbe: Color, schrift: Color = Color.White) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(farbe)
+            .padding(horizontal = 7.dp, vertical = 2.dp)
+    ) {
+        Text(text, color = schrift, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
     }
 }
 AISNIP_EOF
@@ -3995,6 +4361,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
@@ -4029,6 +4396,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -4040,29 +4408,26 @@ import androidx.core.content.FileProvider
 import java.util.UUID
 
 @Composable
-fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit) {
+fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: ScrollState = rememberScrollState()) {
     val ctx = LocalContext.current
     val rev = Einst.rev
     val anzahl = remember(rev, Live.rev) { Db.get(ctx).anzahl() }
-    Seite("Einstellungen", onBack) {
+    var modellRev by remember { mutableIntStateOf(0) }
+    Seite("Einstellungen", onBack, scroll) {
         Karte("KI-Anbieter") {
             Chips(listOf("openai" to "OpenAI (ChatGPT)", "gemini" to "Google Gemini"), Einst.anbieter) {
                 Einst.anbieter = it
             }
             val oa = Einst.anbieter == "openai"
             key(oa) {
-                Feld("API-Key", if (oa) Einst.keyOpenai else Einst.keyGemini, passwort = true) { v ->
-                    if (oa) {
-                        Einst.keyOpenai = v
-                    } else {
-                        Einst.keyGemini = v
-                    }
-                }
-                Feld("Modell", if (oa) Einst.modellOpenai else Einst.modellGemini) { v ->
-                    if (oa) {
-                        Einst.modellOpenai = v
-                    } else {
-                        Einst.modellGemini = v
+                KeyBereich(oa)
+                key(modellRev) {
+                    Feld("Modell", if (oa) Einst.modellOpenai else Einst.modellGemini) { v ->
+                        if (oa) {
+                            Einst.modellOpenai = v
+                        } else {
+                            Einst.modellGemini = v
+                        }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4092,15 +4457,7 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit) {
                     }
                 }
             }
-            Text(
-                if (oa) "Key erstellen auf platform.openai.com (Guthaben nötig, getrennt vom ChatGPT-Abo)."
-                else "Key erstellen in Google AI Studio (kostenloses Kontingent möglich).",
-                style = MaterialTheme.typography.bodySmall
-            )
-            TextButton(onClick = {
-                oeffneUrl(ctx, if (oa) "https://platform.openai.com/api-keys" else "https://aistudio.google.com/apikey")
-            }) { Text("Key-Seite öffnen") }
-            ModellWahl()
+            ModellWahl { modellRev++ }
         }
 
         Karte("Zusammenfassung") {
@@ -4166,8 +4523,70 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit) {
     }
 }
 
+fun keySeite(): String =
+    if (Einst.anbieter == "openai") "https://platform.openai.com/api-keys" else "https://aistudio.google.com/apikey"
+
+/** Großer Knopf zur Key-Seite, Kurzanleitung, Einfügen aus der Zwischenablage und Prüfen. */
 @Composable
-fun ModellWahl() {
+fun KeyBereich(oa: Boolean) {
+    val ctx = LocalContext.current
+    val clip = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var wert by remember(oa) { mutableStateOf(if (oa) Einst.keyOpenai else Einst.keyGemini) }
+    var pruefung by remember(oa) { mutableStateOf<String?>(null) }
+    fun speichern(v: String) {
+        wert = v
+        if (oa) {
+            Einst.keyOpenai = v
+        } else {
+            Einst.keyGemini = v
+        }
+    }
+    Button(onClick = { oeffneUrl(ctx, keySeite()) }, modifier = Modifier.fillMaxWidth()) {
+        Text("🔑 API-Key holen (" + (if (oa) "OpenAI" else "Google AI Studio") + ")")
+    }
+    Text(
+        "1. Seite öffnen und anmelden\n" +
+            "2. " + (if (oa) "„Create new secret key“" else "„API-Schlüssel erstellen“ / „Create API key“") + " antippen\n" +
+            "3. Schlüssel kopieren und unten mit „📋 Einfügen“ übernehmen" +
+            (if (oa) "\nHinweis: OpenAI braucht Guthaben (getrennt vom ChatGPT-Abo)." else "\nGoogle bietet ein kostenloses Kontingent."),
+        style = MaterialTheme.typography.bodySmall
+    )
+    OutlinedTextField(
+        value = wert,
+        onValueChange = { speichern(it.trim()) },
+        label = { Text("API-Key") },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        modifier = Modifier.fillMaxWidth()
+    )
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = {
+            val t = clip.getText()?.text?.trim().orEmpty()
+            if (t.isNotEmpty()) {
+                speichern(t)
+                pruefung = "Eingefügt – jetzt „Key prüfen“ antippen"
+            } else {
+                pruefung = "Zwischenablage ist leer – Key zuerst kopieren"
+            }
+        }) { Text("📋 Einfügen") }
+        OutlinedButton(onClick = {
+            scope.launch {
+                pruefung = "Prüfe …"
+                pruefung = try {
+                    "✅ Key funktioniert (${Ai.modelle().size} Modelle verfügbar)"
+                } catch (e: Exception) {
+                    if (e is AiFehler) "❌ ${e.code}: ${e.message}" else "❌ Prüfung fehlgeschlagen"
+                }
+            }
+        }, enabled = wert.isNotBlank()) { Text("Key prüfen") }
+    }
+    val p = pruefung
+    if (p != null) Text(p, style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+fun ModellWahl(gewaehlt: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     var liste by remember { mutableStateOf<List<String>?>(null) }
     var laedt by remember { mutableStateOf(false) }
@@ -4205,6 +4624,7 @@ fun ModellWahl() {
                             if (Einst.anbieter == "openai") Einst.modellOpenai = name else Einst.modellGemini = name
                             liste = null
                             meldung = "Modell „$name“ gewählt"
+                            gewaehlt()
                         }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (name == Einst.modell()) "✓ $name" else name)
                         }
@@ -4325,7 +4745,7 @@ fun SicherungKarte() {
 }
 
 @Composable
-fun ProfileScreen(onBack: () -> Unit) {
+fun ProfileScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState()) {
     val ctx = LocalContext.current
     val rev = Einst.rev
     val profile = remember(rev) { Einst.profile() }
@@ -4335,7 +4755,7 @@ fun ProfileScreen(onBack: () -> Unit) {
     var importOffen by remember { mutableStateOf(false) }
     var meldung by remember { mutableStateOf<String?>(null) }
 
-    Seite("Profile", onBack) {
+    Seite("Profile", onBack, scroll) {
         Text(
             "Die Anweisung wird bei jeder Zusammenfassung mitgeschickt, z. B. deine ChatGPT-Projektanweisungen. " +
                 "★ = Standard für Chats und Schnellkachel, 📰 = Standard für Artikel.",
@@ -4440,13 +4860,13 @@ fun ProfilDialog(p: Profil, onDismiss: () -> Unit, onSave: (Profil) -> Unit) {
 }
 
 @Composable
-fun AppsScreen(onBack: () -> Unit) {
+fun AppsScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState()) {
     val ctx = LocalContext.current
     val rev = Live.rev + Einst.rev
     val db = Db.get(ctx)
     val apps = remember(rev) { db.apps() }
     val excl = remember(rev) { Einst.ausgeschlossen() }
-    Seite("Apps & Chats", onBack) {
+    Seite("Apps & Chats", onBack, scroll) {
         Text(
             "Apps erscheinen hier, sobald sie eine Benachrichtigung geschickt haben. Nur eingeschaltete Apps werden gesammelt. " +
                 "Ausgeschlossene Chats werden nicht gespeichert, vorhandene Nachrichten daraus gelöscht.",
@@ -4480,7 +4900,7 @@ fun AppsScreen(onBack: () -> Unit) {
 }
 
 @Composable
-fun AussehenScreen(onBack: () -> Unit) {
+fun AussehenScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState()) {
     val ctx = LocalContext.current
     val rev = Einst.rev
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -4500,7 +4920,7 @@ fun AussehenScreen(onBack: () -> Unit) {
         picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
 
-    Seite("Aussehen", onBack) {
+    Seite("Aussehen", onBack, scroll) {
         Karte("Design") {
             Chips(listOf("auto" to "Automatisch", "hell" to "Hell", "dunkel" to "Dunkel"), Einst.designModus) {
                 Einst.designModus = it
@@ -4539,6 +4959,10 @@ fun AussehenScreen(onBack: () -> Unit) {
             }
         }
 
+        Karte("Bewegung") {
+            Schalter("Bewegter Hintergrund beim Scrollen", Einst.bewegterHg) { Einst.bewegterHg = it }
+        }
+
         Karte("Schriftgröße") {
             Text("${(Einst.schrift * 100).toInt()} %")
             Slider(value = Einst.schrift, onValueChange = { Einst.schrift = it }, valueRange = 0.85f..1.4f)
@@ -4569,6 +4993,7 @@ val FEHLERCODES = listOf(
     "E453" to "Google-News-Link (im Browser öffnen und teilen)",
     "E460" to "News-Feed nicht lesbar",
     "E461" to "Kein News-Feed gefunden",
+    "E462" to "Seite ohne eigenen Feed (Google-News-Ausweg möglich)",
     "E470" to "Sprachausgabe nicht verfügbar",
     "E475" to "Vorlese-Dienst (Hintergrund) nicht startbar",
     "E480" to "Bild nicht ladbar / speicherbar",
@@ -4588,12 +5013,12 @@ val FEHLERCODES = listOf(
 )
 
 @Composable
-fun EntwicklerScreen(onBack: () -> Unit) {
+fun EntwicklerScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState()) {
     val ctx = LocalContext.current
     val clip = LocalClipboardManager.current
     var neu by remember { mutableIntStateOf(0) }
     val bericht = remember(neu) { DevLog.bericht(ctx) }
-    Seite("Entwickler-Bereich", onBack) {
+    Seite("Entwickler-Bereich", onBack, scroll) {
         Text(
             "Bei Problemen „Bericht kopieren“ tippen und den Text weiterschicken. " +
                 "API-Keys und Nachrichteninhalte sind nicht enthalten.",
@@ -4624,16 +5049,16 @@ fun EntwicklerScreen(onBack: () -> Unit) {
 }
 
 @Composable
-fun UeberScreen(onBack: () -> Unit) {
+fun UeberScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState()) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var loeschenOffen by remember { mutableStateOf(false) }
     var meldung by remember { mutableStateOf<String?>(null) }
 
-    Seite("Über", onBack) {
+    Seite("Über", onBack, scroll) {
         Karte {
             Text("AI Snip", style = MaterialTheme.typography.headlineSmall)
-            Text("Version ${BuildConfig.VERSION_NAME}")
+            Text("Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})")
             Text("Sammelt Nachrichten und News-Artikel und fasst sie mit KI nach deinen eigenen Anweisungen zusammen.")
         }
         Karte("Entwickelt von") { Text("Mishka Rockheart") }
@@ -4702,6 +5127,8 @@ mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiHilfe.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiHilfe.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
 
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -4710,7 +5137,7 @@ private val HILFE = listOf(
     "Erste Schritte" to listOf(
         "1. Beim ersten Start zustimmen.",
         "2. Auf „Zugriff freigeben“ tippen und AI Snip einschalten. Ist der Schalter grau: „App-Info“ → ⋮ oben rechts → „Eingeschränkte Einstellungen zulassen“.",
-        "3. In den Einstellungen einen KI-Anbieter wählen und den API-Key eintragen. Google Gemini bietet ein kostenloses Kontingent, OpenAI braucht Guthaben."
+        "3. Einstellungen → KI-Anbieter → „🔑 API-Key holen“: Die Seite öffnet sich direkt. Schlüssel erstellen, kopieren, in der App „📋 Einfügen“ und „Key prüfen“ antippen. Google Gemini bietet ein kostenloses Kontingent, OpenAI braucht Guthaben."
     ),
     "Reiter „Chats“" to listOf(
         "Hier sammelt AI Snip neue Nachrichten aus WhatsApp, SMS, Telegram usw. – nur ab der Installation und nur auf deinem Handy.",
@@ -4727,6 +5154,11 @@ private val HILFE = listOf(
         "Mit ⟳ aktualisieren. Pro Artikel: Zusammenfassen, Merken oder im Browser öffnen.",
         "„Überblick über die Schlagzeilen“ fasst alle ungelesenen Meldungen günstig in einem Text zusammen.",
         "Filter: nur bestimmte Themen zeigen oder Themen ausblenden (Wörter mit Komma trennen).",
+        "Reihenfolge im Feed: 🔴 Eilmeldungen ganz oben, dann neue Artikel deiner ★ Favoriten, dann alle übrigen – gemischt, höchstens 2 Artikel einer Quelle hintereinander.",
+        "Favoriten: unter ✏️ → Meine Quellen den Stern ☆ antippen (wird gelb ★).",
+        "Seiten ohne eigenen Feed: AI Snip sucht automatisch eine News-Sitemap. Gibt es auch die nicht, kannst du der Seite über Google News folgen.",
+        "▶ Video-Einträge (z. B. tagesschau-Sendungen) öffnen sich zum Ansehen.",
+        "Neue Artikel verschieben deine Leseposition nicht – oben erscheint „↑ neue Artikel“. Ein Tipp auf den aktiven Reiter unten springt nach oben.",
         "Google News zeigt die echte Zeitung samt Logo. Mit „… abonnieren“ fügst du diese Zeitung direkt als Quelle hinzu – dann kommen ihre Artikel mit Foto, und doppelte Google-Einträge werden ausgeblendet.",
         "Google-News-Artikel: „Öffnen & teilen“ – im Browser über ⋮ → Teilen → AI Snip zusammenfassen."
     ),
@@ -4788,7 +5220,8 @@ private val HILFE = listOf(
         "Mit dem Kostenlimit legst du einen Höchstbetrag pro Monat fest. Danach blockiert die App weitere Anfragen."
     ),
     "Aussehen & Sicherheit" to listOf(
-        "Einstellungen → Aussehen: Hell/Dunkel, Farben, eigenes Hintergrundfoto, Schriftgröße.",
+        "Einstellungen → Aussehen: Hell/Dunkel, Farben, eigenes Hintergrundfoto, bewegter Hintergrund, Schriftgröße.",
+        "Im dunklen Modus sind die Farben gedeckt, im hellen Modus kräftiger.",
         "App-Sperre: Fingerabdruck oder PIN beim Öffnen. API-Keys werden verschlüsselt gespeichert."
     ),
     "Probleme melden" to listOf(
@@ -4801,8 +5234,8 @@ private val HILFE = listOf(
 )
 
 @Composable
-fun HilfeScreen(onBack: () -> Unit) {
-    Seite("Hilfe", onBack) {
+fun HilfeScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState()) {
+    Seite("Hilfe", onBack, scroll) {
         Text("So nutzt du AI Snip", style = MaterialTheme.typography.titleLarge)
         HILFE.forEach { (titel, zeilen) ->
             Karte(titel) {
@@ -4834,7 +5267,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -4920,19 +5361,58 @@ fun Laedt(text: String) {
 
 // ======================= News =======================
 
+/** Merkt sich den obersten Artikel, um neue Artikel zu zählen. */
+object NewsMerker {
+    var oben: String? = null
+}
+
 @Composable
 fun istBreit(): Boolean = LocalConfiguration.current.screenWidthDp >= 600
 
+/** Dialog: Seite ohne Feed über Google News folgen. */
 @Composable
-fun FeedKarte(a: FeedArtikel, fmt: SimpleDateFormat, zeigeArtikel: (String) -> Unit) {
+fun GoogleAusweg(adresse: String, name: String, fertig: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = fertig,
+        title = { Text("Kein eigener Feed") },
+        text = {
+            Text(
+                "„$name“ bietet keinen eigenen News-Feed an. Stattdessen alle Artikel dieser Seite über Google News anzeigen? " +
+                    "(Dann ohne Foto und mit „Öffnen & teilen“.)"
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val n = Feeds.ueberGoogle(ctx, adresse, name)
+                Toast.makeText(ctx, "„$n“ hinzugefügt", Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    try {
+                        Feeds.aktualisieren(ctx)
+                    } catch (_: Exception) {
+                    }
+                }
+                fertig()
+            }) { Text("Über Google folgen") }
+        },
+        dismissButton = { TextButton(onClick = fertig) { Text("Abbrechen") } }
+    )
+}
+
+@Composable
+fun FeedKarte(a: FeedArtikel, fmt: SimpleDateFormat, zeigeArtikel: (String) -> Unit, favoriten: Set<String> = emptySet()) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val db = Db.get(ctx)
     var gemerkt by remember(a.link) { mutableStateOf(false) }
     var abonniert by remember(a.link) { mutableStateOf(false) }
+    var ausweg by remember(a.link) { mutableStateOf(false) }
     val schonAbo = remember(a.herkunftUrl, Live.rev) {
         a.herkunftUrl.isNotBlank() && Feeds.domain(a.herkunftUrl) in Feeds.abonniert(ctx)
     }
+    val eil = Feeds.istEil(a)
+    val fav = a.quelle in favoriten
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -4940,27 +5420,33 @@ fun FeedKarte(a: FeedArtikel, fmt: SimpleDateFormat, zeigeArtikel: (String) -> U
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             ArtikelBild(a.bild, a.link, a.titel, a.anzeige, nachladen = !a.istGoogle)
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (eil) Abzeichen("EIL", Color(0xFFD32F2F))
+                if (a.video) Abzeichen("▶ Video", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
                 QuellenLogo(a.logoLink)
-                Spacer(Modifier.width(6.dp))
                 Text(
-                    a.anzeige + (if (a.istGoogle) " · via Google News" else "") + " · ${fmt.format(Date(a.ts))}",
-                    style = MaterialTheme.typography.labelSmall
+                    (if (fav) "★ " else "") + a.anzeige + (if (a.istGoogle) " · via Google" else "") + " · ${fmt.format(Date(a.ts))}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (fav) Color(0xFFFFB300) else Color.Unspecified,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
-            Text(a.titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(a.titel, style = titelStil())
             if (a.beschreibung.isNotBlank() && !a.istGoogle) {
                 Text(a.beschreibung, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
             }
             Row(Modifier.horizontalScroll(rememberScrollState())) {
-                if (a.istGoogle) {
-                    TextButton(onClick = {
+                when {
+                    a.istGoogle -> TextButton(onClick = {
                         db.gelesen(a.link)
                         Toast.makeText(ctx, "Im Browser: ⋮ → Teilen → AI Snip", Toast.LENGTH_LONG).show()
                         oeffneUrl(ctx, a.link)
                     }) { Text("Öffnen & teilen") }
-                } else {
-                    TextButton(onClick = {
+                    a.video -> TextButton(onClick = {
+                        db.gelesen(a.link)
+                        oeffneUrl(ctx, a.link)
+                    }) { Text("▶ Video ansehen") }
+                    else -> TextButton(onClick = {
                         db.gelesen(a.link)
                         zeigeArtikel(a.link)
                     }) { Text("Zusammenfassen") }
@@ -4979,11 +5465,15 @@ fun FeedKarte(a: FeedArtikel, fmt: SimpleDateFormat, zeigeArtikel: (String) -> U
                                 Feeds.aktualisieren(ctx)
                             } catch (e: Exception) {
                                 abonniert = false
-                                Toast.makeText(ctx, fehlerText(e), Toast.LENGTH_LONG).show()
+                                if (e is AiFehler && e.code == "E462") {
+                                    ausweg = true
+                                } else {
+                                    Toast.makeText(ctx, fehlerText(e), Toast.LENGTH_LONG).show()
+                                }
                             }
                         }
-                    }, enabled = !abonniert) { Text(if (abonniert) "Wird abonniert …" else "${a.anzeige} abonnieren") }
-                } else if (!a.istGoogle) {
+                    }, enabled = !abonniert) { Text(if (abonniert) "Wird abonniert …" else "+ Abonnieren") }
+                } else if (!a.istGoogle && !a.video) {
                     TextButton(onClick = {
                         db.gelesen(a.link)
                         oeffneUrl(ctx, a.link)
@@ -4992,16 +5482,32 @@ fun FeedKarte(a: FeedArtikel, fmt: SimpleDateFormat, zeigeArtikel: (String) -> U
             }
         }
     }
+    if (ausweg) GoogleAusweg(a.herkunftUrl, a.anzeige) { ausweg = false }
 }
 
 @Composable
-fun NewsScreen(oeffne: (String) -> Unit, zeigeArtikel: (String) -> Unit) {
+fun NewsScreen(
+    oeffne: (String) -> Unit,
+    zeigeArtikel: (String) -> Unit,
+    gridState: LazyGridState = rememberLazyGridState()
+) {
+    ParallaxMelden(gridState)
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val rev = Live.rev + Einst.rev
     val db = Db.get(ctx)
     val quellen = remember(rev) { db.quellen() }
     val artikel = remember(rev) { Feeds.liste(ctx) }
+    val favoriten = remember(rev) { Feeds.favoriten(ctx) }
+    var neueOben by remember { mutableIntStateOf(0) }
+    LaunchedEffect(artikel) {
+        val alt = NewsMerker.oben
+        if (alt != null && gridState.firstVisibleItemIndex > 0) {
+            val i = artikel.indexOfFirst { it.link == alt }
+            if (i > 0) neueOben = i
+        }
+        NewsMerker.oben = artikel.firstOrNull()?.link
+    }
     var laedt by remember { mutableStateOf(false) }
     var fasst by remember { mutableStateOf(false) }
     var ueberblick by remember { mutableStateOf<Ergebnis?>(null) }
@@ -5059,6 +5565,7 @@ fun NewsScreen(oeffne: (String) -> Unit, zeigeArtikel: (String) -> Unit) {
             modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding())
         ) {
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Fixed(spalten),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
@@ -5113,7 +5620,16 @@ fun NewsScreen(oeffne: (String) -> Unit, zeigeArtikel: (String) -> Unit) {
                     Karte { Text("Keine Artikel. Zum Aktualisieren nach unten ziehen oder die Filter prüfen.") }
                 }
 
-                items(artikel, key = { it.link }) { a -> FeedKarte(a, fmt, zeigeArtikel) }
+                items(artikel, key = { it.link }) { a -> FeedKarte(a, fmt, zeigeArtikel, favoriten) }
+            }
+            if (neueOben > 0 && gridState.firstVisibleItemIndex > 0) {
+                Button(
+                    onClick = {
+                        neueOben = 0
+                        scope.launch { gridState.animateScrollToItem(0) }
+                    },
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+                ) { Text("↑ $neueOben neue Artikel") }
             }
         }
     }
@@ -5122,7 +5638,7 @@ fun NewsScreen(oeffne: (String) -> Unit, zeigeArtikel: (String) -> Unit) {
 // ======================= Quellen & Filter =======================
 
 @Composable
-fun QuellenScreen(onBack: () -> Unit) {
+fun QuellenScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState()) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val rev = Live.rev + Einst.rev
@@ -5132,6 +5648,7 @@ fun QuellenScreen(onBack: () -> Unit) {
     var suche by remember { mutableStateOf("") }
     var laedt by remember { mutableStateOf(false) }
     var meldung by remember { mutableStateOf<String?>(null) }
+    var ausweg by remember { mutableStateOf<Pair<String, String>?>(null) }
     val erlaubnis = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (!ok) meldung = "Ohne Erlaubnis für Benachrichtigungen kann der Alarm nichts anzeigen."
     }
@@ -5147,14 +5664,22 @@ fun QuellenScreen(onBack: () -> Unit) {
                 suche = ""
                 Feeds.aktualisieren(ctx)
             } catch (e: Exception) {
-                meldung = fehlerText(e)
+                if (e is AiFehler && e.code == "E462") {
+                    meldung = null
+                    ausweg = adresse to (name ?: ArtikelLeser.host(if (adresse.startsWith("http")) adresse else "https://$adresse"))
+                } else {
+                    meldung = fehlerText(e)
+                }
             } finally {
                 laedt = false
             }
         }
     }
 
-    Seite("News-Quellen & Filter", onBack) {
+    val aw = ausweg
+    if (aw != null) GoogleAusweg(if (aw.first.startsWith("http")) aw.first else "https://" + aw.first, aw.second) { ausweg = null }
+
+    Seite("News-Quellen & Filter", onBack, scroll) {
         Karte("Quelle hinzufügen") {
             Text("Adresse der Seite eingeben, z. B. epochtimes.de – der Feed wird automatisch gesucht.", style = MaterialTheme.typography.bodySmall)
             androidx.compose.material3.OutlinedTextField(
@@ -5196,9 +5721,13 @@ fun QuellenScreen(onBack: () -> Unit) {
 
         if (quellen.isNotEmpty()) {
             Karte("Meine Quellen") {
+                Text("★ = Favorit: neue Artikel erscheinen im Feed zuerst.", style = MaterialTheme.typography.bodySmall)
                 quellen.forEachIndexed { i, q ->
                     if (i > 0) HorizontalDivider()
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { db.quelleFav(q.url, !q.fav) }) {
+                            Text(if (q.fav) "★" else "☆", fontSize = 22.sp, color = if (q.fav) Color(0xFFFFB300) else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         Text(q.name, modifier = Modifier.weight(1f))
                         Switch(checked = q.aktiv, onCheckedChange = { db.quelleAktiv(q.url, it) })
                         IconButton(onClick = { db.quelleLoeschen(q) }) { Icon(Icons.Default.Delete, contentDescription = "Löschen") }
@@ -5211,6 +5740,15 @@ fun QuellenScreen(onBack: () -> Unit) {
             Text("Mehrere Wörter mit Komma trennen.", style = MaterialTheme.typography.bodySmall)
             Feld("Nur Artikel mit diesen Wörtern", Einst.filterNur) { Einst.filterNur = it }
             Feld("Artikel mit diesen Wörtern ausblenden", Einst.filterOhne) { Einst.filterOhne = it }
+        }
+
+        Karte("Eilmeldungen") {
+            Text("Eilmeldungen stehen im Feed immer ganz oben (rot markiert, bis zu 6 Stunden).", style = MaterialTheme.typography.bodySmall)
+            Schalter("Bei Eilmeldungen benachrichtigen", Einst.eilAlarm) { an ->
+                Einst.eilAlarm = an
+                if (an && Build.VERSION.SDK_INT >= 33) erlaubnis.launch(Manifest.permission.POST_NOTIFICATIONS)
+                Alarm.planen(ctx)
+            }
         }
 
         Karte("Stichwort-Alarm") {
@@ -5228,7 +5766,12 @@ fun QuellenScreen(onBack: () -> Unit) {
 // ======================= Gemerkt =======================
 
 @Composable
-fun GemerktScreen(oeffne: (String) -> Unit, zeigeArtikel: (String) -> Unit) {
+fun GemerktScreen(
+    oeffne: (String) -> Unit,
+    zeigeArtikel: (String) -> Unit,
+    listState: LazyListState = rememberLazyListState()
+) {
+    ParallaxMelden(listState)
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val rev = Live.rev + Einst.rev
@@ -5254,6 +5797,7 @@ fun GemerktScreen(oeffne: (String) -> Unit, zeigeArtikel: (String) -> Unit) {
 
     TabGeruest(titel = "Gemerkt", oeffneEinst = { oeffne("einstellungen") }) { pad ->
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding() + 4.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -5287,8 +5831,9 @@ fun GemerktScreen(oeffne: (String) -> Unit, zeigeArtikel: (String) -> Unit) {
             }
             if (liste.isEmpty()) item { Karte { Text("Noch nichts gemerkt.") } }
             items(liste, key = { it.url }) { m ->
-                Karte(m.titel) {
+                Karte {
                     ArtikelBild(m.bild, m.url, m.titel, m.quelle, hoehe = 150.dp, nachladen = false)
+                    Text(m.titel, style = titelStil())
                     Text(m.quelle, style = MaterialTheme.typography.bodySmall)
                     Row {
                         TextButton(onClick = { zeigeArtikel(m.url) }) { Text("Zusammenfassen") }
@@ -5304,7 +5849,8 @@ fun GemerktScreen(oeffne: (String) -> Unit, zeigeArtikel: (String) -> Unit) {
 // ======================= Verlauf =======================
 
 @Composable
-fun VerlaufScreen(oeffne: (String) -> Unit) {
+fun VerlaufScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberLazyListState()) {
+    ParallaxMelden(listState)
     val ctx = LocalContext.current
     val rev = Live.rev
     val db = Db.get(ctx)
@@ -5324,6 +5870,7 @@ fun VerlaufScreen(oeffne: (String) -> Unit) {
         }
     ) { pad ->
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding() + 4.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -5335,7 +5882,7 @@ fun VerlaufScreen(oeffne: (String) -> Unit) {
                 Card(modifier = Modifier.fillMaxWidth().clickable { offen = v }) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("${v.quelle} · ${fmt.format(Date(v.ts))}", style = MaterialTheme.typography.labelSmall)
-                        Text(v.titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(v.titel, style = titelStil())
                         Text(v.text, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -5416,6 +5963,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -5456,7 +6005,13 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun StartScreen(schnell: Boolean, schnellErledigt: () -> Unit, oeffne: (String) -> Unit) {
+fun StartScreen(
+    schnell: Boolean,
+    schnellErledigt: () -> Unit,
+    oeffne: (String) -> Unit,
+    listState: LazyListState = rememberLazyListState()
+) {
+    ParallaxMelden(listState)
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val rev = Live.rev + Einst.rev
@@ -5517,6 +6072,7 @@ fun StartScreen(schnell: Boolean, schnellErledigt: () -> Unit, oeffne: (String) 
         }
     ) { pad ->
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 16.dp, end = 16.dp,
@@ -5530,6 +6086,15 @@ fun StartScreen(schnell: Boolean, schnellErledigt: () -> Unit, oeffne: (String) 
                 Karte("Update verfügbar: ${u.version}") {
                     Text("Eine neue Version von AI Snip ist bereit.")
                     Button(onClick = { oeffneUrl(ctx, u.url) }) { Text("Herunterladen") }
+                }
+            }
+
+            val keyFehlt = (if (Einst.anbieter == "openai") Einst.keyOpenai else Einst.keyGemini).isBlank()
+            if (keyFehlt) item {
+                Karte("🔑 Noch kein API-Key") {
+                    Text("Für Zusammenfassungen braucht AI Snip einen Schlüssel deines KI-Anbieters. Das dauert etwa eine Minute.")
+                    Button(onClick = { oeffneUrl(ctx, keySeite()) }) { Text("API-Key holen") }
+                    TextButton(onClick = { oeffne("einstellungen") }) { Text("Dann in den Einstellungen einfügen →") }
                 }
             }
 
@@ -5754,7 +6319,8 @@ object Updater {
             con.disconnect()
             val tag = j.optString("tag_name")
             val nr = tag.substringAfterLast('.').toIntOrNull() ?: return@withContext null
-            if (nr > BuildConfig.VERSION_CODE) UpdateInfo(tag.removePrefix("v"), j.optString("html_url")) else null
+            val name = j.optString("name").removePrefix("AI Snip").trim().ifBlank { tag.removePrefix("v") }
+            if (nr > BuildConfig.VERSION_CODE) UpdateInfo(name, j.optString("html_url")) else null
         } catch (e: Exception) {
             DevLog.log("E500", "Update-Prüfung fehlgeschlagen", e)
             null
@@ -5768,10 +6334,58 @@ cat > 'app/src/main/res/drawable/ic_fg.xml' <<'AISNIP_EOF'
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFFFFF"
-        android:pathData="M30,34 h48 a6,6 0 0 1 6,6 v26 a6,6 0 0 1 -6,6 h-28 l-12,10 v-10 h-8 a6,6 0 0 1 -6,-6 v-26 a6,6 0 0 1 6,-6 z" />
-    <path android:fillColor="#6750A4" android:pathData="M36,45 h36 v5 h-36 z" />
-    <path android:fillColor="#6750A4" android:pathData="M36,56 h22 v5 h-22 z" />
+    <!-- Sprechblase -->
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M32,33 h34 a7,7 0 0 1 7,7 v19 a7,7 0 0 1 -7,7 h-20 l-9,8 v-8 h-5 a7,7 0 0 1 -7,-7 v-19 a7,7 0 0 1 7,-7 z" />
+    <!-- Textzeilen -->
+    <path android:fillColor="#FF5B3FD6" android:pathData="M32,43 h26 a2.5,2.5 0 0 1 0,5 h-30 a2.5,2.5 0 0 1 0,-5 z" />
+    <path android:fillColor="#FF5B3FD6" android:pathData="M32,52 h16 a2.5,2.5 0 0 1 0,5 h-18 a2.5,2.5 0 0 1 0,-5 z" />
+    <!-- Schere: dunkle Kontur -->
+    <path android:strokeColor="#FF3F1FB0" android:strokeWidth="7.5" android:strokeLineCap="round"
+        android:pathData="M60,69 L80,41 M76,67 L66,39" />
+    <!-- Schere: Klingen -->
+    <path android:strokeColor="#FFFFB020" android:strokeWidth="4.5" android:strokeLineCap="round"
+        android:pathData="M60,69 L80,41 M76,67 L66,39" />
+    <!-- Griffe -->
+    <path android:strokeColor="#FF3F1FB0" android:strokeWidth="6.5"
+        android:pathData="M52,73 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 z M72,71 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 z" />
+    <path android:strokeColor="#FFFFB020" android:strokeWidth="3.5"
+        android:pathData="M52,73 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 z M72,71 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 z" />
+    <!-- Drehpunkt -->
+    <path android:fillColor="#FF3F1FB0" android:pathData="M68.5,57 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0 z" />
+</vector>
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/res/drawable/ic_hg.xml")"
+cat > 'app/src/main/res/drawable/ic_hg.xml' <<'AISNIP_EOF'
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="10" android:startY="0" android:endX="98" android:endY="108"
+                android:startColor="#FF8A6BFF" android:endColor="#FF3F1FB0" />
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#1AFFFFFF"
+        android:pathData="M-10,40 a50,50 0 1,0 100,0 a50,50 0 1,0 -100,0 z" />
+</vector>
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/res/drawable/ic_mono.xml")"
+cat > 'app/src/main/res/drawable/ic_mono.xml' <<'AISNIP_EOF'
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="4.5" android:strokeLineJoin="round"
+        android:pathData="M32,33 h34 a7,7 0 0 1 7,7 v19 a7,7 0 0 1 -7,7 h-20 l-9,8 v-8 h-5 a7,7 0 0 1 -7,-7 v-19 a7,7 0 0 1 7,-7 z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M32,43 h22 a2.5,2.5 0 0 1 0,5 h-26 a2.5,2.5 0 0 1 0,-5 z" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="4.5" android:strokeLineCap="round"
+        android:pathData="M60,69 L80,41 M76,67 L66,39" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3.5"
+        android:pathData="M52,73 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 z M72,71 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 z" />
 </vector>
 AISNIP_EOF
 
@@ -5780,8 +6394,12 @@ cat > 'app/src/main/res/drawable/ic_tile.xml' <<'AISNIP_EOF'
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#FFFFFFFF"
-        android:pathData="M4,3 h16 a2,2 0 0 1 2,2 v10 a2,2 0 0 1 -2,2 h-9 l-4,4 v-4 h-3 a2,2 0 0 1 -2,-2 v-10 a2,2 0 0 1 2,-2 z" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.6" android:strokeLineJoin="round"
+        android:pathData="M4,3 h12 a2,2 0 0 1 2,2 v6 a2,2 0 0 1 -2,2 h-7 l-3,3 v-3 h-2 a2,2 0 0 1 -2,-2 v-6 a2,2 0 0 1 2,-2 z" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.6" android:strokeLineCap="round"
+        android:pathData="M13,19 L20,10 M19,19 L15,10" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.3"
+        android:pathData="M10.5,20 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0 z M17.5,20 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0 z" />
 </vector>
 AISNIP_EOF
 
@@ -5789,8 +6407,9 @@ mkdir -p "$(dirname "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml")"
 cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml' <<'AISNIP_EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/ic_bg" />
+    <background android:drawable="@drawable/ic_hg" />
     <foreground android:drawable="@drawable/ic_fg" />
+    <monochrome android:drawable="@drawable/ic_mono" />
 </adaptive-icon>
 AISNIP_EOF
 
