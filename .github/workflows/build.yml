@@ -44,7 +44,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp aisnip/app/build/outputs/apk/release/app-release.apk AI-Snip.apk
-          gh release create "v1.0.${{ github.run_number }}" AI-Snip.apk \
-            --title "AI Snip 1.0.${{ github.run_number }}" \
-            --notes "Automatisch gebaut. Datei AI-Snip.apk herunterladen und installieren."
+          V=$(cat aisnip/VERSION)
+          N=${{ github.run_number }}
+          cp aisnip/app/build/outputs/apk/release/app-release.apk "AI-Snip-$V.apk"
+          gh release create "v$V.$N" "AI-Snip-$V.apk" \
+            --title "AI Snip $V (Build $N)" \
+            --notes "AI Snip $V – Datei AI-Snip-$V.apk herunterladen und installieren."
