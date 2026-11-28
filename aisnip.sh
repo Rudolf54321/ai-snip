@@ -1,6 +1,6 @@
 #!/bin/bash
-# AI Snip – erzeugt das komplette Android-Projekt im Ordner "aisnip".
-# Entwickelt von Mishka Rockheart. Nicht von Hand bearbeiten nötig.
+# AI Snip 1.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
 mkdir -p aisnip
@@ -70,6 +70,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
+    implementation("io.coil-kt:coil-compose:2.7.0")
 }
 AISNIP_EOF
 
@@ -79,6 +81,7 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".App"
@@ -90,6 +93,7 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
 
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation"
             android:exported="true"
             android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
@@ -98,6 +102,37 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".ShareActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="AI Snip"
+            android:taskAffinity=""
+            android:theme="@style/Theme.AISnip.Overlay"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.mishkarockheart.aisnip.dateien"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/dateien" />
+        </provider>
 
         <service
             android:name=".Listener"
@@ -173,36 +208,104 @@ object Ai {
         val msgs = auswahl(ctx)
         if (msgs.isEmpty()) throw AiFehler("E400", "Keine Nachrichten im gewählten Zeitraum")
 
-        val oa = Einst.anbieter == "openai"
-        val key = if (oa) Einst.keyOpenai else Einst.keyGemini
-        if (key.isBlank()) throw AiFehler("E200", "Kein API-Key für ${if (oa) "OpenAI" else "Gemini"} hinterlegt (Einstellungen)")
-        val modell = (if (oa) Einst.modellOpenai else Einst.modellGemini).trim()
-
         val system = profil.anweisung + "\n\nAntworte ausschließlich auf ${Einst.sprache}."
         val fmt = SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY)
         val user = "Fasse diese Nachrichten zusammen:\n\n" + msgs.joinToString("\n") {
             "[${fmt.format(Date(it.ts))}] ${it.app} / ${it.chat} – ${it.sender}: ${it.text}"
         }
 
-        val cacheKey = sha("${Einst.anbieter}|$modell|$system|" + msgs.joinToString(",") { it.id.toString() })
+        val cacheKey = sha("${Einst.anbieter}|${Einst.modell()}|$system|" + msgs.joinToString(",") { it.id.toString() })
         val c = Einst.cache(profil.id)
         if (c != null && c.first == cacheKey) {
             return@withContext Ergebnis(c.second, 0, 0, 0.0, true, msgs.size)
         }
 
+        val r = anfrage(system, user)
+        Einst.setCache(profil.id, cacheKey, r.text)
+        Einst.letzteZusammenfassung = msgs.maxOf { it.ts }
+        r.copy(anzahl = msgs.size)
+    }
+
+    /** Eine Anfrage an den gewählten Anbieter inkl. Key-Prüfung, Kostenlimit und Kostenerfassung. */
+    private fun anfrage(system: String, user: String): Ergebnis {
+        val oa = Einst.anbieter == "openai"
+        val key = if (oa) Einst.keyOpenai else Einst.keyGemini
+        if (key.isBlank()) throw AiFehler("E200", "Kein API-Key für ${if (oa) "OpenAI" else "Gemini"} hinterlegt (Einstellungen)")
         if (Einst.limitAn && Einst.ausgabenAktuell() >= Einst.limitBetrag) {
             throw AiFehler("E204", "Monatliches Kostenlimit von ${Einst.limitBetrag} $ erreicht")
         }
-
+        val modell = Einst.modell()
         val r = if (oa) openai(key, modell, system, user) else gemini(key, modell, system, user)
         val pin = if (oa) Einst.preisInOa else Einst.preisInGe
         val pout = if (oa) Einst.preisOutOa else Einst.preisOutGe
         val kosten = r.tokensIn / 1_000_000.0 * pin + r.tokensOut / 1_000_000.0 * pout
-
         Einst.addAusgaben(kosten)
-        Einst.setCache(profil.id, cacheKey, r.text)
-        Einst.letzteZusammenfassung = msgs.maxOf { it.ts }
-        r.copy(kosten = kosten, anzahl = msgs.size)
+        return r.copy(kosten = kosten)
+    }
+
+    val LAENGEN = mapOf(
+        "kurz" to "Fasse sehr knapp zusammen: höchstens 3 kurze Stichpunkte.",
+        "mittel" to "Fasse in etwa 5 bis 8 Stichpunkten zusammen.",
+        "lang" to "Fasse ausführlich zusammen, mit allen wichtigen Fakten, Zahlen und Zitaten, gegliedert in kurze Abschnitte."
+    )
+
+    private fun sprachZeile() = "\nAntworte ausschließlich auf ${Einst.sprache}."
+
+    suspend fun artikel(ctx: Context, a: ArtikelText, profil: Profil, laenge: String): Ergebnis = withContext(Dispatchers.IO) {
+        val quelle = a.url.ifEmpty { sha(a.text) }
+        val schluessel = sha("art|$quelle|$laenge|${profil.anweisung}|${Einst.anbieter}|${Einst.modell()}|${Einst.sprache}")
+        val db = Db.get(ctx)
+        val alt = db.verlaufHole(schluessel)
+        if (alt != null) return@withContext Ergebnis(alt.text, 0, 0, 0.0, true, 1)
+        val system = profil.anweisung + "\n\n" + (LAENGEN[laenge] ?: "") + sprachZeile() +
+            (if (a.paywall) "\nEs liegt vermutlich nur der Anfang des Artikels vor (Bezahlschranke). Weise kurz darauf hin." else "")
+        val user = "Titel: ${a.titel}\nQuelle: ${a.quelle}\n\n${a.text}"
+        val r = anfrage(system, user)
+        db.verlaufSpeichere(schluessel, a.url, a.titel, a.quelle.ifEmpty { "Markierter Text" }, r.text)
+        r.copy(anzahl = 1)
+    }
+
+    suspend fun frage(a: ArtikelText, frage: String): Ergebnis = withContext(Dispatchers.IO) {
+        val system = "Beantworte die Frage ausschließlich anhand des Artikels. " +
+            "Steht die Antwort nicht im Artikel, sage das ehrlich. Antworte knapp." + sprachZeile()
+        anfrage(system, "Artikel „${a.titel}“:\n${a.text}\n\nFrage: $frage")
+    }
+
+    /** Tagesüberblick aus den gemerkten Artikeln (lädt jeden Artikel). */
+    suspend fun ueberblickGemerkt(ctx: Context): Ergebnis = withContext(Dispatchers.IO) {
+        val liste = Db.get(ctx).merkliste().take(10)
+        if (liste.isEmpty()) throw AiFehler("E400", "Keine gemerkten Artikel")
+        val texte = mutableListOf<String>()
+        var fehlgeschlagen = 0
+        for (m in liste) {
+            try {
+                val a = ArtikelLeser.lade(m.url)
+                texte += "### ${a.titel} (${a.quelle})\n${a.text.take(4000)}"
+            } catch (e: Exception) {
+                fehlgeschlagen++
+                texte += "### ${m.titel} (${m.quelle})\n[Text nicht ladbar – nur Titel bekannt]"
+            }
+        }
+        val system = Einst.artikelProfil().anweisung + "\n\nErstelle einen Tagesüberblick über die folgenden Artikel. " +
+            "Sortiere nach Themen, nenne pro Thema die Kernaussagen und in Klammern die Quelle." + sprachZeile()
+        val r = anfrage(system, texte.joinToString("\n\n"))
+        if (fehlgeschlagen > 0) DevLog.log("E450", "$fehlgeschlagen gemerkte Artikel nicht ladbar")
+        val titel = "Tagesüberblick " + SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date())
+        Db.get(ctx).verlaufSpeichere(sha("tg|" + System.currentTimeMillis()), "", titel, "${liste.size} gemerkte Artikel", r.text)
+        r.copy(anzahl = liste.size)
+    }
+
+    /** Überblick über Schlagzeilen aus dem Feed (nur Titel + Kurztext, daher günstig). */
+    suspend fun ueberblickFeed(ctx: Context, artikel: List<FeedArtikel>): Ergebnis = withContext(Dispatchers.IO) {
+        val auswahl = artikel.take(60)
+        if (auswahl.isEmpty()) throw AiFehler("E400", "Keine Artikel für den Überblick")
+        val system = "Erstelle aus diesen Schlagzeilen einen kompakten Nachrichtenüberblick. " +
+            "Fasse gleiche Themen zusammen, sortiere nach Wichtigkeit und nenne die Quellen in Klammern." + sprachZeile()
+        val user = auswahl.joinToString("\n") { "- ${it.titel} (${it.quelle}): ${it.beschreibung.take(200)}" }
+        val r = anfrage(system, user)
+        val titel = "News-Überblick " + SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date())
+        Db.get(ctx).verlaufSpeichere(sha("nf|" + System.currentTimeMillis()), "", titel, "${auswahl.size} Schlagzeilen", r.text)
+        r.copy(anzahl = auswahl.size)
     }
 
     private fun openai(key: String, modell: String, system: String, user: String): Ergebnis {
@@ -284,6 +387,100 @@ object Ai {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Alarm.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Alarm.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.Manifest
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import java.util.concurrent.TimeUnit
+
+object Alarm {
+    private const val ARBEIT = "aisnip_alarm"
+    private const val KANAL = "alarm"
+
+    fun planen(ctx: Context) {
+        try {
+            val wm = WorkManager.getInstance(ctx)
+            if (Einst.alarmAn) {
+                val req = PeriodicWorkRequestBuilder<AlarmWorker>(1, TimeUnit.HOURS)
+                    .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                    .build()
+                wm.enqueueUniquePeriodicWork(ARBEIT, ExistingPeriodicWorkPolicy.KEEP, req)
+            } else {
+                wm.cancelUniqueWork(ARBEIT)
+            }
+        } catch (e: Exception) {
+            DevLog.log("E811", "Stichwort-Alarm konnte nicht geplant werden", e)
+        }
+    }
+
+    fun melden(ctx: Context, treffer: List<FeedArtikel>) {
+        if (treffer.isEmpty()) return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            DevLog.log("E810", "Benachrichtigungen für AI Snip sind nicht erlaubt")
+            return
+        }
+        val nm = NotificationManagerCompat.from(ctx)
+        nm.createNotificationChannel(
+            NotificationChannelCompat.Builder(KANAL, NotificationManagerCompat.IMPORTANCE_DEFAULT)
+                .setName("Stichwort-Alarm")
+                .build()
+        )
+        val i = Intent(ctx, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra("tab", "news")
+        val pi = PendingIntent.getActivity(ctx, 2, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val stil = NotificationCompat.InboxStyle()
+        treffer.take(6).forEach { stil.addLine("${it.quelle}: ${it.titel}") }
+        val n = NotificationCompat.Builder(ctx, KANAL)
+            .setSmallIcon(R.drawable.ic_tile)
+            .setContentTitle(if (treffer.size == 1) "AI Snip: 1 neuer Treffer" else "AI Snip: ${treffer.size} neue Treffer")
+            .setContentText(treffer.first().titel)
+            .setStyle(stil)
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        try {
+            nm.notify(1001, n)
+        } catch (e: SecurityException) {
+            DevLog.log("E810", "Benachrichtigung nicht erlaubt", e)
+        }
+    }
+}
+
+class AlarmWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result {
+        if (!Einst.alarmAn) return Result.success()
+        return try {
+            val neu = Feeds.aktualisieren(applicationContext)
+            Alarm.melden(applicationContext, neu.filter { Feeds.istAlarm(it) })
+            Result.success()
+        } catch (e: Exception) {
+            DevLog.log("E812", "Stichwort-Prüfung fehlgeschlagen", e)
+            Result.retry()
+        }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/App.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/App.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -295,11 +492,497 @@ class App : Application() {
         super.onCreate()
         DevLog.init(this)
         Einst.init(this)
+        if (Einst.alarmAn) Alarm.planen(this)
         val standard = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             DevLog.log("E900", "Absturz in Thread ${t.name}", e)
             standard?.uncaughtException(t, e)
         }
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Artikel.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Artikel.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.net.Uri
+import android.text.Html
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+data class ArtikelText(
+    val titel: String,
+    val quelle: String,
+    val url: String,
+    val text: String,
+    val paywall: Boolean,
+    val bild: String = ""
+)
+
+object ArtikelLeser {
+
+    private val OPT = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+
+    private val PAYWALL = listOf(
+        "\"isAccessibleForFree\":false", "\"isAccessibleForFree\": false", "\"isAccessibleForFree\":\"False\"",
+        "paywall", "WELTplus", "Jetzt weiterlesen", "Abo abschließen", "Exklusiv für Abonnenten",
+        "Plus-Artikel", "jetzt abonnieren"
+    )
+
+    /** Vorschaubild (og:image / twitter:image) aus dem HTML-Kopf. */
+    fun ogBild(html: String, basis: String): String? {
+        val tag = Regex("<meta[^>]+(?:property|name)=[\"'](?:og:image|og:image:url|twitter:image)[\"'][^>]*>", OPT).find(html)?.value
+            ?: return null
+        val inhalt = Regex("content=[\"']([^\"']+)[\"']", OPT).find(tag)?.groupValues?.get(1) ?: return null
+        return try {
+            java.net.URL(java.net.URL(basis), inhalt.replace("&amp;", "&")).toString()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun host(url: String): String = try {
+        (Uri.parse(url).host ?: url).removePrefix("www.")
+    } catch (_: Exception) {
+        url
+    }
+
+    fun ohneHtml(s: String): String =
+        Html.fromHtml(s, Html.FROM_HTML_MODE_LEGACY).toString()
+            .replace("￼", "")
+            .replace(Regex("[ \\t\\u00A0]+"), " ")
+            .trim()
+
+    suspend fun lade(url: String): ArtikelText = withContext(Dispatchers.IO) {
+        if (host(url).contains("news.google.")) {
+            throw AiFehler(
+                "E453",
+                "Google-News-Links lassen sich nicht direkt laden. Öffne den Artikel im Browser und teile ihn von dort an AI Snip."
+            )
+        }
+        val (endUrl, html) = Net.get(url, "E450")
+
+        val titel = Regex("<meta[^>]+property=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)", OPT).find(html)?.groupValues?.get(1)
+            ?: Regex("<title[^>]*>(.*?)</title>", OPT).find(html)?.groupValues?.get(1)
+            ?: host(endUrl)
+
+        var rumpf = html
+        for (tag in listOf("script", "style", "noscript", "header", "footer", "nav", "aside", "form", "figure")) {
+            rumpf = rumpf.replace(Regex("<$tag[\\s>].*?</$tag>", OPT), " ")
+        }
+        val bereich = Regex("<article[\\s>].*?</article>", OPT).findAll(rumpf).maxByOrNull { it.value.length }?.value ?: rumpf
+        var text = Regex("<p[\\s>].*?</p>", OPT).findAll(bereich)
+            .map { ohneHtml(it.value) }
+            .filter { it.length >= 40 }
+            .distinct()
+            .joinToString("\n\n")
+
+        if (text.length < 400) {
+            val jsonText = Regex("\"articleBody\"\\s*:\\s*\"(.*?)(?<!\\\\)\"", OPT).find(html)?.groupValues?.get(1)
+            if (jsonText != null && jsonText.length > text.length) {
+                text = jsonText.replace("\\n", "\n").replace("\\\"", "\"").replace("\\/", "/")
+            }
+        }
+
+        val markiert = PAYWALL.any { html.contains(it, ignoreCase = true) }
+        val paywall = markiert && text.length < 3000
+        if (paywall) DevLog.log("E451", "Bezahlschranke vermutet bei ${host(endUrl)} (${text.length} Zeichen)")
+        if (text.length < 150) {
+            throw AiFehler(
+                if (paywall) "E451" else "E452",
+                if (paywall) "Artikel hinter Bezahlschranke – markiere den Text im Browser und wähle „AI Snip“."
+                else "Kein Artikeltext gefunden. Tipp: Text im Browser markieren und „AI Snip“ wählen."
+            )
+        }
+        ArtikelText(ohneHtml(titel), host(endUrl), endUrl, text.take(20_000), paywall, ogBild(html, endUrl) ?: "")
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Backup.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Backup.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Sichern & Wiederherstellen – ohne API-Keys, Nachrichten und Kosten. */
+object Backup {
+    private val OHNE = setOf(
+        "k_oa", "k_ge", "ausg", "ausg_monat", "letzte", "letzte_akt", "foto_rev", "zugestimmt", "artikel_init", "sperre"
+    )
+
+    fun export(ctx: Context): String {
+        val einst = JSONObject()
+        for ((k, v) in Einst.p.all) {
+            if (k in OHNE || k.startsWith("cache_") || v == null) continue
+            val typ = when (v) {
+                is Boolean -> "b"
+                is Int -> "i"
+                is Long -> "l"
+                is Float -> "f"
+                is String -> "s"
+                else -> continue
+            }
+            einst.put(k, JSONObject().put("t", typ).put("v", v))
+        }
+        val db = Db.get(ctx)
+        val quellen = JSONArray()
+        db.quellen().forEach { quellen.put(JSONObject().put("url", it.url).put("name", it.name).put("aktiv", it.aktiv)) }
+        val apps = JSONArray()
+        db.apps().forEach { apps.put(JSONObject().put("pkg", it.pkg).put("label", it.label).put("an", it.enabled)) }
+        return JSONObject()
+            .put("aisnip_backup", 1)
+            .put("version", BuildConfig.VERSION_NAME)
+            .put("einstellungen", einst)
+            .put("quellen", quellen)
+            .put("apps", apps)
+            .toString(2)
+    }
+
+    fun import(ctx: Context, text: String): String {
+        val o = JSONObject(text)
+        if (!o.has("aisnip_backup")) throw AiFehler("E495", "Das ist keine AI-Snip-Sicherung")
+        val einst = o.optJSONObject("einstellungen") ?: JSONObject()
+        var n = 0
+        Einst.put {
+            for (k in einst.keys()) {
+                if (k in OHNE) continue
+                val e = einst.getJSONObject(k)
+                when (e.getString("t")) {
+                    "b" -> putBoolean(k, e.getBoolean("v"))
+                    "i" -> putInt(k, e.getInt("v"))
+                    "l" -> putLong(k, e.getLong("v"))
+                    "f" -> putFloat(k, e.getDouble("v").toFloat())
+                    "s" -> putString(k, e.getString("v"))
+                }
+                n++
+            }
+        }
+        val db = Db.get(ctx)
+        val quellen = o.optJSONArray("quellen") ?: JSONArray()
+        for (i in 0 until quellen.length()) {
+            val q = quellen.getJSONObject(i)
+            db.quelleSpeichere(q.getString("url"), q.getString("name"))
+            if (!q.optBoolean("aktiv", true)) db.quelleAktiv(q.getString("url"), false)
+        }
+        val apps = o.optJSONArray("apps") ?: JSONArray()
+        for (i in 0 until apps.length()) {
+            val a = apps.getJSONObject(i)
+            db.appGesehen(a.getString("pkg"), a.optString("label", a.getString("pkg")), a.optBoolean("an"))
+            db.setAppEnabled(a.getString("pkg"), a.optBoolean("an"))
+        }
+        if (Einst.hgTyp == "foto" && !java.io.File(ctx.filesDir, "hintergrund.jpg").exists()) Einst.hgTyp = "standard"
+        Alarm.planen(ctx)
+        Live.rev++
+        return "$n Einstellungen, ${quellen.length()} Quellen und ${apps.length()} Apps übernommen"
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Bilder.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Bilder.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
+import android.net.ConnectivityManager
+import android.provider.MediaStore
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
+import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** Dürfen gerade Bilder geladen werden? (Einstellung Immer / Nur WLAN / Aus) */
+fun bilderErlaubt(ctx: Context): Boolean = when (Einst.bilder) {
+    "aus" -> false
+    "wlan" -> {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        cm.isActiveNetworkMetered.not()
+    }
+    else -> true
+}
+
+private val QUELLFARBEN = listOf(
+    0xFF1565C0, 0xFF2E7D32, 0xFFAD1457, 0xFF6A1B9A, 0xFFEF6C00, 0xFF00838F, 0xFF4E342E, 0xFF37474F
+).map { Color(it) }
+
+fun quellFarbe(quelle: String): Color = QUELLFARBEN[Math.floorMod(quelle.hashCode(), QUELLFARBEN.size)]
+
+private val THEMEN = listOf(
+    "⚽" to listOf("fußball", "bundesliga", "sport", "tor ", "olymp", "tennis", "formel"),
+    "💶" to listOf("wirtschaft", "euro", "preis", "inflation", "börse", "aktie", "steuer", "rente", "zins", "bank", "unternehm"),
+    "🏛️" to listOf("regierung", "bundestag", "partei", "minister", "kanzler", "wahl", "politik", "gesetz", "spd", "cdu", "afd", "grüne", "fdp"),
+    "🌍" to listOf("ukraine", "russland", "china", "usa", "krieg", "israel", "nato", "eu-", "präsident"),
+    "🩺" to listOf("gesundheit", "krank", "klinik", "arzt", "virus", "medizin", "pflege"),
+    "💻" to listOf("ki ", "künstliche intelligenz", "digital", "internet", "apple", "google", "handy", "software", "cyber"),
+    "🔬" to listOf("studie", "forscher", "wissenschaft", "weltall", "klima"),
+    "🌦️" to listOf("wetter", "unwetter", "sturm", "hitze", "schnee", "regen"),
+    "🚗" to listOf("auto", "bahn", "verkehr", "flug", "stau"),
+    "🎭" to listOf("film", "musik", "kultur", "konzert", "star", "promi")
+)
+
+fun themenSymbol(titel: String): String {
+    val t = " ${titel.lowercase()} "
+    return THEMEN.firstOrNull { (_, woerter) -> woerter.any { t.contains(it) } }?.first ?: "📰"
+}
+
+/** Gestaltete Ersatzkarte, wenn kein Foto vorhanden ist. */
+@Composable
+fun Themenkarte(titel: String, quelle: String, modifier: Modifier = Modifier) {
+    val f = quellFarbe(quelle)
+    Box(
+        modifier.background(Brush.linearGradient(listOf(f, f.copy(red = f.red * 0.4f, green = f.green * 0.4f, blue = f.blue * 0.4f)))),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(themenSymbol(titel), fontSize = 44.sp)
+            Text(quelle, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+/** Artikelbild mit Lupe. Fehlt das Bild, wird es (falls erlaubt) von der Seite nachgeladen, sonst Themenkarte. */
+@Composable
+fun ArtikelBild(
+    bildUrl: String,
+    link: String,
+    titel: String,
+    quelle: String,
+    hoehe: Dp = 190.dp,
+    nachladen: Boolean = true
+) {
+    val ctx = LocalContext.current
+    val erlaubt = remember(Einst.rev) { bilderErlaubt(ctx) }
+    var bild by remember(link, bildUrl) { mutableStateOf(bildUrl) }
+    var gross by remember { mutableStateOf(false) }
+
+    LaunchedEffect(link, erlaubt) {
+        if (erlaubt && nachladen && bild.isEmpty() && link.startsWith("http")) {
+            val neu = try {
+                Feeds.ogBild(link)
+            } catch (_: Exception) {
+                null
+            }
+            bild = neu ?: "-"
+            Db.get(ctx).setBild(link, bild)
+        }
+    }
+
+    val zeigen = erlaubt && bild.startsWith("http")
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(hoehe)
+            .clip(RoundedCornerShape(12.dp))
+    ) {
+        Themenkarte(titel, quelle, Modifier.fillMaxSize())
+        if (zeigen) {
+            AsyncImage(
+                model = ImageRequest.Builder(ctx).data(bild).crossfade(true).build(),
+                contentDescription = titel,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            IconButton(
+                onClick = { gross = true },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(36.dp)
+                    .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+            ) {
+                Icon(Icons.Default.Search, contentDescription = "Bild vergrößern", tint = Color.White)
+            }
+        }
+    }
+    if (gross) BildVollbild(bild, titel) { gross = false }
+}
+
+/** Kleines Logo der Quelle. */
+@Composable
+fun QuellenLogo(link: String) {
+    val ctx = LocalContext.current
+    if (Einst.bilder == "aus") return
+    val host = ArtikelLeser.host(link)
+    AsyncImage(
+        model = ImageRequest.Builder(ctx).data("https://www.google.com/s2/favicons?domain=$host&sz=64").build(),
+        contentDescription = null,
+        modifier = Modifier
+            .size(16.dp)
+            .clip(RoundedCornerShape(3.dp))
+    )
+}
+
+/** Vollbild mit Zoom (zwei Finger oder Doppeltippen), Teilen und Speichern. */
+@Composable
+fun BildVollbild(url: String, titel: String, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var versatz by remember { mutableStateOf(Offset.Zero) }
+    var meldung by remember { mutableStateOf<String?>(null) }
+    val zustand = rememberTransformableState { z, pan, _ ->
+        zoom = (zoom * z).coerceIn(1f, 6f)
+        versatz = if (zoom == 1f) Offset.Zero else versatz + pan
+    }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            AsyncImage(
+                model = url,
+                contentDescription = titel,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onDoubleTap = {
+                            if (zoom > 1f) {
+                                zoom = 1f
+                                versatz = Offset.Zero
+                            } else {
+                                zoom = 2.5f
+                            }
+                        })
+                    }
+                    .transformable(zustand)
+                    .graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = versatz.x, translationY = versatz.y)
+            )
+            Column(Modifier.fillMaxWidth().systemBarsPadding().padding(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        titel, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium
+                    )
+                    IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Schließen", tint = Color.White) }
+                }
+            }
+            Column(
+                Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                val m = meldung
+                if (m != null) Text(m, color = Color.White, style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            val b = ladeBitmap(ctx, url)
+                            if (b != null) teileBild(ctx, b, titel) else meldung = "E480: Bild nicht verfügbar"
+                        }
+                    }) { Text("Teilen", color = Color.White) }
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            val b = ladeBitmap(ctx, url)
+                            meldung = if (b != null && speichereBild(ctx, b)) "In Galerie gespeichert (Bilder/AI Snip)" else "E480: Speichern fehlgeschlagen"
+                        }
+                    }) { Text("Speichern", color = Color.White) }
+                }
+            }
+        }
+    }
+}
+
+suspend fun ladeBitmap(ctx: Context, url: String): Bitmap? = try {
+    val req = ImageRequest.Builder(ctx).data(url).allowHardware(false).build()
+    (ctx.imageLoader.execute(req).drawable as? BitmapDrawable)?.bitmap
+} catch (e: Exception) {
+    DevLog.log("E480", "Bild nicht ladbar", e)
+    null
+}
+
+suspend fun speichereBild(ctx: Context, b: Bitmap): Boolean = withContext(Dispatchers.IO) {
+    try {
+        val werte = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "AISnip_${System.currentTimeMillis()}.jpg")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AI Snip")
+        }
+        val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, werte) ?: return@withContext false
+        ctx.contentResolver.openOutputStream(uri)?.use { b.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        true
+    } catch (e: Exception) {
+        DevLog.log("E480", "Bild konnte nicht gespeichert werden", e)
+        false
+    }
+}
+
+/** Speichert ein Bild im Cache und öffnet das Teilen-Menü (Bild + optionaler Text). */
+suspend fun teileBild(ctx: Context, b: Bitmap, text: String, png: Boolean = false) {
+    try {
+        val datei = withContext(Dispatchers.IO) {
+            val ordner = File(ctx.cacheDir, "teilen").apply { mkdirs() }
+            ordner.listFiles()?.forEach { it.delete() }
+            val f = File(ordner, "ai_snip_${System.currentTimeMillis()}." + if (png) "png" else "jpg")
+            f.outputStream().use {
+                b.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 92, it)
+            }
+            f
+        }
+        val uri = FileProvider.getUriForFile(ctx, "com.mishkarockheart.aisnip.dateien", datei)
+        val i = Intent(Intent.ACTION_SEND)
+            .setType(if (png) "image/png" else "image/jpeg")
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .putExtra(Intent.EXTRA_TEXT, text)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        ctx.startActivity(Intent.createChooser(i, "Teilen").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    } catch (e: Exception) {
+        DevLog.log("E490", "Teilen des Bildes fehlgeschlagen", e)
     }
 }
 AISNIP_EOF
@@ -329,6 +1012,22 @@ data class Msg(
 
 data class AppEintrag(val pkg: String, val label: String, val enabled: Boolean)
 
+data class VerlaufEintrag(val id: Long, val url: String, val titel: String, val quelle: String, val text: String, val ts: Long)
+
+data class Merk(val url: String, val titel: String, val quelle: String, val ts: Long, val bild: String = "")
+
+data class Quelle(val url: String, val name: String, val aktiv: Boolean)
+
+data class FeedArtikel(
+    val link: String,
+    val titel: String,
+    val quelle: String,
+    val beschreibung: String,
+    val ts: Long,
+    val gelesen: Boolean = false,
+    val bild: String = ""
+)
+
 object Live {
     var rev by mutableIntStateOf(0)
 }
@@ -349,7 +1048,7 @@ object Bekannt {
 fun sha(s: String): String =
     MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 1) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 2) {
 
     companion object {
         @Volatile
@@ -362,9 +1061,19 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         db.execSQL("CREATE TABLE msg(id INTEGER PRIMARY KEY AUTOINCREMENT, pkg TEXT, app TEXT, chat TEXT, sender TEXT, text TEXT, ts INTEGER, hash TEXT UNIQUE)")
         db.execSQL("CREATE INDEX msg_ts ON msg(ts)")
         db.execSQL("CREATE TABLE apps(pkg TEXT PRIMARY KEY, label TEXT, enabled INTEGER, seen INTEGER)")
+        tabellenV2(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) tabellenV2(db)
+    }
+
+    private fun tabellenV2(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS verlauf(id INTEGER PRIMARY KEY AUTOINCREMENT, schluessel TEXT UNIQUE, url TEXT, titel TEXT, quelle TEXT, text TEXT, ts INTEGER)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS merk(url TEXT PRIMARY KEY, titel TEXT, quelle TEXT, ts INTEGER, bild TEXT DEFAULT '')")
+        db.execSQL("CREATE TABLE IF NOT EXISTS quellen(url TEXT PRIMARY KEY, name TEXT, aktiv INTEGER)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS feed(link TEXT PRIMARY KEY, titel TEXT, quelle TEXT, beschreibung TEXT, ts INTEGER, gelesen INTEGER DEFAULT 0, bild TEXT DEFAULT '')")
+    }
 
     fun insertMsg(m: Msg, schluessel: String): Boolean {
         val cv = ContentValues().apply {
@@ -401,6 +1110,149 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
 
     fun loescheAlle() {
         writableDatabase.delete("msg", null, null)
+        writableDatabase.delete("verlauf", null, null)
+        writableDatabase.delete("merk", null, null)
+        writableDatabase.delete("feed", null, null)
+        Live.rev++
+    }
+
+    private fun zaehle(tabelle: String): Int =
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM $tabelle", null).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+    fun anzahlVerlauf() = zaehle("verlauf")
+    fun anzahlFeed() = zaehle("feed")
+    fun anzahlMerk() = zaehle("merk")
+
+    // ---------- Verlauf ----------
+    fun verlaufHole(schluessel: String): VerlaufEintrag? =
+        readableDatabase.rawQuery(
+            "SELECT id, url, titel, quelle, text, ts FROM verlauf WHERE schluessel = ?", arrayOf(schluessel)
+        ).use { c ->
+            if (c.moveToFirst()) VerlaufEintrag(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4), c.getLong(5)) else null
+        }
+
+    fun verlaufSpeichere(schluessel: String, url: String, titel: String, quelle: String, text: String) {
+        val cv = ContentValues().apply {
+            put("schluessel", schluessel); put("url", url); put("titel", titel)
+            put("quelle", quelle); put("text", text); put("ts", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("verlauf", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        writableDatabase.execSQL("DELETE FROM verlauf WHERE id NOT IN (SELECT id FROM verlauf ORDER BY ts DESC LIMIT 50)")
+        Live.rev++
+    }
+
+    fun verlauf(): List<VerlaufEintrag> {
+        val out = mutableListOf<VerlaufEintrag>()
+        readableDatabase.rawQuery("SELECT id, url, titel, quelle, text, ts FROM verlauf ORDER BY ts DESC", null).use { c ->
+            while (c.moveToNext()) {
+                out += VerlaufEintrag(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4), c.getLong(5))
+            }
+        }
+        return out
+    }
+
+    fun verlaufLoeschen(id: Long) {
+        writableDatabase.delete("verlauf", "id = ?", arrayOf(id.toString()))
+        Live.rev++
+    }
+
+    fun verlaufLeeren() {
+        writableDatabase.delete("verlauf", null, null)
+        Live.rev++
+    }
+
+    // ---------- Merkliste ----------
+    fun merke(url: String, titel: String, quelle: String, bild: String = "") {
+        val cv = ContentValues().apply {
+            put("url", url); put("titel", titel); put("quelle", quelle); put("ts", System.currentTimeMillis())
+            put("bild", bild)
+        }
+        writableDatabase.insertWithOnConflict("merk", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        Live.rev++
+    }
+
+    fun istGemerkt(url: String): Boolean =
+        readableDatabase.rawQuery("SELECT 1 FROM merk WHERE url = ?", arrayOf(url)).use { it.moveToFirst() }
+
+    fun merkliste(): List<Merk> {
+        val out = mutableListOf<Merk>()
+        readableDatabase.rawQuery("SELECT url, titel, quelle, ts, bild FROM merk ORDER BY ts DESC", null).use { c ->
+            while (c.moveToNext()) out += Merk(c.getString(0), c.getString(1), c.getString(2), c.getLong(3), c.getString(4) ?: "")
+        }
+        return out
+    }
+
+    fun entferneMerk(url: String) {
+        writableDatabase.delete("merk", "url = ?", arrayOf(url))
+        Live.rev++
+    }
+
+    fun merklisteLeeren() {
+        writableDatabase.delete("merk", null, null)
+        Live.rev++
+    }
+
+    // ---------- Quellen & Feed ----------
+    fun quellen(): List<Quelle> {
+        val out = mutableListOf<Quelle>()
+        readableDatabase.rawQuery("SELECT url, name, aktiv FROM quellen ORDER BY name", null).use { c ->
+            while (c.moveToNext()) out += Quelle(c.getString(0), c.getString(1), c.getInt(2) == 1)
+        }
+        return out
+    }
+
+    fun quelleSpeichere(url: String, name: String) {
+        val cv = ContentValues().apply { put("url", url); put("name", name); put("aktiv", 1) }
+        writableDatabase.insertWithOnConflict("quellen", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        Live.rev++
+    }
+
+    fun quelleAktiv(url: String, an: Boolean) {
+        writableDatabase.update("quellen", ContentValues().apply { put("aktiv", if (an) 1 else 0) }, "url = ?", arrayOf(url))
+        Live.rev++
+    }
+
+    fun quelleLoeschen(q: Quelle) {
+        writableDatabase.delete("quellen", "url = ?", arrayOf(q.url))
+        writableDatabase.delete("feed", "quelle = ?", arrayOf(q.name))
+        Live.rev++
+    }
+
+    fun feedEinfuegen(a: FeedArtikel): Boolean {
+        val cv = ContentValues().apply {
+            put("link", a.link); put("titel", a.titel); put("quelle", a.quelle)
+            put("beschreibung", a.beschreibung); put("ts", a.ts); put("gelesen", 0); put("bild", a.bild)
+        }
+        return writableDatabase.insertWithOnConflict("feed", null, cv, SQLiteDatabase.CONFLICT_IGNORE) != -1L
+    }
+
+    fun feed(limit: Int = 500): List<FeedArtikel> {
+        val out = mutableListOf<FeedArtikel>()
+        readableDatabase.rawQuery(
+            "SELECT link, titel, quelle, beschreibung, ts, gelesen, bild FROM feed ORDER BY ts DESC LIMIT ?", arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += FeedArtikel(
+                    c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), c.getInt(5) == 1,
+                    c.getString(6) ?: ""
+                )
+            }
+        }
+        return out
+    }
+
+    fun gelesen(link: String) {
+        writableDatabase.update("feed", ContentValues().apply { put("gelesen", 1) }, "link = ?", arrayOf(link))
+        Live.rev++
+    }
+
+    /** Speichert ein nachgeladenes Bild ("-" = keins vorhanden). Ohne Neuaufbau der Liste. */
+    fun setBild(link: String, bild: String) {
+        writableDatabase.update("feed", ContentValues().apply { put("bild", bild) }, "link = ?", arrayOf(link))
+    }
+
+    fun feedAlteLoeschen(ts: Long) {
+        writableDatabase.delete("feed", "ts < ?", arrayOf(ts.toString()))
     }
 
     fun chats(pkg: String): List<String> {
@@ -496,6 +1348,8 @@ object DevLog {
         appendLine("Filter: ${Einst.zeitfilter} | Max: ${Einst.maxNachrichten} | Löschfrist: ${Einst.loeschTage} Tage")
         appendLine("Kostenlimit: ${if (Einst.limitAn) "an (${Einst.limitBetrag} $)" else "aus"} | Monat: ${"%.4f".format(Einst.ausgabenAktuell())} $")
         appendLine("Profile: ${Einst.profile().size} | App-Sperre: ${Einst.sperreAn}")
+        appendLine("News-Quellen: ${db.quellen().count { it.aktiv }}/${db.quellen().size} | Feed: ${db.anzahlFeed()} | Gemerkt: ${db.anzahlMerk()} | Verlauf: ${db.anzahlVerlauf()}")
+        appendLine("Alarm: ${Einst.alarmAn} | Filter: ${if (Einst.filterNur.isBlank() && Einst.filterOhne.isBlank()) "aus" else "an"}")
         appendLine("=== Protokoll ===")
         append(inhalt().ifBlank { "Keine Einträge" })
     }
@@ -531,6 +1385,10 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlin.reflect.KProperty
 
 data class Profil(val id: String, val name: String, val anweisung: String)
+
+const val ARTIKEL_ANWEISUNG =
+    "Fasse den Artikel sachlich zusammen. Nenne zuerst die Kernaussage in einem Satz, " +
+        "dann die wichtigsten Fakten und Zahlen in Stichpunkten und zum Schluss ein kurzes Fazit."
 
 object Crypto {
     private const val ALIAS = "aisnip_key"
@@ -616,6 +1474,14 @@ object Einst {
                 )
             )
         }
+        if (!p.getBoolean("artikel_init", false)) {
+            val neu = Profil(UUID.randomUUID().toString(), "Artikel", ARTIKEL_ANWEISUNG)
+            speichereProfile(profile() + neu)
+            put {
+                putString("art_profil", neu.id)
+                putBoolean("artikel_init", true)
+            }
+        }
     }
 
     fun put(block: SharedPreferences.Editor.() -> Unit) {
@@ -653,6 +1519,27 @@ object Einst {
     var fotoRev by IntP("foto_rev", 0)
     var schrift by FloatP("schrift", 1f)
     var standardProfil by StrP("std_profil", "")
+    var artikelProfilId by StrP("art_profil", "")
+    var laenge by StrP("laenge", "mittel")
+    var filterNur by StrP("filter_nur", "")
+    var filterOhne by StrP("filter_ohne", "")
+    var nurUngelesen by BoolP("nur_ungelesen", false)
+    var alarmAn by BoolP("alarm", false)
+    var alarmWoerter by StrP("alarm_woerter", "")
+    var letzteAktualisierung by LongP("letzte_akt", 0L)
+    var bilder by StrP("bilder", "immer")
+    var kartenFormat by StrP("karte_format", "quadrat")
+    var kartenStil by StrP("karte_stil", "dunkel")
+    var kartenFoto by BoolP("karte_foto", true)
+
+    fun artikelProfil(): Profil {
+        val alle = profile()
+        return alle.firstOrNull { it.id == artikelProfilId }
+            ?: alle.firstOrNull()
+            ?: Profil("artikel", "Artikel", ARTIKEL_ANWEISUNG)
+    }
+
+    fun modell(): String = (if (anbieter == "openai") modellOpenai else modellGemini).trim()
 
     // ---- Kosten ----
     private fun monat() = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
@@ -739,6 +1626,241 @@ object Einst {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Feeds.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Feeds.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.util.Xml
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import org.xmlpull.v1.XmlPullParser
+import java.io.StringReader
+import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Locale
+
+object Feeds {
+
+    val VORSCHLAEGE = listOf(
+        "Tagesschau" to "https://www.tagesschau.de/index~rss2.xml",
+        "Spiegel" to "https://www.spiegel.de/schlagzeilen/index.rss",
+        "Welt" to "https://www.welt.de/feeds/latest.rss",
+        "n-tv" to "https://www.n-tv.de/rss",
+        "NZZ" to "https://www.nzz.ch/recent.rss",
+        "Epoch Times" to "epochtimes.de",
+        "Focus" to "focus.de",
+        "Google News" to "https://news.google.com/rss?hl=de&gl=DE&ceid=DE:de"
+    )
+
+    fun googleSuche(wort: String): String =
+        "https://news.google.com/rss/search?q=" + URLEncoder.encode(wort.trim(), "UTF-8") + "&hl=de&gl=DE&ceid=DE:de"
+
+    private fun istFeed(s: String): Boolean {
+        val kopf = s.take(1500).lowercase()
+        return kopf.contains("<rss") || kopf.contains("<feed") || kopf.contains("<rdf:rdf")
+    }
+
+    /** Findet zu einer Eingabe (Webseite oder Feed-Link) den Feed. Gibt (Feed-Adresse, Name) zurück. */
+    suspend fun hinzufuegen(ctx: Context, eingabe: String, name: String? = null): String = withContext(Dispatchers.IO) {
+        var u = eingabe.trim()
+        if (u.isEmpty()) throw AiFehler("E461", "Bitte eine Adresse eingeben")
+        if (!u.startsWith("http")) u = "https://$u"
+        val (endUrl, inhalt) = Net.get(u, "E461")
+        var feedUrl: String? = null
+        var feedInhalt: String? = null
+        if (istFeed(inhalt)) {
+            feedUrl = u
+            feedInhalt = inhalt
+        } else {
+            val treffer = Regex(
+                "<link[^>]+type=[\"']application/(?:rss|atom)\\+xml[\"'][^>]*>",
+                RegexOption.IGNORE_CASE
+            ).findAll(inhalt).mapNotNull {
+                Regex("href=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).find(it.value)?.groupValues?.get(1)
+            }.toList()
+            val kandidaten = treffer.map { URL(URL(endUrl), it.replace("&amp;", "&")).toString() } +
+                listOf("/feed", "/rss", "/rss.xml", "/feed.xml", "/index.rss", "/feeds/latest.rss", "/feed/")
+                    .map { URL(URL(endUrl), it).toString() }
+            for (k in kandidaten) {
+                try {
+                    val (_, t) = Net.get(k, "E461")
+                    if (istFeed(t)) {
+                        feedUrl = k
+                        feedInhalt = t
+                        break
+                    }
+                } catch (_: AiFehler) {
+                }
+            }
+        }
+        if (feedUrl == null || feedInhalt == null) {
+            throw AiFehler("E461", "Auf dieser Seite wurde kein News-Feed gefunden")
+        }
+        val (kanal, _) = parse(feedInhalt, "")
+        val anzeige = name ?: kanal?.takeIf { it.isNotBlank() }?.take(40) ?: ArtikelLeser.host(feedUrl)
+        Db.get(ctx).quelleSpeichere(feedUrl, anzeige)
+        anzeige
+    }
+
+    /** Lädt alle aktiven Quellen neu. Gibt die neu hinzugekommenen Artikel zurück. */
+    suspend fun aktualisieren(ctx: Context): List<FeedArtikel> = withContext(Dispatchers.IO) {
+        val db = Db.get(ctx)
+        val neu = mutableListOf<FeedArtikel>()
+        for (q in db.quellen().filter { it.aktiv }) {
+            try {
+                val (_, xml) = Net.get(q.url, "E460")
+                val (_, artikel) = parse(xml, q.name)
+                for (a in artikel) if (db.feedEinfuegen(a)) neu += a
+            } catch (e: Exception) {
+                DevLog.log("E460", "Feed „${q.name}“ nicht lesbar: ${e.message}")
+            }
+        }
+        db.feedAlteLoeschen(System.currentTimeMillis() - Einst.loeschTage * 86_400_000L)
+        Einst.letzteAktualisierung = System.currentTimeMillis()
+        Live.rev++
+        neu
+    }
+
+    private fun woerter(s: String) = s.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+    fun passt(a: FeedArtikel): Boolean {
+        val t = a.titel + " " + a.beschreibung
+        val nur = woerter(Einst.filterNur)
+        val ohne = woerter(Einst.filterOhne)
+        if (nur.isNotEmpty() && nur.none { t.contains(it, ignoreCase = true) }) return false
+        if (ohne.any { t.contains(it, ignoreCase = true) }) return false
+        return true
+    }
+
+    fun istAlarm(a: FeedArtikel): Boolean {
+        val t = a.titel + " " + a.beschreibung
+        return woerter(Einst.alarmWoerter).any { t.contains(it, ignoreCase = true) }
+    }
+
+    fun liste(ctx: Context): List<FeedArtikel> =
+        Db.get(ctx).feed().filter { passt(it) && (!Einst.nurUngelesen || !it.gelesen) }
+
+    /** Gibt (Kanal-Titel, Artikel) zurück. */
+    fun parse(xml: String, quelle: String): Pair<String?, List<FeedArtikel>> {
+        val p = Xml.newPullParser()
+        try {
+            p.setFeature("http://xmlpull.org/v1/doc/features.html#relaxed", true)
+        } catch (_: Exception) {
+        }
+        p.setInput(StringReader(xml.trimStart('﻿', ' ', '\n', '\r', '\t')))
+        val out = mutableListOf<FeedArtikel>()
+        var kanal: String? = null
+        var imEintrag = false
+        var tag = ""
+        var titel = StringBuilder()
+        var link = StringBuilder()
+        var besch = StringBuilder()
+        var datum = StringBuilder()
+        var bild = ""
+        var roh = StringBuilder()
+        var ereignis = p.eventType
+        while (ereignis != XmlPullParser.END_DOCUMENT) {
+            when (ereignis) {
+                XmlPullParser.START_TAG -> {
+                    tag = p.name.lowercase()
+                    if (tag == "item" || tag == "entry") {
+                        imEintrag = true
+                        titel = StringBuilder(); link = StringBuilder(); besch = StringBuilder(); datum = StringBuilder()
+                        bild = ""
+                        roh = StringBuilder()
+                    } else if (imEintrag && (tag == "enclosure" || tag == "media:content" || tag == "media:thumbnail")) {
+                        val u = p.getAttributeValue(null, "url")
+                        val typ = (p.getAttributeValue(null, "type") ?: "") + (p.getAttributeValue(null, "medium") ?: "")
+                        val istBild = tag == "media:thumbnail" || typ.contains("image") ||
+                            (typ.isEmpty() && u != null && Regex("\\.(jpe?g|png|webp)", RegexOption.IGNORE_CASE).containsMatchIn(u))
+                        if (u != null && istBild && (bild.isEmpty() || tag == "media:content")) bild = u
+                    } else if (imEintrag && tag == "itunes:image") {
+                        val u = p.getAttributeValue(null, "href")
+                        if (u != null && bild.isEmpty()) bild = u
+                    } else if (imEintrag && tag == "link") {
+                        val href = p.getAttributeValue(null, "href")
+                        val rel = p.getAttributeValue(null, "rel")
+                        if (href != null && link.isEmpty() && (rel == null || rel == "alternate")) link.append(href)
+                    }
+                }
+                XmlPullParser.TEXT -> {
+                    val t = p.text ?: ""
+                    if (imEintrag) {
+                        when (tag) {
+                            "title" -> titel.append(t)
+                            "link" -> if (t.isNotBlank()) link.append(t.trim())
+                            "description", "summary", "content" -> {
+                                if (besch.length < 2000) besch.append(t)
+                                if (roh.length < 20_000) roh.append(t)
+                            }
+                            "content:encoded" -> if (roh.length < 20_000) roh.append(t)
+                            "pubdate", "published", "updated", "dc:date" -> datum.append(t)
+                        }
+                    } else if (tag == "title" && kanal == null && t.isNotBlank()) {
+                        kanal = t.trim()
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    val name = p.name.lowercase()
+                    if ((name == "item" || name == "entry") && imEintrag) {
+                        imEintrag = false
+                        val l = link.toString().trim()
+                        val ti = ArtikelLeser.ohneHtml(titel.toString())
+                        if (bild.isEmpty()) {
+                            bild = Regex("<img[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                                .find(roh.toString())?.groupValues?.get(1)?.replace("&amp;", "&") ?: ""
+                        }
+                        if (l.isNotEmpty() && ti.isNotEmpty()) {
+                            out += FeedArtikel(
+                                link = l, titel = ti, quelle = quelle,
+                                beschreibung = ArtikelLeser.ohneHtml(besch.toString()).take(300),
+                                ts = datum(datum.toString().trim()),
+                                bild = if (bild.startsWith("http")) bild else ""
+                            )
+                        }
+                    }
+                    tag = ""
+                }
+            }
+            ereignis = p.next()
+        }
+        return kanal to out
+    }
+
+    private val sperre = kotlinx.coroutines.sync.Semaphore(3)
+
+    /** Lädt das Vorschaubild eines Artikels nach (nur der Seitenkopf wird geladen). */
+    suspend fun ogBild(link: String): String? = sperre.withPermit {
+        withContext(Dispatchers.IO) {
+            if (ArtikelLeser.host(link).contains("news.google.")) return@withContext null
+            val html = Net.kopf(link) ?: return@withContext null
+            ArtikelLeser.ogBild(html, link)
+        }
+    }
+
+    private val FORMATE = listOf(
+        "EEE, dd MMM yyyy HH:mm:ss Z", "EEE, dd MMM yyyy HH:mm:ss zzz", "EEE, d MMM yyyy HH:mm:ss Z",
+        "EEE, dd MMM yyyy HH:mm Z", "yyyy-MM-dd'T'HH:mm:ssXXX", "yyyy-MM-dd'T'HH:mm:ss.SSSXXX", "yyyy-MM-dd'T'HH:mm:ss'Z'"
+    )
+
+    private fun datum(s: String): Long {
+        if (s.isNotEmpty()) {
+            for (f in FORMATE) {
+                try {
+                    val d = SimpleDateFormat(f, Locale.US).parse(s)
+                    if (d != null) return minOf(d.time, System.currentTimeMillis())
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return System.currentTimeMillis()
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Listener.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Listener.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -818,7 +1940,26 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -831,6 +1972,7 @@ class MainActivity : FragmentActivity() {
 
     private var entsperrt by mutableStateOf(false)
     private var schnell by mutableStateOf(false)
+    private var startTab by mutableStateOf<String?>(null)
     private var weg = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -838,12 +1980,13 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         entsperrt = !Einst.sperreAn
         schnell = intent?.getBooleanExtra("schnell", false) == true
+        startTab = intent?.getStringExtra("tab")
         setContent {
             AiSnipTheme {
                 if (!entsperrt) {
                     SperrScreen { entsperren() }
                 } else {
-                    AppRoot(schnell) { schnell = false }
+                    AppRoot(schnell, { schnell = false }, startTab) { startTab = null }
                 }
             }
         }
@@ -852,6 +1995,7 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra("schnell", false)) schnell = true
+        intent.getStringExtra("tab")?.let { startTab = it }
     }
 
     override fun onPause() {
@@ -896,26 +2040,439 @@ class MainActivity : FragmentActivity() {
 }
 
 @Composable
-fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit) {
+fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, startTabErledigt: () -> Unit) {
     if (!Einst.zugestimmt) {
         ZustimmungScreen()
         return
     }
-    var seite by rememberSaveable { mutableStateOf("start") }
-    val unterseiten = listOf("profile", "apps", "aussehen", "entwickler", "ueber")
-    BackHandler(enabled = seite != "start") {
-        seite = if (seite in unterseiten) "einstellungen" else "start"
+    var seite by rememberSaveable { mutableStateOf("tabs") }
+    var tab by rememberSaveable { mutableStateOf("chats") }
+    var artikelUrl by rememberSaveable { mutableStateOf("") }
+    val unterseiten = listOf("profile", "apps", "aussehen", "entwickler", "ueber", "hilfe")
+
+    LaunchedEffect(schnell) {
+        if (schnell) {
+            seite = "tabs"
+            tab = "chats"
+        }
+    }
+    LaunchedEffect(startTab) {
+        if (startTab != null) {
+            seite = "tabs"
+            tab = startTab
+            startTabErledigt()
+        }
+    }
+
+    BackHandler(enabled = seite != "tabs" || tab != "chats") {
+        when {
+            seite in unterseiten -> seite = "einstellungen"
+            seite != "tabs" -> seite = "tabs"
+            else -> tab = "chats"
+        }
+    }
+    val oeffne: (String) -> Unit = { seite = it }
+    val zeigeArtikel: (String) -> Unit = {
+        artikelUrl = it
+        seite = "artikel"
     }
     val zurEinst = { seite = "einstellungen" }
+    val zurueck = { seite = "tabs" }
+
     when (seite) {
-        "einstellungen" -> EinstellungenScreen(onBack = { seite = "start" }, oeffne = { seite = it })
+        "einstellungen" -> EinstellungenScreen(onBack = zurueck, oeffne = oeffne)
         "profile" -> ProfileScreen(onBack = zurEinst)
         "apps" -> AppsScreen(onBack = zurEinst)
         "aussehen" -> AussehenScreen(onBack = zurEinst)
         "entwickler" -> EntwicklerScreen(onBack = zurEinst)
         "ueber" -> UeberScreen(onBack = zurEinst)
-        else -> StartScreen(schnell, schnellErledigt, oeffne = { seite = it })
+        "hilfe" -> HilfeScreen(onBack = zurEinst)
+        "quellen" -> QuellenScreen(onBack = zurueck)
+        "artikel" -> ArtikelAnsicht(url = artikelUrl, text = null, imFenster = false, onSchliessen = zurueck)
+        else -> {
+            val reiter = listOf(
+                Triple("chats", "Chats", Icons.Default.Email),
+                Triple("news", "News", Icons.AutoMirrored.Filled.List),
+                Triple("gemerkt", "Gemerkt", Icons.Default.Star),
+                Triple("verlauf", "Verlauf", Icons.Default.DateRange)
+            )
+            val inhalt: @Composable () -> Unit = {
+                when (tab) {
+                    "news" -> NewsScreen(oeffne, zeigeArtikel)
+                    "gemerkt" -> GemerktScreen(oeffne, zeigeArtikel)
+                    "verlauf" -> VerlaufScreen(oeffne)
+                    else -> StartScreen(schnell, schnellErledigt, oeffne)
+                }
+            }
+            if (istBreit()) {
+                Row(Modifier.fillMaxSize()) {
+                    NavigationRail(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)) {
+                        reiter.forEach { (k, name, icon) ->
+                            NavigationRailItem(
+                                selected = tab == k,
+                                onClick = { tab = k },
+                                icon = { Icon(icon, contentDescription = name) },
+                                label = { Text(name) }
+                            )
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight()) { inhalt() }
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(1f)) { inhalt() }
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)) {
+                        reiter.forEach { (k, name, icon) ->
+                            NavigationBarItem(
+                                selected = tab == k,
+                                onClick = { tab = k },
+                                icon = { Icon(icon, contentDescription = name) },
+                                label = { Text(name) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Net.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Net.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.Charset
+
+object Net {
+    private const val UA =
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+
+    /** Lädt eine Seite. Gibt (endgültige Adresse, Inhalt) zurück. */
+    fun get(url: String, fehlerCode: String): Pair<String, String> {
+        var adresse = url
+        repeat(6) {
+            val c = try {
+                URL(adresse).openConnection() as HttpURLConnection
+            } catch (e: Exception) {
+                throw AiFehler(fehlerCode, "Ungültige Adresse: $adresse")
+            }
+            try {
+                c.instanceFollowRedirects = false
+                c.connectTimeout = 15_000
+                c.readTimeout = 30_000
+                c.setRequestProperty("User-Agent", UA)
+                c.setRequestProperty("Accept-Language", "de-DE,de;q=0.9,en;q=0.5")
+                val status = c.responseCode
+                if (status in 300..399) {
+                    val ziel = c.getHeaderField("Location") ?: throw AiFehler(fehlerCode, "Weiterleitung ohne Ziel")
+                    adresse = URL(URL(adresse), ziel).toString()
+                    return@repeat
+                }
+                if (status !in 200..299) throw AiFehler(fehlerCode, "Seite nicht ladbar (HTTP $status)")
+                val bytes = c.inputStream.use { it.readBytes() }
+                return adresse to String(bytes, zeichensatz(c.contentType, bytes))
+            } catch (e: AiFehler) {
+                throw e
+            } catch (e: IOException) {
+                throw AiFehler("E300", "Keine Verbindung (${e.javaClass.simpleName})")
+            } finally {
+                c.disconnect()
+            }
+        }
+        throw AiFehler(fehlerCode, "Zu viele Weiterleitungen")
+    }
+
+    /** Lädt nur den Anfang einer Seite (für Vorschaubilder). */
+    fun kopf(url: String, maxBytes: Int = 80_000): String? {
+        var adresse = url
+        repeat(5) {
+            val c = try {
+                URL(adresse).openConnection() as HttpURLConnection
+            } catch (_: Exception) {
+                return null
+            }
+            try {
+                c.instanceFollowRedirects = false
+                c.connectTimeout = 10_000
+                c.readTimeout = 15_000
+                c.setRequestProperty("User-Agent", UA)
+                val status = c.responseCode
+                if (status in 300..399) {
+                    val ziel = c.getHeaderField("Location") ?: return null
+                    adresse = URL(URL(adresse), ziel).toString()
+                    return@repeat
+                }
+                if (status !in 200..299) return null
+                val puffer = ByteArray(maxBytes)
+                var n = 0
+                c.inputStream.use { ein ->
+                    while (n < maxBytes) {
+                        val r = ein.read(puffer, n, maxBytes - n)
+                        if (r < 0) break
+                        n += r
+                    }
+                }
+                return String(puffer, 0, n, Charsets.UTF_8)
+            } catch (_: Exception) {
+                return null
+            } finally {
+                c.disconnect()
+            }
+        }
+        return null
+    }
+
+    private fun zeichensatz(contentType: String?, bytes: ByteArray): Charset {
+        val kopf = String(bytes, 0, minOf(bytes.size, 2000), Charsets.ISO_8859_1)
+        val name = Regex("charset=([\\w-]+)", RegexOption.IGNORE_CASE).find(contentType ?: "")?.groupValues?.get(1)
+            ?: Regex("(?:encoding|charset)=[\"']?([\\w-]+)", RegexOption.IGNORE_CASE).find(kopf)?.groupValues?.get(1)
+        return try {
+            if (name != null) Charset.forName(name) else Charsets.UTF_8
+        } catch (_: Exception) {
+            Charsets.UTF_8
+        }
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/SnipKarte.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/SnipKarte.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Erzeugt die gestaltete „Snip-Karte“ als Bild. */
+object SnipKarte {
+
+    fun bereinigen(text: String): String = text
+        .replace("**", "")
+        .replace(Regex("(?m)^#+\\s*"), "")
+        .replace(Regex("(?m)^\\s*[-*]\\s+"), "• ")
+        .replace(Regex("\n{3,}"), "\n\n")
+        .trim()
+
+    private fun layout(text: CharSequence, paint: TextPaint, breite: Int, maxZeilen: Int, abstand: Float): StaticLayout =
+        StaticLayout.Builder.obtain(text, 0, text.length, paint, breite)
+            .setLineSpacing(0f, abstand)
+            .setMaxLines(maxZeilen.coerceAtLeast(1))
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+
+    private fun zeichneZugeschnitten(c: Canvas, b: Bitmap, ziel: Rect) {
+        val sr = b.width.toFloat() / b.height
+        val zr = ziel.width().toFloat() / ziel.height()
+        val src = if (sr > zr) {
+            val nw = (b.height * zr).toInt()
+            val x = (b.width - nw) / 2
+            Rect(x, 0, x + nw, b.height)
+        } else {
+            val nh = (b.width / zr).toInt()
+            val y = (b.height - nh) / 2
+            Rect(0, y, b.width, y + nh)
+        }
+        c.drawBitmap(b, src, ziel, Paint(Paint.FILTER_BITMAP_FLAG))
+    }
+
+    suspend fun erstelle(
+        titel: String,
+        quelle: String,
+        text: String,
+        foto: Bitmap?,
+        format: String,
+        stil: String
+    ): Bitmap = withContext(Dispatchers.Default) {
+        val w = 1080
+        val h = if (format == "status") 1920 else 1350
+        val akzent = AKZENTE[Einst.akzent.coerceIn(AKZENTE.indices)].toArgb()
+        val (hg, schrift, neben) = when (stil) {
+            "hell" -> Triple(0xFFFAFAFA.toInt(), 0xFF111111.toInt(), 0xFF555555.toInt())
+            "akzent" -> Triple(akzent, 0xFFFFFFFF.toInt(), 0xDDFFFFFF.toInt())
+            else -> Triple(0xFF121212.toInt(), 0xFFFFFFFF.toInt(), 0xFFB0B0B0.toInt())
+        }
+        val hervor = if (stil == "akzent") 0xFFFFFFFF.toInt() else akzent
+
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(hg)
+
+        // Bildbereich
+        val bildH = (h * if (format == "status") 0.36f else 0.38f).toInt()
+        val bildRect = Rect(0, 0, w, bildH)
+        if (foto != null) {
+            zeichneZugeschnitten(c, foto, bildRect)
+        } else {
+            val f = quellFarbe(quelle).toArgb()
+            val p = Paint().apply {
+                shader = LinearGradient(0f, 0f, w.toFloat(), bildH.toFloat(), f, 0xFF101010.toInt(), Shader.TileMode.CLAMP)
+            }
+            c.drawRect(bildRect, p)
+            val emoji = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 190f; textAlign = Paint.Align.CENTER }
+            c.drawText(themenSymbol(titel), w / 2f, bildH / 2f + 65f, emoji)
+        }
+
+        val rand = 64
+        val breite = w - 2 * rand
+        var y = bildH + 56f
+
+        // Quelle + Datum
+        val kopf = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = hervor; textSize = 34f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.06f
+        }
+        val datum = SimpleDateFormat("dd.MM.yyyy", Locale.GERMANY).format(Date())
+        val kopfText = (if (quelle.isNotBlank()) quelle.uppercase() + "  ·  " else "") + datum
+        c.drawText(kopfText, rand.toFloat(), y, kopf)
+        y += 30f
+
+        // Überschrift
+        val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = schrift; textSize = 62f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val tl = layout(titel, tp, breite, 4, 1.08f)
+        c.save(); c.translate(rand.toFloat(), y); tl.draw(c); c.restore()
+        y += tl.height + 34f
+
+        // Trennlinie
+        c.drawRect(rand.toFloat(), y, rand + 140f, y + 7f, Paint().apply { color = hervor })
+        y += 44f
+
+        // Fußzeile
+        val fuss = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = neben; textSize = 30f }
+        val fussY = h - 60f
+        c.drawText("✂  Zusammengefasst mit AI Snip", rand.toFloat(), fussY, fuss)
+
+        // Zusammenfassung
+        val sp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = schrift; textSize = 39f }
+        val abstand = 1.22f
+        val verfuegbar = fussY - 70f - y
+        val zeilen = (verfuegbar / (sp.fontSpacing * abstand)).toInt()
+        val sl = layout(bereinigen(text), sp, breite, zeilen, abstand)
+        c.save(); c.translate(rand.toFloat(), y); sl.draw(c); c.restore()
+
+        bmp
+    }
+}
+
+/** Dialog mit Vorschau: Format, Stil, Foto an/aus – dann teilen. */
+@Composable
+fun KartenDialog(titel: String, quelle: String, url: String, bildUrl: String, text: String, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var format by remember { mutableStateOf(Einst.kartenFormat) }
+    var stil by remember { mutableStateOf(Einst.kartenStil) }
+    var mitFoto by remember { mutableStateOf(Einst.kartenFoto) }
+    var vorschau by remember { mutableStateOf<Bitmap?>(null) }
+    var foto by remember { mutableStateOf<Bitmap?>(null) }
+    var fotoGeladen by remember { mutableStateOf(false) }
+    val fotoMoeglich = bildUrl.startsWith("http")
+
+    LaunchedEffect(format, stil, mitFoto) {
+        vorschau = null
+        if (mitFoto && fotoMoeglich && !fotoGeladen) {
+            foto = ladeBitmap(ctx, bildUrl)
+            fotoGeladen = true
+        }
+        vorschau = try {
+            SnipKarte.erstelle(titel, quelle, text, if (mitFoto) foto else null, format, stil)
+        } catch (e: Exception) {
+            DevLog.log("E490", "Karte konnte nicht erstellt werden", e)
+            null
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Als Karte teilen") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chips(listOf("chat" to "Chat (4:5)", "status" to "Status (9:16)"), format) {
+                    format = it
+                    Einst.kartenFormat = it
+                }
+                Chips(listOf("dunkel" to "Dunkel", "hell" to "Hell", "akzent" to "Akzentfarbe"), stil) {
+                    stil = it
+                    Einst.kartenStil = it
+                }
+                if (fotoMoeglich) {
+                    Schalter("Mit Foto", mitFoto) {
+                        mitFoto = it
+                        Einst.kartenFoto = it
+                    }
+                }
+                val v = vorschau
+                if (v != null) {
+                    Image(
+                        bitmap = v.asImageBitmap(), contentDescription = "Vorschau",
+                        contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(360.dp)
+                    )
+                } else {
+                    Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
+                Text("Mit dem Bild wird die Überschrift und der Link zum Artikel gesendet.", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val v = vorschau
+                if (v != null) {
+                    scope.launch {
+                        teileBild(ctx, v, if (url.isNotBlank()) "$titel\n$url" else titel, png = true)
+                        onClose()
+                    }
+                }
+            }, enabled = vorschau != null) { Text("Teilen") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Abbrechen") } }
+    )
 }
 AISNIP_EOF
 
@@ -958,6 +2515,73 @@ class SnipTile : TileService() {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Sprecher.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Sprecher.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import java.util.Locale
+
+object Sprecher {
+    private var tts: TextToSpeech? = null
+    private var bereit = false
+    var spricht by mutableStateOf(false)
+
+    fun sprich(ctx: Context, text: String) {
+        val t = tts
+        if (t != null && bereit) {
+            start(t, text)
+            return
+        }
+        tts = TextToSpeech(ctx.applicationContext) { status ->
+            bereit = status == TextToSpeech.SUCCESS
+            val neu = tts
+            if (bereit && neu != null) {
+                neu.language = if (Einst.sprache.startsWith("Deutsch", ignoreCase = true)) Locale.GERMAN else Locale.getDefault()
+                neu.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        if (utteranceId == "ende") spricht = false
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        spricht = false
+                    }
+                })
+                start(neu, text)
+            } else {
+                DevLog.log("E470", "Sprachausgabe auf diesem Gerät nicht verfügbar")
+            }
+        }
+    }
+
+    private fun start(t: TextToSpeech, text: String) {
+        val teile = text.replace("*", "").replace("#", "")
+            .split(Regex("\n+")).map { it.trim() }.filter { it.isNotEmpty() }
+            .flatMap { it.chunked(3000) }
+        if (teile.isEmpty()) return
+        spricht = true
+        teile.forEachIndexed { i, s ->
+            t.speak(
+                s, if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null,
+                if (i == teile.lastIndex) "ende" else "teil$i"
+            )
+        }
+    }
+
+    fun stopp() {
+        tts?.stop()
+        spricht = false
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Theme.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Theme.kt' <<'AISNIP_EOF'
 @file:OptIn(ExperimentalMaterial3Api::class)
@@ -977,6 +2601,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -989,6 +2617,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.Card
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -1041,7 +2673,7 @@ val HG_FARBEN = listOf(
 ).map { Color(it) }
 
 @Composable
-fun AiSnipTheme(content: @Composable () -> Unit) {
+fun AiSnipTheme(mitHintergrund: Boolean = true, content: @Composable () -> Unit) {
     val rev = Einst.rev
     val ctx = LocalContext.current
     val dunkel = when (Einst.designModus) {
@@ -1059,8 +2691,12 @@ fun AiSnipTheme(content: @Composable () -> Unit) {
     val d = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale * Einst.schrift)) {
         MaterialTheme(colorScheme = scheme) {
-            Box(Modifier.fillMaxSize()) {
-                Hintergrund(scheme, rev)
+            if (mitHintergrund) {
+                Box(Modifier.fillMaxSize()) {
+                    Hintergrund(scheme, rev)
+                    content()
+                }
+            } else {
                 content()
             }
         }
@@ -1264,6 +2900,371 @@ fun oeffneUrl(ctx: Context, url: String) {
         DevLog.log("E801", "Link konnte nicht geöffnet werden: $url", e)
     }
 }
+
+/** Grundgerüst für die Reiter (ohne Zurück-Pfeil, mit Einstellungen oben rechts). */
+@Composable
+fun TabGeruest(
+    titel: String,
+    oeffneEinst: () -> Unit,
+    aktionen: @Composable RowScope.() -> Unit = {},
+    inhalt: @Composable (PaddingValues) -> Unit
+) {
+    Scaffold(
+        containerColor = Color.Transparent,
+        contentColor = textFarbe(),
+        contentWindowInsets = WindowInsets.statusBars,
+        topBar = {
+            TopAppBar(
+                title = { Text(titel) },
+                colors = leisteFarben(),
+                actions = {
+                    aktionen()
+                    IconButton(onClick = oeffneEinst) {
+                        Icon(Icons.Default.Settings, contentDescription = "Einstellungen")
+                    }
+                }
+            )
+        }
+    ) { pad -> inhalt(pad) }
+}
+
+/** Vorlesen / Kopieren / Teilen für einen Text. */
+@Composable
+fun TextAktionen(text: String) {
+    val ctx = LocalContext.current
+    val clip = LocalClipboardManager.current
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { if (Sprecher.spricht) Sprecher.stopp() else Sprecher.sprich(ctx, text) }) {
+            Text(if (Sprecher.spricht) "Stopp" else "Vorlesen")
+        }
+        OutlinedButton(onClick = { clip.setText(AnnotatedString(text)) }) { Text("Kopieren") }
+        OutlinedButton(onClick = { teilen(ctx, text) }) { Text("Teilen") }
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiArtikel.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiArtikel.kt' <<'AISNIP_EOF'
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.mishkarockheart.aisnip
+
+import android.content.Intent
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+
+/** Fenster, das beim Teilen eines Links oder beim Markieren von Text erscheint. */
+class ShareActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val (url, text) = auswerten(intent)
+        if (url == null && text.isNullOrBlank()) {
+            Toast.makeText(this, "AI Snip: Nichts zum Zusammenfassen gefunden", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        setContent {
+            AiSnipTheme(mitHintergrund = false) {
+                val leer = remember { MutableInteractionSource() }
+                val breit = istBreit()
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .clickable(interactionSource = leer, indication = null) { finish() },
+                    contentAlignment = if (breit) Alignment.Center else Alignment.BottomCenter
+                ) {
+                    Card(
+                        shape = if (breit) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                        modifier = Modifier
+                            .then(if (breit) Modifier.widthIn(max = 720.dp).fillMaxWidth(0.85f) else Modifier.fillMaxWidth())
+                            .fillMaxHeight(if (breit) 0.92f else 0.88f)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                    ) {
+                        Box(Modifier.navigationBarsPadding().imePadding()) {
+                            ArtikelAnsicht(url = url, text = text, imFenster = true, onSchliessen = { finish() })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun auswerten(i: Intent?): Pair<String?, String?> {
+        if (i == null) return null to null
+        val roh = when (i.action) {
+            Intent.ACTION_PROCESS_TEXT -> i.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+            Intent.ACTION_SEND -> i.getStringExtra(Intent.EXTRA_TEXT)
+            else -> null
+        } ?: return null to null
+        val url = Regex("https?://\\S+").find(roh)?.value?.trimEnd('.', ',', ')', '"', '\'')
+        return if (i.action == Intent.ACTION_SEND && url != null && roh.length < url.length + 300) {
+            url to null
+        } else {
+            null to roh
+        }
+    }
+}
+
+/** Zeigt Zusammenfassung eines Artikels (url) oder eines Textes (text). */
+@Composable
+fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var artikel by remember { mutableStateOf<ArtikelText?>(null) }
+    var laedt by remember { mutableStateOf(true) }
+    var fehler by remember { mutableStateOf<String?>(null) }
+    var laenge by remember { mutableStateOf(Einst.laenge) }
+    var profilId by remember { mutableStateOf(Einst.artikelProfil().id) }
+    var ergebnis by remember { mutableStateOf<Ergebnis?>(null) }
+    var fasst by remember { mutableStateOf(false) }
+    var gemerkt by remember { mutableStateOf(url != null && Db.get(ctx).istGemerkt(url)) }
+    val antworten = remember { mutableStateListOf<Pair<String, String>>() }
+    var frage by remember { mutableStateOf("") }
+    var fragt by remember { mutableStateOf(false) }
+    val profile = remember { Einst.profile() }
+    var lesemodus by remember { mutableStateOf(false) }
+    var karte by remember { mutableStateOf(false) }
+
+    fun meldeFehler(e: Exception) {
+        if (e is AiFehler) {
+            fehler = "${e.code}: ${e.message}"
+            DevLog.log(e.code, e.message ?: "")
+        } else {
+            fehler = "E999: Unbekannter Fehler (${e.javaClass.simpleName})"
+            DevLog.log("E999", "Unbekannter Fehler (Artikel)", e)
+        }
+    }
+
+    LaunchedEffect(url, text) {
+        laedt = true
+        fehler = null
+        try {
+            artikel = if (url != null) {
+                ArtikelLeser.lade(url)
+            } else {
+                ArtikelText("Markierter Text", "", "", (text ?: "").take(20_000), false)
+            }
+            if (url != null) Db.get(ctx).gelesen(url)
+        } catch (e: Exception) {
+            meldeFehler(e)
+        } finally {
+            laedt = false
+        }
+    }
+
+    LaunchedEffect(artikel, laenge, profilId) {
+        val a = artikel ?: return@LaunchedEffect
+        val p = profile.firstOrNull { it.id == profilId } ?: Einst.artikelProfil()
+        fasst = true
+        fehler = null
+        try {
+            ergebnis = Ai.artikel(ctx, a, p, laenge)
+        } catch (e: Exception) {
+            meldeFehler(e)
+        } finally {
+            fasst = false
+        }
+    }
+
+    Surface(color = Color.Transparent, contentColor = if (imFenster) MaterialTheme.colorScheme.onSurface else textFarbe()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .then(if (imFenster) Modifier else Modifier.statusBarsPadding().navigationBarsPadding().imePadding())
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("AI Snip", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                IconButton(onClick = {
+                    Sprecher.stopp()
+                    onSchliessen()
+                }) { Icon(Icons.Default.Close, contentDescription = "Schließen") }
+            }
+
+            if (laedt) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Artikel wird geladen …")
+                }
+            }
+
+            val a = artikel
+            if (a != null) {
+                if (a.url.isNotEmpty()) {
+                    ArtikelBild(a.bild, a.url, a.titel, a.quelle, hoehe = if (imFenster) 170.dp else 210.dp, nachladen = false)
+                }
+                Text(a.titel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                if (a.quelle.isNotEmpty()) Text(a.quelle, style = MaterialTheme.typography.bodySmall)
+                if (a.paywall) {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+                        Text(
+                            "E451: Bezahlschranke erkannt – vermutlich wurde nur der Anfang geladen. " +
+                                "Tipp: Text im Browser markieren und „AI Snip“ wählen.",
+                            modifier = Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+                if (profile.size > 1) {
+                    Chips(profile.map { it.id to it.name }, profilId) { profilId = it }
+                }
+                Chips(listOf("kurz" to "Kurz", "mittel" to "Mittel", "lang" to "Ausführlich"), laenge) {
+                    laenge = it
+                    Einst.laenge = it
+                }
+            }
+
+            val f = fehler
+            if (f != null) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                    Text(f, modifier = Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onErrorContainer)
+                }
+            }
+
+            if (fasst) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Wird zusammengefasst …")
+                }
+            }
+
+            val e = ergebnis
+            if (e != null && !fasst) {
+                SelectionContainer { Text(e.text) }
+                Text(
+                    if (e.ausCache) "Aus dem Verlauf (kostenlos)"
+                    else "${e.tokensIn + e.tokensOut} Tokens · ca. ${"%.4f".format(e.kosten)} $",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                TextAktionen(e.text)
+                OutlinedButton(onClick = { karte = true }) { Text("Als Karte teilen") }
+                if (a != null && a.url.isNotEmpty()) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                Db.get(ctx).merke(a.url, a.titel, a.quelle, a.bild)
+                                gemerkt = true
+                            },
+                            enabled = !gemerkt
+                        ) { Text(if (gemerkt) "Gemerkt ✓" else "Für später merken") }
+                        if (!imFenster) {
+                            OutlinedButton(onClick = { oeffneUrl(ctx, a.url) }) { Text("Im Browser") }
+                        }
+                    }
+                }
+
+                if (a != null && a.url.isNotEmpty()) {
+                    HorizontalDivider()
+                    TextButton(onClick = { lesemodus = !lesemodus }) {
+                        Text(if (lesemodus) "Artikeltext ausblenden ▴" else "Ganzen Artikel lesen (Lesemodus) ▾")
+                    }
+                    if (lesemodus) {
+                        SelectionContainer { Text(a.text, style = MaterialTheme.typography.bodyMedium) }
+                    }
+                }
+
+                HorizontalDivider()
+                Text("Rückfrage zum Artikel", style = MaterialTheme.typography.titleSmall)
+                antworten.forEach { (q, ant) ->
+                    Text("❓ $q", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                    SelectionContainer { Text(ant, style = MaterialTheme.typography.bodyMedium) }
+                }
+                OutlinedTextField(
+                    value = frage, onValueChange = { frage = it },
+                    label = { Text("z. B. Was bedeutet das für mich?") },
+                    modifier = Modifier.fillMaxWidth(), maxLines = 4
+                )
+                Button(
+                    onClick = {
+                        val q = frage.trim()
+                        if (q.isNotEmpty() && a != null) {
+                            scope.launch {
+                                fragt = true
+                                try {
+                                    antworten.add(q to Ai.frage(a, q).text)
+                                    frage = ""
+                                } catch (ex: Exception) {
+                                    meldeFehler(ex)
+                                } finally {
+                                    fragt = false
+                                }
+                            }
+                        }
+                    },
+                    enabled = !fragt && frage.isNotBlank()
+                ) { Text(if (fragt) "Wird beantwortet …" else "Fragen") }
+            }
+        }
+    }
+    val ak = artikel
+    val ek = ergebnis
+    if (karte && ak != null && ek != null) {
+        KartenDialog(ak.titel, ak.quelle, ak.url, ak.bild, ek.text) { karte = false }
+    }
+}
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiEinst.kt")"
@@ -1280,6 +3281,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -1313,6 +3316,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import java.io.File
+import android.content.Intent
+import androidx.core.content.FileProvider
 import java.util.UUID
 
 @Composable
@@ -1400,6 +3405,13 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit) {
             )
         }
 
+        Karte("Bilder im News-Feed") {
+            Chips(listOf("immer" to "Immer", "wlan" to "Nur im WLAN", "aus" to "Aus"), Einst.bilder) { Einst.bilder = it }
+            Text("„Nur im WLAN“ spart mobile Daten. Ohne Bild erscheint eine Themenkarte.", style = MaterialTheme.typography.bodySmall)
+        }
+
+        SicherungKarte()
+
         Karte("Speicher") {
             Feld("Nachrichten löschen nach (Tagen)", Einst.loeschTage.toString(), KeyboardType.Number) { v ->
                 val n = v.toIntOrNull()
@@ -1419,10 +3431,72 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit) {
             HorizontalDivider()
             MenuPunkt("Aussehen") { oeffne("aussehen") }
             HorizontalDivider()
+            MenuPunkt("News-Quellen & Filter") { oeffne("quellen") }
+            HorizontalDivider()
             MenuPunkt("Entwickler-Bereich") { oeffne("entwickler") }
+            HorizontalDivider()
+            MenuPunkt("Hilfe") { oeffne("hilfe") }
             HorizontalDivider()
             MenuPunkt("Über") { oeffne("ueber") }
         }
+    }
+}
+
+@Composable
+fun SicherungKarte() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var meldung by remember { mutableStateOf<String?>(null) }
+    val speichern = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            meldung = try {
+                ctx.contentResolver.openOutputStream(uri)?.use { it.write(Backup.export(ctx).toByteArray()) }
+                "Sicherung gespeichert"
+            } catch (e: Exception) {
+                DevLog.log("E495", "Sicherung fehlgeschlagen", e)
+                "E495: Sicherung fehlgeschlagen"
+            }
+        }
+    }
+    val laden = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            meldung = try {
+                val text = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+                Backup.import(ctx, text)
+            } catch (e: Exception) {
+                DevLog.log("E495", "Wiederherstellen fehlgeschlagen", e)
+                "E495: Datei ist keine gültige AI-Snip-Sicherung"
+            }
+        }
+    }
+    Karte("Sichern & Wiederherstellen") {
+        Text(
+            "Profile, Quellen, Filter und Einstellungen – ohne API-Keys und Nachrichten. " +
+                "Ideal für Handywechsel oder um Freunden deine Quellen zu schicken.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { speichern.launch("AI-Snip-Sicherung.json") }) { Text("Sichern") }
+            OutlinedButton(onClick = {
+                scope.launch {
+                    try {
+                        val datei = File(File(ctx.cacheDir, "teilen").apply { mkdirs() }, "AI-Snip-Sicherung.json")
+                        datei.writeText(Backup.export(ctx))
+                        val uri = FileProvider.getUriForFile(ctx, "com.mishkarockheart.aisnip.dateien", datei)
+                        val i = Intent(Intent.ACTION_SEND).setType("application/json")
+                            .putExtra(Intent.EXTRA_STREAM, uri)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        ctx.startActivity(Intent.createChooser(i, "Sicherung senden"))
+                    } catch (e: Exception) {
+                        DevLog.log("E495", "Sicherung senden fehlgeschlagen", e)
+                        meldung = "E495: Senden fehlgeschlagen"
+                    }
+                }
+            }) { Text("Senden") }
+            OutlinedButton(onClick = { laden.launch(arrayOf("*/*")) }) { Text("Wiederherstellen") }
+        }
+        val m = meldung
+        if (m != null) Text(m, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -1432,6 +3506,7 @@ fun ProfileScreen(onBack: () -> Unit) {
     val rev = Einst.rev
     val profile = remember(rev) { Einst.profile() }
     val stdId = remember(rev) { Einst.standard()?.id }
+    val artId = remember(rev) { Einst.artikelProfil().id }
     var bearbeite by remember { mutableStateOf<Profil?>(null) }
     var importOffen by remember { mutableStateOf(false) }
     var meldung by remember { mutableStateOf<String?>(null) }
@@ -1439,15 +3514,17 @@ fun ProfileScreen(onBack: () -> Unit) {
     Seite("Profile", onBack) {
         Text(
             "Die Anweisung wird bei jeder Zusammenfassung mitgeschickt, z. B. deine ChatGPT-Projektanweisungen. " +
-                "★ = Standard für die Schnellkachel.",
+                "★ = Standard für Chats und Schnellkachel, 📰 = Standard für Artikel.",
             style = MaterialTheme.typography.bodySmall
         )
         profile.forEach { p ->
-            Karte(if (p.id == stdId) "★ ${p.name}" else p.name) {
+            val zeichen = (if (p.id == stdId) "★ " else "") + (if (p.id == artId) "📰 " else "")
+            Karte(zeichen + p.name) {
                 Text(p.anweisung, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                Row {
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
                     TextButton(onClick = { bearbeite = p }) { Text("Bearbeiten") }
-                    if (p.id != stdId) TextButton(onClick = { Einst.standardProfil = p.id }) { Text("Als Standard") }
+                    if (p.id != stdId) TextButton(onClick = { Einst.standardProfil = p.id }) { Text("★ Chats") }
+                    if (p.id != artId) TextButton(onClick = { Einst.artikelProfilId = p.id }) { Text("📰 Artikel") }
                     if (profile.size > 1) {
                         TextButton(onClick = { Einst.speichereProfile(profile.filter { it.id != p.id }) }) { Text("Löschen") }
                     }
@@ -1660,13 +3737,26 @@ val FEHLERCODES = listOf(
     "E210" to "API-Key nicht entschlüsselbar",
     "E300" to "Keine Internetverbindung",
     "E310" to "Profil-Import fehlgeschlagen",
-    "E400" to "Keine Nachrichten im Zeitraum",
+    "E400" to "Keine Nachrichten / Artikel vorhanden",
+    "E450" to "Artikel nicht ladbar",
+    "E451" to "Bezahlschranke erkannt",
+    "E452" to "Kein Artikeltext gefunden",
+    "E453" to "Google-News-Link (im Browser öffnen und teilen)",
+    "E460" to "News-Feed nicht lesbar",
+    "E461" to "Kein News-Feed gefunden",
+    "E470" to "Sprachausgabe nicht verfügbar",
+    "E480" to "Bild nicht ladbar / speicherbar",
+    "E490" to "Teilen-Karte fehlgeschlagen",
+    "E495" to "Sichern / Wiederherstellen fehlgeschlagen",
     "E500" to "Update-Prüfung fehlgeschlagen",
     "E600" to "Keine Displaysperre für App-Sperre",
     "E601" to "Entsperren abgebrochen",
     "E700" to "Hintergrundbild-Fehler",
     "E800" to "Schnellkachel-Fehler",
     "E801" to "Link nicht zu öffnen",
+    "E810" to "Benachrichtigungen nicht erlaubt",
+    "E811" to "Stichwort-Alarm nicht planbar",
+    "E812" to "Stichwort-Prüfung fehlgeschlagen",
     "E900" to "App-Absturz",
     "E999" to "Unbekannter Fehler"
 )
@@ -1718,7 +3808,7 @@ fun UeberScreen(onBack: () -> Unit) {
         Karte {
             Text("AI Snip", style = MaterialTheme.typography.headlineSmall)
             Text("Version ${BuildConfig.VERSION_NAME}")
-            Text("Sammelt Nachrichten aus deinen Benachrichtigungen und fasst sie mit KI nach deinen eigenen Anweisungen zusammen.")
+            Text("Sammelt Nachrichten und News-Artikel und fasst sie mit KI nach deinen eigenen Anweisungen zusammen.")
         }
         Karte("Entwickelt von") { Text("Mishka Rockheart") }
         Karte("Datenschutz") {
@@ -1763,7 +3853,7 @@ fun UeberScreen(onBack: () -> Unit) {
         AlertDialog(
             onDismissRequest = { loeschenOffen = false },
             title = { Text("Alle Daten löschen?") },
-            text = { Text("Gelöscht werden alle gesammelten Nachrichten, Zusammenfassungen, das Protokoll und das Hintergrundbild. Profile und Einstellungen bleiben.") },
+            text = { Text("Gelöscht werden alle gesammelten Nachrichten, News-Artikel, Merkliste, Verlauf, Zusammenfassungen, das Protokoll und das Hintergrundbild. Profile, Quellen und Einstellungen bleiben.") },
             confirmButton = {
                 TextButton(onClick = {
                     Db.get(ctx).loescheAlle()
@@ -1777,6 +3867,647 @@ fun UeberScreen(onBack: () -> Unit) {
                 }) { Text("Löschen") }
             },
             dismissButton = { TextButton(onClick = { loeschenOffen = false }) { Text("Abbrechen") } }
+        )
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiHilfe.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiHilfe.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+
+private val HILFE = listOf(
+    "Erste Schritte" to listOf(
+        "1. Beim ersten Start zustimmen.",
+        "2. Auf „Zugriff freigeben“ tippen und AI Snip einschalten. Ist der Schalter grau: „App-Info“ → ⋮ oben rechts → „Eingeschränkte Einstellungen zulassen“.",
+        "3. In den Einstellungen einen KI-Anbieter wählen und den API-Key eintragen. Google Gemini bietet ein kostenloses Kontingent, OpenAI braucht Guthaben."
+    ),
+    "Reiter „Chats“" to listOf(
+        "Hier sammelt AI Snip neue Nachrichten aus WhatsApp, SMS, Telegram usw. – nur ab der Installation und nur auf deinem Handy.",
+        "Zeitraum wählen (Letzte X, Heute, Seit letztem Mal) und „Zusammenfassen“ tippen.",
+        "Welche Apps und Chats gesammelt werden, stellst du unter Einstellungen → Apps & Chats ein."
+    ),
+    "Profile" to listOf(
+        "Ein Profil ist deine Anweisung an die KI, z. B. deine ChatGPT-Projektanweisungen.",
+        "★ = Standard für Chats und die Schnellkachel, 📰 = Standard für Artikel.",
+        "Mit „Exportieren“ kannst du Profile an Freunde schicken, mit „Importieren“ übernehmen."
+    ),
+    "Reiter „News“" to listOf(
+        "Über ✏️ Quellen hinzufügen: einfach die Adresse eingeben (z. B. welt.de, epochtimes.de) oder einen Vorschlag antippen. Der Feed wird automatisch gefunden.",
+        "Mit ⟳ aktualisieren. Pro Artikel: Zusammenfassen, Merken oder im Browser öffnen.",
+        "„Überblick über die Schlagzeilen“ fasst alle ungelesenen Meldungen günstig in einem Text zusammen.",
+        "Filter: nur bestimmte Themen zeigen oder Themen ausblenden (Wörter mit Komma trennen)."
+    ),
+    "Artikel aus anderen Apps" to listOf(
+        "Im Browser oder Google-Feed einen Artikel öffnen → ⋮ → Teilen → AI Snip. Die Zusammenfassung erscheint als Fenster über dem Artikel.",
+        "Bei Bezahlschranken: Text im Browser markieren → im Menü „AI Snip“ wählen.",
+        "Länge wählbar: Kurz, Mittel oder Ausführlich. Unten kannst du Rückfragen zum Artikel stellen."
+    ),
+    "Fotos & Querformat" to listOf(
+        "Artikel zeigen ihr Originalfoto. Fehlt eins, erscheint eine Themenkarte. Die 🔍-Lupe öffnet das Foto im Vollbild – mit zwei Fingern oder Doppeltippen zoomen, Teilen oder Speichern.",
+        "Einstellungen → Bilder im News-Feed: Immer, Nur im WLAN oder Aus.",
+        "Handy quer halten: Navigation links, News in zwei Spalten."
+    ),
+    "Lesemodus" to listOf(
+        "Unter einer Artikel-Zusammenfassung „Ganzen Artikel lesen“ antippen – der Text ohne Werbung und Banner."
+    ),
+    "Als Karte teilen" to listOf(
+        "Unter jeder Artikel-Zusammenfassung (und im Verlauf) „Als Karte teilen“ antippen.",
+        "Format (Chat 4:5 oder Status 9:16), Stil (Dunkel, Hell, Akzentfarbe) und Foto an/aus wählen, Vorschau prüfen, dann z. B. an WhatsApp senden. Überschrift und Link werden mitgeschickt."
+    ),
+    "Sichern & Wiederherstellen" to listOf(
+        "Einstellungen → Sichern & Wiederherstellen: Profile, Quellen, Filter und Einstellungen als Datei sichern oder direkt an Freunde senden.",
+        "„Wiederherstellen“ liest eine Sicherung ein. API-Keys werden nie gesichert – die trägt jeder selbst ein."
+    ),
+    "Reiter „Gemerkt“" to listOf(
+        "Hier landen Artikel, die du mit „Merken“ gespeichert hast.",
+        "„Tagesüberblick erstellen“ liest bis zu 10 gemerkte Artikel und fasst sie nach Themen zusammen."
+    ),
+    "Reiter „Verlauf“" to listOf(
+        "Die letzten 50 Artikel-Zusammenfassungen und Überblicke. Antippen zum Lesen, Vorlesen oder Teilen.",
+        "Wird derselbe Artikel erneut zusammengefasst, kommt das Ergebnis kostenlos aus dem Verlauf."
+    ),
+    "Vorlesen" to listOf(
+        "„Vorlesen“ nutzt die Sprachausgabe deines Handys – kostenlos und ohne Internet. „Stopp“ beendet sie."
+    ),
+    "Schnellkachel" to listOf(
+        "Statusleiste zweimal herunterziehen → Stift → Kachel „AI Snip“ in die aktiven Kacheln ziehen.",
+        "Ein Tippen fasst die Chats sofort mit deinem Standard-Profil zusammen."
+    ),
+    "Stichwort-Alarm" to listOf(
+        "Unter News → ✏️ einschalten und Stichwörter eintragen (z. B. Rente, Heizung).",
+        "AI Snip prüft etwa stündlich und meldet neue passende Artikel. Das kostet keine KI-Gebühren."
+    ),
+    "Kosten" to listOf(
+        "Jede Zusammenfassung zeigt Tokens und ungefähre Kosten. Die Preise kannst du in den Einstellungen anpassen.",
+        "Mit dem Kostenlimit legst du einen Höchstbetrag pro Monat fest. Danach blockiert die App weitere Anfragen."
+    ),
+    "Aussehen & Sicherheit" to listOf(
+        "Einstellungen → Aussehen: Hell/Dunkel, Farben, eigenes Hintergrundfoto, Schriftgröße.",
+        "App-Sperre: Fingerabdruck oder PIN beim Öffnen. API-Keys werden verschlüsselt gespeichert."
+    ),
+    "Probleme melden" to listOf(
+        "Fehler zeigen einen Code (z. B. E201). Die Bedeutung steht im Entwickler-Bereich.",
+        "Einstellungen → Entwickler-Bereich → „Bericht kopieren“ und an den Entwickler schicken. Keys und Nachrichteninhalte sind nicht enthalten."
+    ),
+    "Updates" to listOf(
+        "Gibt es eine neue Version, zeigt der Chats-Reiter „Update verfügbar“. Die neue Version installiert sich über die alte, Daten bleiben erhalten."
+    )
+)
+
+@Composable
+fun HilfeScreen(onBack: () -> Unit) {
+    Seite("Hilfe", onBack) {
+        Text("So nutzt du AI Snip", style = MaterialTheme.typography.titleLarge)
+        HILFE.forEach { (titel, zeilen) ->
+            Karte(titel) {
+                zeilen.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            }
+        }
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiNews.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiNews.kt' <<'AISNIP_EOF'
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.mishkarockheart.aisnip
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private fun fehlerText(e: Exception): String =
+    if (e is AiFehler) {
+        DevLog.log(e.code, e.message ?: "")
+        "${e.code}: ${e.message}"
+    } else {
+        DevLog.log("E999", "Unbekannter Fehler", e)
+        "E999: Unbekannter Fehler (${e.javaClass.simpleName})"
+    }
+
+@Composable
+fun FehlerKarte(text: String) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(text, modifier = Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onErrorContainer)
+    }
+}
+
+@Composable
+fun Laedt(text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        Spacer(Modifier.width(10.dp))
+        Text(text)
+    }
+}
+
+// ======================= News =======================
+
+@Composable
+fun istBreit(): Boolean = LocalConfiguration.current.screenWidthDp >= 600
+
+@Composable
+fun FeedKarte(a: FeedArtikel, fmt: SimpleDateFormat, zeigeArtikel: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val db = Db.get(ctx)
+    var gemerkt by remember(a.link) { mutableStateOf(false) }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (a.gelesen) 0.65f else 1f)
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ArtikelBild(a.bild, a.link, a.titel, a.quelle)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                QuellenLogo(a.link)
+                Spacer(Modifier.width(6.dp))
+                Text("${a.quelle} · ${fmt.format(Date(a.ts))}", style = MaterialTheme.typography.labelSmall)
+            }
+            Text(a.titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            if (a.beschreibung.isNotBlank()) {
+                Text(a.beschreibung, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                TextButton(onClick = {
+                    db.gelesen(a.link)
+                    zeigeArtikel(a.link)
+                }) { Text("Zusammenfassen") }
+                TextButton(onClick = {
+                    db.merke(a.link, a.titel, a.quelle, if (a.bild.startsWith("http")) a.bild else "")
+                    gemerkt = true
+                }, enabled = !gemerkt) { Text(if (gemerkt) "Gemerkt ✓" else "Merken") }
+                TextButton(onClick = {
+                    db.gelesen(a.link)
+                    oeffneUrl(ctx, a.link)
+                }) { Text("Öffnen") }
+            }
+        }
+    }
+}
+
+@Composable
+fun NewsScreen(oeffne: (String) -> Unit, zeigeArtikel: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val rev = Live.rev + Einst.rev
+    val db = Db.get(ctx)
+    val quellen = remember(rev) { db.quellen() }
+    val artikel = remember(rev) { Feeds.liste(ctx) }
+    var laedt by remember { mutableStateOf(false) }
+    var fasst by remember { mutableStateOf(false) }
+    var ueberblick by remember { mutableStateOf<Ergebnis?>(null) }
+    var fehler by remember { mutableStateOf<String?>(null) }
+    val fmt = remember { SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY) }
+    val spalten = if (istBreit()) 2 else 1
+
+    fun neuLaden() {
+        scope.launch {
+            laedt = true
+            fehler = null
+            try {
+                Feeds.aktualisieren(ctx)
+            } catch (e: Exception) {
+                fehler = fehlerText(e)
+            } finally {
+                laedt = false
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (db.quellen().isNotEmpty() && System.currentTimeMillis() - Einst.letzteAktualisierung > 15 * 60_000L) neuLaden()
+    }
+
+    TabGeruest(
+        titel = "News",
+        oeffneEinst = { oeffne("einstellungen") },
+        aktionen = {
+            IconButton(onClick = { oeffne("quellen") }) { Icon(Icons.Default.Edit, contentDescription = "Quellen") }
+            IconButton(onClick = { neuLaden() }, enabled = !laedt) { Icon(Icons.Default.Refresh, contentDescription = "Aktualisieren") }
+        }
+    ) { pad ->
+        PullToRefreshBox(
+            isRefreshing = laedt,
+            onRefresh = { neuLaden() },
+            modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding())
+        ) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(spalten),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val voll: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
+                if (quellen.isEmpty()) {
+                    item(span = voll) {
+                        Karte("Noch keine Quellen") {
+                            Text("Füge Nachrichtenseiten wie Welt, Tagesschau oder Epoch Times hinzu. Ihre neuen Artikel erscheinen dann hier.")
+                            Button(onClick = { oeffne("quellen") }) { Text("Quellen hinzufügen") }
+                        }
+                    }
+                } else {
+                    item(span = voll) {
+                        Karte {
+                            Chips(
+                                listOf("alle" to "Alle", "neu" to "Ungelesen"),
+                                if (Einst.nurUngelesen) "neu" else "alle"
+                            ) { Einst.nurUngelesen = it == "neu" }
+                            if (Einst.filterNur.isNotBlank() || Einst.filterOhne.isNotBlank()) {
+                                Text("Filter aktiv (bearbeiten über ✏️)", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        fasst = true
+                                        fehler = null
+                                        try {
+                                            val auswahl = artikel.filter { !it.gelesen }.ifEmpty { artikel }
+                                            ueberblick = Ai.ueberblickFeed(ctx, auswahl)
+                                        } catch (e: Exception) {
+                                            fehler = fehlerText(e)
+                                        } finally {
+                                            fasst = false
+                                        }
+                                    }
+                                },
+                                enabled = !fasst && artikel.isNotEmpty(),
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(if (fasst) "Überblick wird erstellt …" else "Überblick über die Schlagzeilen") }
+                            Text("Zum Aktualisieren nach unten ziehen.", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+
+                val f = fehler
+                if (f != null) item(span = voll) { FehlerKarte(f) }
+
+                val u = ueberblick
+                if (u != null) item(span = voll) {
+                    Karte("News-Überblick") {
+                        SelectionContainer { Text(u.text) }
+                        Text(
+                            "${u.anzahl} Schlagzeilen · ca. ${"%.4f".format(u.kosten)} $",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        TextAktionen(u.text)
+                        TextButton(onClick = { ueberblick = null }) { Text("Schließen") }
+                    }
+                }
+
+                if (quellen.isNotEmpty() && artikel.isEmpty() && !laedt) item(span = voll) {
+                    Karte { Text("Keine Artikel. Zum Aktualisieren nach unten ziehen oder die Filter prüfen.") }
+                }
+
+                items(artikel, key = { it.link }) { a -> FeedKarte(a, fmt, zeigeArtikel) }
+            }
+        }
+    }
+}
+
+// ======================= Quellen & Filter =======================
+
+@Composable
+fun QuellenScreen(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val rev = Live.rev + Einst.rev
+    val db = Db.get(ctx)
+    val quellen = remember(rev) { db.quellen() }
+    var eingabe by remember { mutableStateOf("") }
+    var suche by remember { mutableStateOf("") }
+    var laedt by remember { mutableStateOf(false) }
+    var meldung by remember { mutableStateOf<String?>(null) }
+    val erlaubnis = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (!ok) meldung = "Ohne Erlaubnis für Benachrichtigungen kann der Alarm nichts anzeigen."
+    }
+
+    fun hinzu(adresse: String, name: String? = null) {
+        scope.launch {
+            laedt = true
+            meldung = null
+            try {
+                val n = Feeds.hinzufuegen(ctx, adresse, name)
+                meldung = "„$n“ hinzugefügt"
+                eingabe = ""
+                suche = ""
+                Feeds.aktualisieren(ctx)
+            } catch (e: Exception) {
+                meldung = fehlerText(e)
+            } finally {
+                laedt = false
+            }
+        }
+    }
+
+    Seite("News-Quellen & Filter", onBack) {
+        Karte("Quelle hinzufügen") {
+            Text("Adresse der Seite eingeben, z. B. epochtimes.de – der Feed wird automatisch gesucht.", style = MaterialTheme.typography.bodySmall)
+            androidx.compose.material3.OutlinedTextField(
+                value = eingabe, onValueChange = { eingabe = it },
+                label = { Text("Webseite oder Feed-Link") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+            )
+            Button(onClick = { hinzu(eingabe) }, enabled = !laedt && eingabe.isNotBlank()) { Text("Hinzufügen") }
+            if (laedt) Laedt("Feed wird gesucht …")
+            val m = meldung
+            if (m != null) Text(m, style = MaterialTheme.typography.bodySmall)
+        }
+
+        Karte("Vorschläge") {
+            val vorhanden = quellen.map { it.name }
+            val offen = Feeds.VORSCHLAEGE.filter { it.first !in vorhanden }
+            if (offen.isEmpty()) Text("Alle Vorschläge sind bereits hinzugefügt.")
+            offen.chunked(3).forEach { reihe ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    reihe.forEach { (name, adr) ->
+                        OutlinedButton(onClick = { hinzu(adr, name) }, enabled = !laedt) { Text(name) }
+                    }
+                }
+            }
+        }
+
+        Karte("Google News zu einem Thema") {
+            androidx.compose.material3.OutlinedTextField(
+                value = suche, onValueChange = { suche = it },
+                label = { Text("Suchwort, z. B. Energiepreise") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+            )
+            Button(onClick = { hinzu(Feeds.googleSuche(suche), "Google: ${suche.trim()}") }, enabled = !laedt && suche.isNotBlank()) {
+                Text("Thema hinzufügen")
+            }
+            Text(
+                "Hinweis: Google-News-Artikel lassen sich nicht direkt zusammenfassen – „Öffnen“ und dann teilen.",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+        if (quellen.isNotEmpty()) {
+            Karte("Meine Quellen") {
+                quellen.forEachIndexed { i, q ->
+                    if (i > 0) HorizontalDivider()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(q.name, modifier = Modifier.weight(1f))
+                        Switch(checked = q.aktiv, onCheckedChange = { db.quelleAktiv(q.url, it) })
+                        IconButton(onClick = { db.quelleLoeschen(q) }) { Icon(Icons.Default.Delete, contentDescription = "Löschen") }
+                    }
+                }
+            }
+        }
+
+        Karte("Filter") {
+            Text("Mehrere Wörter mit Komma trennen.", style = MaterialTheme.typography.bodySmall)
+            Feld("Nur Artikel mit diesen Wörtern", Einst.filterNur) { Einst.filterNur = it }
+            Feld("Artikel mit diesen Wörtern ausblenden", Einst.filterOhne) { Einst.filterOhne = it }
+        }
+
+        Karte("Stichwort-Alarm") {
+            Schalter("Benachrichtigen bei neuen Treffern", Einst.alarmAn) { an ->
+                Einst.alarmAn = an
+                if (an && Build.VERSION.SDK_INT >= 33) erlaubnis.launch(Manifest.permission.POST_NOTIFICATIONS)
+                Alarm.planen(ctx)
+            }
+            Feld("Alarm-Stichwörter, z. B. Rente, Heizung", Einst.alarmWoerter) { Einst.alarmWoerter = it }
+            Text("AI Snip prüft etwa stündlich im Hintergrund. Das kostet keine KI-Gebühren.", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+// ======================= Gemerkt =======================
+
+@Composable
+fun GemerktScreen(oeffne: (String) -> Unit, zeigeArtikel: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val rev = Live.rev + Einst.rev
+    val db = Db.get(ctx)
+    val liste = remember(rev) { db.merkliste() }
+    var fasst by remember { mutableStateOf(false) }
+    var ergebnis by remember { mutableStateOf<Ergebnis?>(null) }
+    var fehler by remember { mutableStateOf<String?>(null) }
+
+    TabGeruest(titel = "Gemerkt", oeffneEinst = { oeffne("einstellungen") }) { pad ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding() + 4.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                Karte("Tagesüberblick") {
+                    Text(
+                        "Merke dir über den Tag Artikel (im News-Reiter oder beim Teilen). " +
+                            "Der Tagesüberblick fasst bis zu 10 davon nach Themen zusammen.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                fasst = true
+                                fehler = null
+                                try {
+                                    ergebnis = Ai.ueberblickGemerkt(ctx)
+                                } catch (e: Exception) {
+                                    fehler = fehlerText(e)
+                                } finally {
+                                    fasst = false
+                                }
+                            }
+                        },
+                        enabled = !fasst && liste.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (fasst) "Artikel werden gelesen …" else "Tagesüberblick erstellen (${liste.size})") }
+                    if (liste.isNotEmpty()) {
+                        TextButton(onClick = { db.merklisteLeeren() }) { Text("Liste leeren") }
+                    }
+                }
+            }
+            val f = fehler
+            if (f != null) item { FehlerKarte(f) }
+            val e = ergebnis
+            if (e != null) item {
+                Karte("Dein Tagesüberblick") {
+                    SelectionContainer { Text(e.text) }
+                    Text("${e.anzahl} Artikel · ca. ${"%.4f".format(e.kosten)} $", style = MaterialTheme.typography.bodySmall)
+                    TextAktionen(e.text)
+                }
+            }
+            if (liste.isEmpty()) item { Karte { Text("Noch nichts gemerkt.") } }
+            items(liste, key = { it.url }) { m ->
+                Karte(m.titel) {
+                    ArtikelBild(m.bild, m.url, m.titel, m.quelle, hoehe = 150.dp, nachladen = false)
+                    Text(m.quelle, style = MaterialTheme.typography.bodySmall)
+                    Row {
+                        TextButton(onClick = { zeigeArtikel(m.url) }) { Text("Zusammenfassen") }
+                        TextButton(onClick = { oeffneUrl(ctx, m.url) }) { Text("Öffnen") }
+                        TextButton(onClick = { db.entferneMerk(m.url) }) { Text("Entfernen") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ======================= Verlauf =======================
+
+@Composable
+fun VerlaufScreen(oeffne: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val rev = Live.rev
+    val db = Db.get(ctx)
+    val liste = remember(rev) { db.verlauf() }
+    var offen by remember { mutableStateOf<VerlaufEintrag?>(null) }
+    var karte by remember { mutableStateOf<VerlaufEintrag?>(null) }
+    var leeren by remember { mutableStateOf(false) }
+    val fmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.GERMANY) }
+
+    TabGeruest(
+        titel = "Verlauf",
+        oeffneEinst = { oeffne("einstellungen") },
+        aktionen = {
+            if (liste.isNotEmpty()) {
+                IconButton(onClick = { leeren = true }) { Icon(Icons.Default.Delete, contentDescription = "Verlauf leeren") }
+            }
+        }
+    ) { pad ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding() + 4.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (liste.isEmpty()) item {
+                Karte { Text("Hier erscheinen deine letzten 50 Artikel-Zusammenfassungen und Überblicke.") }
+            }
+            items(liste, key = { it.id }) { v ->
+                Card(modifier = Modifier.fillMaxWidth().clickable { offen = v }) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${v.quelle} · ${fmt.format(Date(v.ts))}", style = MaterialTheme.typography.labelSmall)
+                        Text(v.titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(v.text, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+    }
+
+    val o = offen
+    if (o != null) {
+        AlertDialog(
+            onDismissRequest = {
+                Sprecher.stopp()
+                offen = null
+            },
+            title = { Text(o.titel) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SelectionContainer { Text(o.text) }
+                    TextAktionen(o.text)
+                    OutlinedButton(onClick = {
+                        karte = o
+                        offen = null
+                    }) { Text("Als Karte teilen") }
+                    if (o.url.isNotEmpty()) {
+                        TextButton(onClick = { oeffneUrl(ctx, o.url) }) { Text("Original öffnen") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    Sprecher.stopp()
+                    offen = null
+                }) { Text("Schließen") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    db.verlaufLoeschen(o.id)
+                    offen = null
+                }) { Text("Löschen") }
+            }
+        )
+    }
+
+    val k = karte
+    if (k != null) KartenDialog(k.titel, k.quelle, k.url, "", k.text) { karte = null }
+
+    if (leeren) {
+        AlertDialog(
+            onDismissRequest = { leeren = false },
+            title = { Text("Verlauf leeren?") },
+            text = { Text("Alle gespeicherten Zusammenfassungen werden gelöscht.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    db.verlaufLeeren()
+                    leeren = false
+                }) { Text("Leeren") }
+            },
+            dismissButton = { TextButton(onClick = { leeren = false }) { Text("Abbrechen") } }
         )
     }
 }
@@ -1796,6 +4527,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -1834,9 +4567,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -1847,7 +4578,6 @@ import java.util.Locale
 @Composable
 fun StartScreen(schnell: Boolean, schnellErledigt: () -> Unit, oeffne: (String) -> Unit) {
     val ctx = LocalContext.current
-    val clip = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val rev = Live.rev + Einst.rev
     val aktiv = remember(rev) { listenerAktiv(ctx) }
@@ -1891,9 +4621,10 @@ fun StartScreen(schnell: Boolean, schnellErledigt: () -> Unit, oeffne: (String) 
     Scaffold(
         containerColor = Color.Transparent,
         contentColor = textFarbe(),
+        contentWindowInsets = WindowInsets.statusBars,
         topBar = {
             TopAppBar(
-                title = { Text("AI Snip") },
+                title = { Text("AI Snip – Chats") },
                 colors = leisteFarben(),
                 actions = {
                     IconButton(onClick = { oeffne("einstellungen") }) {
@@ -2001,10 +4732,7 @@ fun StartScreen(schnell: Boolean, schnellErledigt: () -> Unit, oeffne: (String) 
                         else "${e.anzahl} Nachrichten · ${e.tokensIn + e.tokensOut} Tokens · ca. ${"%.4f".format(e.kosten)} $",
                         style = MaterialTheme.typography.bodySmall
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { clip.setText(AnnotatedString(e.text)) }) { Text("Kopieren") }
-                        OutlinedButton(onClick = { teilen(ctx, e.text) }) { Text("Teilen") }
-                    }
+                    TextAktionen(e.text)
                 }
             }
 
@@ -2187,7 +4915,21 @@ cat > 'app/src/main/res/values/themes.xml' <<'AISNIP_EOF'
     <style name="Theme.AISnip" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@android:color/black</item>
     </style>
+    <style name="Theme.AISnip.Overlay" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@android:style/Animation.Translucent</item>
+    </style>
 </resources>
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/res/xml/dateien.xml")"
+cat > 'app/src/main/res/xml/dateien.xml' <<'AISNIP_EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="teilen" path="teilen/" />
+</paths>
 AISNIP_EOF
 
 mkdir -p "$(dirname "build.gradle.kts")"
