@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 1.3 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 1.3.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,7 +8,7 @@ cd aisnip
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.3
+1.3.1
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1575,32 +1575,32 @@ object Crypto {
 }
 
 internal class BoolP(val k: String, val d: Boolean) {
-    operator fun getValue(t: Any?, p: KProperty<*>): Boolean = Einst.p.getBoolean(k, d)
+    operator fun getValue(t: Any?, p: KProperty<*>): Boolean = Einst.beobachten().let { Einst.p.getBoolean(k, d) }
     operator fun setValue(t: Any?, p: KProperty<*>, v: Boolean) = Einst.put { putBoolean(k, v) }
 }
 
 internal class StrP(val k: String, val d: String) {
-    operator fun getValue(t: Any?, p: KProperty<*>): String = Einst.p.getString(k, d) ?: d
+    operator fun getValue(t: Any?, p: KProperty<*>): String = Einst.beobachten().let { Einst.p.getString(k, d) ?: d }
     operator fun setValue(t: Any?, p: KProperty<*>, v: String) = Einst.put { putString(k, v) }
 }
 
 internal class IntP(val k: String, val d: Int) {
-    operator fun getValue(t: Any?, p: KProperty<*>): Int = Einst.p.getInt(k, d)
+    operator fun getValue(t: Any?, p: KProperty<*>): Int = Einst.beobachten().let { Einst.p.getInt(k, d) }
     operator fun setValue(t: Any?, p: KProperty<*>, v: Int) = Einst.put { putInt(k, v) }
 }
 
 internal class FloatP(val k: String, val d: Float) {
-    operator fun getValue(t: Any?, p: KProperty<*>): Float = Einst.p.getFloat(k, d)
+    operator fun getValue(t: Any?, p: KProperty<*>): Float = Einst.beobachten().let { Einst.p.getFloat(k, d) }
     operator fun setValue(t: Any?, p: KProperty<*>, v: Float) = Einst.put { putFloat(k, v) }
 }
 
 internal class LongP(val k: String, val d: Long) {
-    operator fun getValue(t: Any?, p: KProperty<*>): Long = Einst.p.getLong(k, d)
+    operator fun getValue(t: Any?, p: KProperty<*>): Long = Einst.beobachten().let { Einst.p.getLong(k, d) }
     operator fun setValue(t: Any?, p: KProperty<*>, v: Long) = Einst.put { putLong(k, v) }
 }
 
 internal class KeyP(val k: String) {
-    operator fun getValue(t: Any?, p: KProperty<*>): String = Crypto.dec(Einst.p.getString(k, "") ?: "")
+    operator fun getValue(t: Any?, p: KProperty<*>): String = Einst.beobachten().let { Crypto.dec(Einst.p.getString(k, "") ?: "") }
     operator fun setValue(t: Any?, p: KProperty<*>, v: String) = Einst.put { putString(k, Crypto.enc(v.trim())) }
 }
 
@@ -1635,6 +1635,9 @@ object Einst {
             profile().firstOrNull { it.name.equals("Artikel", ignoreCase = true) }?.let { artikelProfilId = it.id }
         }
     }
+
+    /** Liest den Änderungszähler, damit die Oberfläche bei jeder Änderung neu zeichnet. */
+    fun beobachten(): Int = rev
 
     fun put(block: SharedPreferences.Editor.() -> Unit) {
         p.edit().apply(block).apply()
