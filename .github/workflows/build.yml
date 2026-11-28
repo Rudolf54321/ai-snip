@@ -1,283 +1,50 @@
-Zum Inhalt springen
+name: AI Snip bauen
 
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
+permissions:
+  contents: write
 
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
 
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
 
+      - name: Projekt erzeugen
+        run: bash aisnip.sh
 
-▼
-{ } 4 Schlüssel
-name
-:
+      - name: Schluessel einsetzen
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then
+            echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > aisnip/release.jks
+          else
+            echo "::warning::SIGNING_KEY fehlt - Updates muessen neu installiert werden"
+          fi
 
-Wert
-AI Snip bauen
-×
-▼
-on
-:
+      - name: APK bauen
+        working-directory: aisnip
+        run: gradle assembleRelease --stacktrace
 
-Objekt { }
-{ } 2 Schlüssel
-×
-▼
-push
-:
-
-Objekt { }
-{ } 1 Schlüssel
-×
-▼
-branches
-:
-
-Liste [ ]
-[ ] 1 Element
-×
-0:
-
-Wert
-main
-×
-+ Element
-+ Feld
-workflow_dispatch
-:
-
-Wert
-null
-×
-+ Feld
-▼
-permissions
-:
-
-Objekt { }
-{ } 1 Schlüssel
-×
-contents
-:
-
-Wert
-write
-×
-+ Feld
-▼
-jobs
-:
-
-Objekt { }
-{ } 1 Schlüssel
-×
-▼
-build
-:
-
-Objekt { }
-{ } 2 Schlüssel
-×
-runs-on
-:
-
-Wert
-ubuntu-latest
-×
-▼
-steps
-:
-
-Liste [ ]
-[ ] 7 Elemente
-×
-▼
-0:
-
-Objekt { }
-{ } 1 Schlüssel
-×
-uses
-:
-
-Wert
-actions/checkout@v4
-×
-+ Feld
-▼
-1:
-
-Objekt { }
-{ } 2 Schlüssel
-×
-uses
-:
-
-Wert
-actions/setup-java@v4
-×
-▼
-with
-:
-
-Objekt { }
-{ } 2 Schlüssel
-×
-distribution
-:
-
-Wert
-temurin
-×
-java-version
-:
-
-Wert
-17
-×
-+ Feld
-+ Feld
-▼
-2:
-
-Objekt { }
-{ } 2 Schlüssel
-×
-uses
-:
-
-Wert
-gradle/actions/setup-gradle@v4
-×
-▼
-with
-:
-
-Objekt { }
-{ } 1 Schlüssel
-×
-gradle-version
-:
-
-Wert
-8.11.1
-×
-+ Feld
-+ Feld
-▼
-3:
-
-Objekt { }
-{ } 2 Schlüssel
-×
-name
-:
-
-Wert
-Projekt erzeugen
-×
-run
-:
-
-Wert
-bash aisnip.sh
-×
-+ Feld
-▼
-4:
-
-Objekt { }
-{ } 3 Schlüssel
-×
-name
-:
-
-Wert
-Schluessel einsetzen
-×
-▼
-env
-:
-
-Objekt { }
-{ } 1 Schlüssel
-×
-SIGNING_KEY
-:
-
-Wert
-${{ secrets.SIGNING_KEY }}
-×
-+ Feld
-run
-:
-
-Wert
-if [ -n "$SIGNING_KEY" ]; then  echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > aisnip/release.jkselse  echo "::warning::SIGNING_KEY fehlt - Updates muessen neu installiert werden"fi
-×
-+ Feld
-▼
-5:
-
-Objekt { }
-{ } 3 Schlüssel
-×
-name
-:
-
-Wert
-APK bauen
-×
-working-directory
-:
-
-Wert
-aisnip
-×
-run
-:
-
-Wert
-gradle assembleRelease --stacktrace
-×
-+ Feld
-▼
-6:
-
-Objekt { }
-{ } 3 Schlüssel
-×
-name
-:
-
-Wert
-APK veroeffentlichen
-×
-▼
-env
-:
-
-Objekt { }
-{ } 1 Schlüssel
-×
-GH_TOKEN
-:
-
-Wert
-${{ github.token }}
-×
-+ Feld
-run
-:
-
-Wert
-cp aisnip/app/build/outputs/apk/release/app-release.apk AI-Snip.apkgh release create "v1.0.${{ github.run_number }}" AI-Snip.apk \  --title "AI Snip 1.0.${{ github.run_number }}" \  --notes "Automatisch gebaut. Datei AI-Snip.apk herunterladen und installieren."
-×
-+ Feld
-+ Element
-+ Feld
-+ Feld
-+ Feld
-Bereit. Ihre Änderungen bleiben auf diesem Gerät erhalten; mit Speichern schreiben Sie die Datei.
-utf-8 · LF
-
-Baum
+      - name: APK veroeffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp aisnip/app/build/outputs/apk/release/app-release.apk AI-Snip.apk
+          gh release create "v1.0.${{ github.run_number }}" AI-Snip.apk \
+            --title "AI Snip 1.0.${{ github.run_number }}" \
+            --notes "Automatisch gebaut. Datei AI-Snip.apk herunterladen und installieren."
