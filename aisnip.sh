@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 2.0 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 2.2 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,19 +8,18 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
-## Neu in AI Snip 2.0
+## Neu in AI Snip 2.2
 
-- 📍 **Regional-Feed:** eigene Feeds für Stadt, Bundesland oder Staat – per Standort oder Eingabe. Oben wählbar (Alle | 📍 Mainz …), rechts ⚙ für die Optionen.
-- 🏷 **Interessen pro Region** (z. B. Verkehr, Polizei, Veranstaltungen) – gezielte Suche, Abzeichen, „Nur meine Interessen“. Auch im Einrichtungs-Assistenten und in der Hilfe.
-- ⟳ **Live-Fortschritt** beim Aktualisieren: „4/34 Quellen“, danach Ergebnis und nicht erreichbare Seiten.
-- 👉 **Feed: nach rechts wischen = ausblenden** (zarter roter Hintergrund, 5 Sekunden „Rückgängig“).
-- 🗑 **Chats:** Tonne oben 1 Sekunde halten = alle Chats löschen (roter Punkt wächst, Vibration, „Rückgängig“). Beim Löschen bleiben Profilbilder erhalten.
-- ✨ Weggewischte Karten gleiten hinaus, die übrigen rücken sichtbar nach.
+- ↩ **Antworten aus AI Snip:** Chat aufklappen, Antwort tippen, senden – direkt über das Antwortfeld der Benachrichtigung. Ist sie nicht mehr frisch, öffnet sich der Messenger mit deinem Text (WhatsApp-Einzelchat/SMS: nur noch Senden tippen).
+- 💬 **Zum Chat springen** und **✓ Als gelesen** (wenn der Messenger es anbietet). Symbol ↩/💬 an jeder Karte.
+- 🎮 **Discord:** „In den Kanal“ oder „@User antworten“ (mit Erwähnung), dazu Sprung für die echte Antwort mit Zitat.
+- ✨ **KI-Antwortvorschläge:** 3 passende Antworten zum Antippen.
+- 😊 **Emoji-Auswahl wie bei WhatsApp** in allen Antwortfeldern.
 AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-2.0
+2.2
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -91,6 +90,7 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("androidx.media:media:1.7.0")
+    implementation("androidx.emoji2:emoji2-emojipicker:1.5.0")
 }
 AISNIP_EOF
 
@@ -197,6 +197,230 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
         </service>
     </application>
 </manifest>
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Abos.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Abos.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/** Ein Eintrag der Abo-Warteschlange. */
+data class AboEintrag(val adresse: String, val name: String, val stand: String = "wartet", val info: String = "")
+
+/**
+ * Abo-Warteschlange: Seiten werden nacheinander im Hintergrund abonniert, man kann weiterscrollen.
+ * Stand: wartet → laeuft → ok / google / frage (am Ende fragen) / skip / fehler
+ */
+object AboSchlange {
+    val eintraege = mutableStateListOf<AboEintrag>()
+    /** Seiten ohne eigenen Feed, über die am Ende gesammelt gefragt wird. */
+    var frage by mutableStateOf<List<AboEintrag>>(emptyList())
+    private val sperre = Mutex()
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    fun stand(adresse: String): AboEintrag? = eintraege.lastOrNull { it.adresse == adresse }
+
+    fun inArbeit(): Int = eintraege.count { it.stand == "wartet" || it.stand == "laeuft" }
+
+    private fun setze(adresse: String, stand: String, info: String = "") {
+        val i = eintraege.indexOfLast { it.adresse == adresse }
+        if (i >= 0) eintraege[i] = eintraege[i].copy(stand = stand, info = info)
+    }
+
+    fun hinzu(ctx: Context, adresse: String, name: String) {
+        val alt = stand(adresse)
+        if (alt != null && alt.stand in setOf("wartet", "laeuft", "ok", "google")) return
+        if (alt != null) eintraege.remove(alt)
+        eintraege += AboEintrag(adresse, name)
+        val app = ctx.applicationContext
+        bereich.launch { abarbeiten(app) }
+    }
+
+    fun entfernen(e: AboEintrag) {
+        eintraege.remove(e)
+    }
+
+    private suspend fun abarbeiten(ctx: Context) = sperre.withLock {
+        var erfolg = false
+        while (true) {
+            val e = eintraege.firstOrNull { it.stand == "wartet" } ?: break
+            setze(e.adresse, "laeuft")
+            try {
+                val n = Feeds.hinzufuegen(ctx, e.adresse, e.name)
+                setze(e.adresse, "ok", n)
+                erfolg = true
+            } catch (f: AiFehler) {
+                if (f.code == "E462") {
+                    // Kein eigener Feed – je nach Einstellung über Google folgen, überspringen oder am Ende fragen
+                    when (Einst.ohneFeed) {
+                        "skip" -> setze(e.adresse, "skip")
+                        "sammeln" -> setze(e.adresse, "frage")
+                        else -> {
+                            Feeds.ueberGoogle(ctx, e.adresse, e.name)
+                            setze(e.adresse, "google")
+                            erfolg = true
+                        }
+                    }
+                } else {
+                    setze(e.adresse, "fehler", "${f.code}: ${f.message}")
+                }
+            } catch (f: Exception) {
+                setze(e.adresse, "fehler", fehlerText(f))
+            }
+        }
+        val offen = eintraege.filter { it.stand == "frage" }
+        if (offen.isNotEmpty()) frage = offen
+        if (erfolg) {
+            try {
+                withContext(Dispatchers.IO) { Feeds.aktualisieren(ctx) }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Antwort auf die Sammelfrage. */
+    fun ueberGoogleFolgen(ctx: Context, auswahl: List<AboEintrag>, alle: List<AboEintrag>) {
+        alle.forEach { e ->
+            if (e in auswahl) {
+                Feeds.ueberGoogle(ctx, e.adresse, e.name)
+                setze(e.adresse, "google")
+            } else setze(e.adresse, "skip")
+        }
+        frage = emptyList()
+        if (auswahl.isNotEmpty()) bereich.launch {
+            try {
+                withContext(Dispatchers.IO) { Feeds.aktualisieren(ctx) }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun knopfText(e: AboEintrag?, name: String): String = when (e?.stand) {
+        "wartet" -> "⏳ Wartet (Platz ${eintraege.filter { it.stand == "wartet" }.indexOf(e) + 1})"
+        "laeuft" -> "⟳ Wird abonniert …"
+        "ok" -> "✓ Abonniert"
+        "google" -> "✓ Über Google"
+        "frage" -> "❔ Wartet auf deine Wahl"
+        "skip" -> "– Übersprungen"
+        "fehler" -> "✗ Nicht möglich – nochmal"
+        else -> "+ $name abonnieren"
+    }
+}
+
+/** Kleine Leiste „Abos: 2 in Arbeit“ – Tipp zeigt die Liste. */
+@Composable
+fun AboLeiste(modifier: Modifier = Modifier) {
+    var liste by remember { mutableStateOf(false) }
+    val n = AboSchlange.inArbeit()
+    val zeigen = n > 0 || AboSchlange.eintraege.any { it.stand == "fehler" }
+    if (zeigen) {
+        Surface(
+            color = MaterialTheme.colorScheme.tertiaryContainer,
+            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+            shape = RoundedCornerShape(14.dp),
+            modifier = modifier.clickable { liste = true }
+        ) {
+            Text(
+                if (n > 0) "Abos: $n in Arbeit – antippen" else "Abos: Fehler – antippen",
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            )
+        }
+    }
+    if (liste) AboListe { liste = false }
+    AboFrage()
+}
+
+@Composable
+fun AboListe(schliessen: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    AlertDialog(
+        onDismissRequest = schliessen,
+        title = { Text("Abo-Warteschlange") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (AboSchlange.eintraege.isEmpty()) Text("Leer.")
+                AboSchlange.eintraege.toList().forEach { e ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(e.name, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                AboSchlange.knopfText(e, e.name) + if (e.info.isNotBlank() && e.stand == "fehler") " · ${e.info}" else "",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                        if (e.stand == "fehler") TextButton(onClick = { AboSchlange.hinzu(ctx, e.adresse, e.name) }) { Text("↻") }
+                        if (e.stand !in setOf("wartet", "laeuft")) TextButton(onClick = { AboSchlange.entfernen(e) }) { Text("✕") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = schliessen) { Text("OK") } }
+    )
+}
+
+/** Sammelfrage am Ende (Einstellung „Sammeln und am Ende fragen“). */
+@Composable
+fun AboFrage() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val offen = AboSchlange.frage
+    if (offen.isEmpty()) return
+    val gewaehlt = remember(offen) { mutableStateListOf<AboEintrag>().apply { addAll(offen) } }
+    AlertDialog(
+        onDismissRequest = { AboSchlange.ueberGoogleFolgen(ctx, emptyList(), offen) },
+        title = { Text("Kein eigener Feed") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("${offen.size} Seiten haben keinen eigenen Feed. Über Google News folgen?")
+                offen.forEach { e ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Checkbox(checked = e in gewaehlt, onCheckedChange = { if (it) gewaehlt.add(e) else gewaehlt.remove(e) })
+                        Text(e.name)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { AboSchlange.ueberGoogleFolgen(ctx, gewaehlt.toList(), offen) }) {
+                Text(if (gewaehlt.size == offen.size) "Alle folgen" else "Auswahl folgen")
+            }
+        },
+        dismissButton = { TextButton(onClick = { AboSchlange.ueberGoogleFolgen(ctx, emptyList(), offen) }) { Text("Keine") } }
+    )
+}
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Ai.kt")"
@@ -357,6 +581,18 @@ object Ai {
             }
         }
         throw letzter ?: AiFehler("E203", "Kein Anbieter erreichbar")
+    }
+
+    /** Drei kurze Antwortvorschläge für einen Chat (je eine Zeile). */
+    fun antwortVorschlaege(verlauf: String): List<String> {
+        val r = anfrage(
+            "Du hilfst beim Antworten in einem privaten Chat. Schlage genau 3 kurze, natürliche Antworten vor, " +
+                "die zum Ton und Inhalt passen – aus Sicht von „Ich“. Gib NUR die 3 Antworten aus, jede in einer eigenen Zeile, " +
+                "ohne Nummerierung, ohne Anführungszeichen. Emojis nur, wenn sie zum Chat passen." + sprachZeile(),
+            "Chatverlauf:\n$verlauf"
+        )
+        return r.text.lines().map { it.trim().trim('-', '•', '*', '"', '„', '“').replace(Regex("^\\d+[.)]\\s*"), "").trim() }
+            .filter { it.isNotBlank() }.take(3)
     }
 
     /** Beantwortet eine Frage zur App anhand des Hilfetexts. */
@@ -942,6 +1178,183 @@ object Anbieterliste {
     )
 
     fun get(id: String): Anbieter = ALLE.firstOrNull { it.id == id } ?: ALLE[1]
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Antworten.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Antworten.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/** Antwortweg aus einer Benachrichtigung (Antwortfeld des Messengers). */
+class AntwortWeg(val aktion: PendingIntent, val eingaben: Array<RemoteInput>)
+
+/**
+ * Antworten aus AI Snip: direkt über das Antwortfeld der Benachrichtigung (solange sie frisch ist),
+ * sonst über den Messenger (Sprung in den Chat, WhatsApp/SMS mit vorbereitetem Text, Text in der Zwischenablage).
+ * Schlüssel = "App · Chat" wie die Chat-Karten.
+ */
+object Antworten {
+    /** Direkt senden möglich (↩). Snapshot-Map, damit die Karten sich neu zeichnen. */
+    val direkt = mutableStateMapOf<String, AntwortWeg>()
+    /** Sprung in den Chat (Tipp auf die ursprüngliche Benachrichtigung). */
+    val sprung = mutableStateMapOf<String, PendingIntent>()
+    /** „Als gelesen markieren“ des Messengers. */
+    val gelesen = mutableStateMapOf<String, PendingIntent>()
+    /** Paket je Chat (für den Ersatzweg). */
+    private val pakete = mutableMapOf<String, String>()
+
+    private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences("antworten", Context.MODE_PRIVATE)
+
+    /** Telefonnummer eines Einzelchats (dauerhaft gemerkt) – für WhatsApp/SMS auch später. */
+    fun nummer(ctx: Context, key: String): String? = sp(ctx).getString("nr|$key", null)
+
+    /** Discord-Nutzer-ID eines Absenders (für echte @-Erwähnungen). */
+    fun discordId(ctx: Context, key: String, sender: String): String? = sp(ctx).getString("dc|$key|$sender", null)
+
+    fun paket(ctx: Context, key: String): String? = pakete[key] ?: sp(ctx).getString("pkg|$key", null)
+
+    /** Vom Listener: Antwortfeld, Sprung, „gelesen“, Nummer und Discord-IDs der Benachrichtigung merken. */
+    fun merken(ctx: Context, pkg: String, app: String, chat: String, n: Notification, style: NotificationCompat.MessagingStyle?) {
+        val key = "$app · $chat"
+        pakete[key] = pkg
+        val e = sp(ctx).edit().putString("pkg|$key", pkg)
+        n.contentIntent?.let { sprung[key] = it }
+        n.actions?.forEach { a ->
+            val ri = a.remoteInputs?.filter { it.allowFreeFormInput }.orEmpty()
+            if (ri.isNotEmpty() && a.actionIntent != null) direkt[key] = AntwortWeg(a.actionIntent, ri.toTypedArray())
+            val titel = a.title?.toString()?.lowercase() ?: ""
+            if (a.actionIntent != null && ri.isEmpty() &&
+                (a.semanticAction == Notification.Action.SEMANTIC_ACTION_MARK_AS_READ || "gelesen" in titel || "read" in titel)
+            ) gelesen[key] = a.actionIntent
+        }
+        if (style != null) {
+            val gruppe = style.isGroupConversation
+            style.messages.forEach { m ->
+                val p = m.person ?: return@forEach
+                val name = p.name?.toString() ?: return@forEach
+                val uri = p.uri ?: ""
+                if (!gruppe && uri.startsWith("tel:")) e.putString("nr|$key", uri.removePrefix("tel:").filter { it.isDigit() || it == '+' })
+                val id = p.key ?: ""
+                if (pkg == "com.discord" && Regex("\\d{15,20}").matches(id)) e.putString("dc|$key|$name", id)
+            }
+        }
+        e.apply()
+    }
+
+    /** Benachrichtigung verschwunden → direkte Antwort nicht mehr sicher möglich. */
+    fun vergessen(key: String) {
+        direkt.remove(key)
+        gelesen.remove(key)
+    }
+
+    /** Sendet über das Antwortfeld. true = gesendet. */
+    fun senden(ctx: Context, key: String, text: String): Boolean {
+        val w = direkt[key] ?: return false
+        return try {
+            val intent = Intent()
+            val daten = Bundle()
+            w.eingaben.forEach { daten.putCharSequence(it.resultKey, text) }
+            RemoteInput.addResultsToIntent(w.eingaben, intent, daten)
+            w.aktion.send(ctx, 0, intent)
+            true
+        } catch (e: Exception) {
+            DevLog.log("E120", "Direkte Antwort nicht möglich – Ersatzweg", e)
+            direkt.remove(key)
+            false
+        }
+    }
+
+    fun alsGelesen(ctx: Context, key: String): Boolean = try {
+        gelesen[key]?.send() ?: return false
+        gelesen.remove(key)
+        true
+    } catch (e: Exception) {
+        gelesen.remove(key)
+        false
+    }
+
+    private fun zwischenablage(ctx: Context, text: String) {
+        (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Antwort", text))
+    }
+
+    /**
+     * Ersatzweg: WhatsApp/SMS mit vorbereitetem Text (wenn die Nummer bekannt ist), sonst Sprung in den Chat
+     * bzw. die App öffnen – der Text liegt in der Zwischenablage. Gibt einen Hinweis für den Nutzer zurück.
+     */
+    fun ueberMessenger(ctx: Context, key: String, text: String): String {
+        val pkg = paket(ctx, key) ?: ""
+        val nr = nummer(ctx, key)?.filter { it.isDigit() }
+        if (text.isNotBlank()) zwischenablage(ctx, text)
+        try {
+            if (nr != null && nr.length >= 6 && (pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b")) {
+                ctx.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$nr?text=" + Uri.encode(text)))
+                        .setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                return "WhatsApp geöffnet – nur noch auf Senden tippen"
+            }
+            if (nr != null && nr.length >= 6 && pkg.contains("messaging", ignoreCase = true)) {
+                ctx.startActivity(
+                    Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$nr")).putExtra("sms_body", text).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                return "SMS vorbereitet – nur noch auf Senden tippen"
+            }
+            sprung[key]?.let {
+                try {
+                    it.send()
+                    return if (text.isNotBlank()) "Chat geöffnet – Text einfügen (lange drücken → Einfügen)" else "Chat geöffnet"
+                } catch (_: Exception) {
+                    sprung.remove(key)
+                }
+            }
+            val start = ctx.packageManager.getLaunchIntentForPackage(pkg)
+            if (start != null) {
+                ctx.startActivity(start.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return "App geöffnet – Chat wählen und Text einfügen"
+            }
+        } catch (e: Exception) {
+            DevLog.log("E121", "Messenger nicht zu öffnen", e)
+        }
+        return "Text kopiert – Messenger bitte selbst öffnen"
+    }
+
+    /** Discord: echte Antwort mit Zitat geht nur in Discord – zum Chat springen, Text liegt in der Zwischenablage. */
+    fun discordProfil(ctx: Context, key: String, sender: String, text: String): String {
+        if (text.isNotBlank()) zwischenablage(ctx, text)
+        val id = discordId(ctx, key, sender)
+        if (id != null) {
+            try {
+                ctx.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("https://discord.com/users/$id")).setPackage("com.discord")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                return "Profil von $sender geöffnet – „Nachricht“ tippen und einfügen"
+            } catch (_: Exception) {
+            }
+        }
+        return ueberMessenger(ctx, key, "")
+            .let { if (text.isNotBlank()) "$it – dein Text liegt in der Zwischenablage" else it }
+    }
+
+    /** KI: drei kurze, passende Antwortvorschläge. */
+    suspend fun vorschlaege(liste: List<Msg>): List<String> = withContext(Dispatchers.IO) {
+        val verlauf = liste.sortedBy { it.ts }.takeLast(20).joinToString("\n") { "${it.sender}: ${it.text}" }
+        Ai.antwortVorschlaege(verlauf)
+    }
 }
 AISNIP_EOF
 
@@ -2246,7 +2659,9 @@ data class FeedArtikel(
     val video: Boolean = false,
     /** Regional-Feed: Id der Region (leer = normaler Feed) und passendes Interesse. */
     val region: String = "",
-    val interesse: String = ""
+    val interesse: String = "",
+    /** Bei Google-News-Artikeln: die aufgelöste echte Adresse (leer = noch nicht aufgelöst). */
+    val original: String = ""
 ) {
     val istGoogle: Boolean get() = link.contains("news.google.")
     val anzeige: String get() = herkunft.ifBlank { quelle }
@@ -2276,7 +2691,7 @@ object Bekannt {
 fun sha(s: String): String =
     MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 6) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 7) {
 
     companion object {
         @Volatile
@@ -2329,6 +2744,12 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
                 }
             }
         }
+        if (oldVersion < 7) {
+            try {
+                db.execSQL("ALTER TABLE feed ADD COLUMN original TEXT DEFAULT ''")
+            } catch (_: Exception) {
+            }
+        }
         if (oldVersion < 4) {
             // Alte Google-News-Einträge ohne echte Quelle aufräumen
             db.execSQL("DELETE FROM feed WHERE link LIKE '%news.google.%' AND (herkunft IS NULL OR herkunft = '')")
@@ -2339,7 +2760,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         db.execSQL("CREATE TABLE IF NOT EXISTS verlauf(id INTEGER PRIMARY KEY AUTOINCREMENT, schluessel TEXT UNIQUE, url TEXT, titel TEXT, quelle TEXT, text TEXT, ts INTEGER)")
         db.execSQL("CREATE TABLE IF NOT EXISTS merk(url TEXT PRIMARY KEY, titel TEXT, quelle TEXT, ts INTEGER, bild TEXT DEFAULT '')")
         db.execSQL("CREATE TABLE IF NOT EXISTS quellen(url TEXT PRIMARY KEY, name TEXT, aktiv INTEGER, fav INTEGER DEFAULT 0)")
-        db.execSQL("CREATE TABLE IF NOT EXISTS feed(link TEXT PRIMARY KEY, titel TEXT, quelle TEXT, beschreibung TEXT, ts INTEGER, gelesen INTEGER DEFAULT 0, bild TEXT DEFAULT '', herkunft TEXT DEFAULT '', herkunft_url TEXT DEFAULT '', video INTEGER DEFAULT 0, weg INTEGER DEFAULT 0, region TEXT DEFAULT '', interesse TEXT DEFAULT '')")
+        db.execSQL("CREATE TABLE IF NOT EXISTS feed(link TEXT PRIMARY KEY, titel TEXT, quelle TEXT, beschreibung TEXT, ts INTEGER, gelesen INTEGER DEFAULT 0, bild TEXT DEFAULT '', herkunft TEXT DEFAULT '', herkunft_url TEXT DEFAULT '', video INTEGER DEFAULT 0, weg INTEGER DEFAULT 0, region TEXT DEFAULT '', interesse TEXT DEFAULT '', original TEXT DEFAULT '')")
     }
 
     fun insertMsg(m: Msg, schluessel: String): Boolean {
@@ -2592,18 +3013,23 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         val (wo, args) = if (region == null) "weg = 0" to arrayOf(limit.toString())
         else "weg = 0 AND IFNULL(region, '') = ?" to arrayOf(region, limit.toString())
         readableDatabase.rawQuery(
-            "SELECT link, titel, quelle, beschreibung, ts, gelesen, bild, herkunft, herkunft_url, video, region, interesse FROM feed WHERE $wo ORDER BY ts DESC LIMIT ?",
+            "SELECT link, titel, quelle, beschreibung, ts, gelesen, bild, herkunft, herkunft_url, video, region, interesse, original FROM feed WHERE $wo ORDER BY ts DESC LIMIT ?",
             args
         ).use { c ->
             while (c.moveToNext()) {
                 out += FeedArtikel(
                     c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), c.getInt(5) == 1,
                     c.getString(6) ?: "", c.getString(7) ?: "", c.getString(8) ?: "", c.getInt(9) == 1,
-                    c.getString(10) ?: "", c.getString(11) ?: ""
+                    c.getString(10) ?: "", c.getString(11) ?: "", c.getString(12) ?: ""
                 )
             }
         }
         return out
+    }
+
+    /** Aufgelöste echte Adresse eines Google-News-Artikels speichern. */
+    fun setOriginal(link: String, original: String) {
+        writableDatabase.update("feed", ContentValues().apply { put("original", original) }, "link = ?", arrayOf(link))
     }
 
     /** Wischen im Feed: Artikel ausblenden (bleibt in der Datenbank, damit er beim Aktualisieren nicht wiederkommt). */
@@ -2987,6 +3413,10 @@ object Einst {
     /** Regional-Feed: Regionen (JSON) und gewählter Feed ("" = Alle, sonst Region-Id). */
     var regionen by StrP("regionen", "[]")
     var feedWahl by StrP("feed_wahl", "")
+    /** Google-Links nur im WLAN auflösen (Bilder & Zusammenfassung für Google-Artikel). */
+    var googleNurWlan by BoolP("google_wlan", false)
+    /** Seiten ohne eigenen Feed: "google" = immer über Google folgen, "skip" = überspringen, "sammeln" = am Ende fragen. */
+    var ohneFeed by StrP("ohne_feed", "google")
     /** Höchstens so viele Artikel pro Quelle und Tag im Feed (0 = unbegrenzt). */
     var vielschreiber by IntP("vielschreiber", 15)
     var ausweichAn by BoolP("ausweich", true)
@@ -3668,6 +4098,159 @@ object Gelesen {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/GoogleLinks.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/GoogleLinks.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.runtime.mutableStateMapOf
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+
+/** Ergebnis der Auflösung: echte Adresse und Vorschaubild (beides kann leer sein). */
+data class GoogleZiel(val original: String, val bild: String)
+
+/**
+ * Löst Google-News-Links im Hintergrund zur echten Zeitungsseite auf – eine nach der anderen,
+ * nur für Karten, die gerade sichtbar sind. Danach gibt es ein echtes Vorschaubild und die
+ * Zusammenfassung direkt in der App.
+ */
+object GoogleAufloeser {
+    /** Fertige Ergebnisse (Google-Link → Ziel). Karten zeichnen sich damit einzeln neu. */
+    val ziele = mutableStateMapOf<String, GoogleZiel>()
+    private val inArbeit = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val schlange = Channel<String>(Channel.UNLIMITED)
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var gestartet = false
+
+    fun original(link: String): String? = ziele[link]?.original?.takeIf { it.isNotBlank() }
+
+    private fun wlan(ctx: Context): Boolean {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    /** Karte ist sichtbar: Link in die Warteschlange (doppelte werden ignoriert). */
+    fun anstossen(ctx: Context, link: String) {
+        if (ziele.containsKey(link) || !inArbeit.add(link)) return
+        val app = ctx.applicationContext
+        if (!gestartet) {
+            gestartet = true
+            bereich.launch {
+                for (l in schlange) {
+                    try {
+                        bearbeiten(app, l)
+                    } catch (e: Exception) {
+                        DevLog.log("E464", "Google-Link nicht auflösbar", e)
+                    } finally {
+                        inArbeit.remove(l)
+                    }
+                }
+            }
+        }
+        schlange.trySend(link)
+    }
+
+    private suspend fun bearbeiten(ctx: Context, link: String) {
+        if (Einst.googleNurWlan && !wlan(ctx)) return
+        val ziel = schnell(link) ?: ueberBrowser(link) ?: return
+        if (ziel.contains("google.", ignoreCase = true)) return
+        val db = Db.get(ctx)
+        db.setOriginal(link, ziel)
+        val bild = try {
+            Feeds.ogBild(ziel)
+        } catch (_: Exception) {
+            null
+        } ?: ""
+        if (bild.isNotBlank()) db.setBild(link, bild)
+        withContext(Dispatchers.Main) { ziele[link] = GoogleZiel(ziel, bild) }
+    }
+
+    /** Ältere Google-Links enthalten die Adresse direkt (Base64) – dann geht es ohne Browser. */
+    private fun schnell(link: String): String? = try {
+        val id = Uri.parse(link).pathSegments.lastOrNull() ?: ""
+        val roh = String(Base64.decode(id, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP), Charsets.ISO_8859_1)
+        Regex("https?://[\\x21-\\x7e]+").find(roh)?.value?.takeIf { !it.contains("google.") }
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Neuere Links leitet nur ein echter Browser weiter. Sobald die Weiterleitung zur Zeitung beginnt,
+     * wird abgebrochen – geladen wird die Zeitungsseite dabei nicht.
+     */
+    private suspend fun ueberBrowser(link: String): String? = withContext(Dispatchers.Main) {
+        var wv: WebView? = null
+        try {
+            withTimeoutOrNull(20_000) {
+                suspendCancellableCoroutine<String?> { fort ->
+                    val ctx = App.ctx
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    // Google-Einwilligung vorab setzen, sonst bleibt der Browser auf der Cookie-Seite hängen
+                    cm.setCookie("https://news.google.com", "CONSENT=YES+cb; Domain=.google.com; Path=/")
+                    cm.setCookie("https://news.google.com", "SOCS=CAESHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmRlIAEaBgiA_LyaBg; Domain=.google.com; Path=/")
+                    val w = WebView(ctx)
+                    wv = w
+                    w.settings.javaScriptEnabled = true
+                    w.settings.domStorageEnabled = true
+                    w.settings.blockNetworkImage = true
+                    w.settings.userAgentString = WebSettings.getDefaultUserAgent(ctx).replace("; wv", "")
+                    var fertig = false
+                    fun ziel(u: String?): Boolean {
+                        if (fertig || u == null || !u.startsWith("http")) return false
+                        val host = Uri.parse(u).host ?: return false
+                        if (host.contains("google.") || host.contains("gstatic.") || host.contains("doubleclick.")) return false
+                        fertig = true
+                        w.stopLoading()
+                        fort.resume(u)
+                        return true
+                    }
+                    w.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
+                            ziel(request?.url?.toString())
+
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                            ziel(url)
+                        }
+                    }
+                    fort.invokeOnCancellation { fertig = true }
+                    Handler(Looper.getMainLooper()).post { w.loadUrl(link) }
+                }
+            }
+        } catch (e: Exception) {
+            DevLog.log("E464", "Google-Link: Browser fehlgeschlagen", e)
+            null
+        } finally {
+            wv?.let {
+                it.stopLoading()
+                it.destroy()
+            }
+        }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/KiStimme.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/KiStimme.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -3992,6 +4575,15 @@ class Listener : NotificationListenerService() {
             val avatar = ChatBilder.avatarAusIcon(this, n.getLargeIcon(), "$pkg|$chat")
             val msg = Msg(pkg = pkg, app = label, chat = chat, sender = chat, text = text, ts = sbn.postTime, avatar = avatar)
             if (db.insertMsg(msg, "$pkg|$chat|$text|${sbn.postTime / 600_000}")) neu = true
+        }
+
+        // Antwortfeld, Sprung in den Chat, „gelesen“, Nummer – für Antworten aus AI Snip
+        letzterChat?.let {
+            try {
+                Antworten.merken(this, pkg, label, it, n, style)
+            } catch (e: Exception) {
+                DevLog.log("E120", "Antwortweg nicht lesbar", e)
+            }
         }
 
         // Großes Bild der Benachrichtigung (Fotovorschau) der passenden Foto-Nachricht zuordnen.
@@ -7137,6 +7729,246 @@ object Ueberblick {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiAntwort.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiAntwort.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.emoji2.emojipicker.EmojiPickerView
+import kotlinx.coroutines.launch
+
+/**
+ * Eingabefeld wie bei WhatsApp: 😊 links tauscht die Tastatur gegen alle Emojis (zuletzt benutzte oben,
+ * Hautton per langem Druck), ⌨ holt die Tastatur zurück. Senden sitzt im Feld und auf der Tastatur.
+ */
+@Composable
+fun AntwortFeld(
+    text: String,
+    onText: (String) -> Unit,
+    label: String,
+    sendenAktiv: Boolean,
+    onSenden: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var wert by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    // Änderungen von außen (z. B. Feld nach dem Senden leeren, Vorschlag übernehmen)
+    LaunchedEffect(text) {
+        if (wert.text != text) wert = TextFieldValue(text, TextRange(text.length))
+    }
+    val aktuell by rememberUpdatedState(wert)
+    val melden by rememberUpdatedState(onText)
+    var emojis by remember { mutableStateOf(false) }
+    val tastatur = LocalSoftwareKeyboardController.current
+    val fokus = remember { FocusRequester() }
+    val quelle = remember { MutableInteractionSource() }
+    val gedrueckt by quelle.collectIsPressedAsState()
+    LaunchedEffect(gedrueckt) { if (gedrueckt) emojis = false }
+    BackHandler(enabled = emojis) { emojis = false }
+
+    Column(modifier) {
+        OutlinedTextField(
+            value = wert,
+            onValueChange = {
+                wert = it
+                onText(it.text)
+            },
+            label = { Text(label) },
+            maxLines = 5,
+            interactionSource = quelle,
+            leadingIcon = {
+                IconButton(onClick = {
+                    if (emojis) {
+                        emojis = false
+                        fokus.requestFocus()
+                        tastatur?.show()
+                    } else {
+                        tastatur?.hide()
+                        emojis = true
+                    }
+                }) { Text(if (emojis) "⌨" else "😊", fontSize = 20.sp) }
+            },
+            trailingIcon = {
+                IconButton(onClick = onSenden, enabled = sendenAktiv) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Senden", tint = MaterialTheme.colorScheme.primary)
+                }
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { if (sendenAktiv) onSenden() }),
+            modifier = Modifier.fillMaxWidth().focusRequester(fokus)
+        )
+        if (emojis) {
+            AndroidView(
+                factory = { c ->
+                    EmojiPickerView(c).apply {
+                        emojiGridColumns = 9
+                        setOnEmojiPickedListener { item ->
+                            val w = aktuell
+                            val von = minOf(w.selection.start, w.selection.end).coerceIn(0, w.text.length)
+                            val bis = maxOf(w.selection.start, w.selection.end).coerceIn(0, w.text.length)
+                            val neu = w.text.replaceRange(von, bis, item.emoji)
+                            wert = TextFieldValue(neu, TextRange(von + item.emoji.length))
+                            melden(neu)
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(290.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Antworten in einer Chat-Karte: ↩ direkt über das Antwortfeld der Benachrichtigung, sonst 💬 über den Messenger.
+ * Discord: in den Kanal oder „@User antworten“ (mit Erwähnung). Dazu KI-Vorschläge und „Als gelesen“.
+ */
+@Composable
+fun AntwortBereich(key: String, liste: List<Msg>) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var text by remember(key) { mutableStateOf("") }
+    var vorschlaege by remember(key) { mutableStateOf<List<String>>(emptyList()) }
+    var laedt by remember(key) { mutableStateOf(false) }
+    var meldung by remember(key) { mutableStateOf<String?>(null) }
+    val direkt = Antworten.direkt.containsKey(key)
+    val discord = liste.firstOrNull()?.pkg == "com.discord"
+    val absender = liste.map { it.sender }.filter { it != "Ich" }.distinct()
+    var modus by remember(key) { mutableStateOf("kanal") }
+    var an by remember(key) { mutableStateOf(absender.firstOrNull() ?: "") }
+
+    fun fertigerText(): String {
+        if (!discord || modus != "user" || an.isBlank()) return text.trim()
+        val id = Antworten.discordId(ctx, key, an)
+        return (if (id != null) "<@$id> " else "@$an ") + text.trim()
+    }
+
+    fun senden() {
+        val t = fertigerText()
+        if (t.isBlank()) return
+        if (Antworten.senden(ctx, key, t)) {
+            Toast.makeText(ctx, "Gesendet ✓", Toast.LENGTH_SHORT).show()
+            text = ""
+            vorschlaege = emptyList()
+            Gelesen.markiere(ctx, liste)
+        } else {
+            meldung = Antworten.ueberMessenger(ctx, key, t)
+        }
+    }
+
+    HorizontalDivider()
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            if (direkt) "↩ Antworten – wird direkt gesendet" else "💬 Antworten über den Messenger (Benachrichtigung nicht mehr frisch)",
+            style = MaterialTheme.typography.labelLarge,
+            color = if (direkt) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (discord) {
+            Umbruch(6.dp) {
+                FilterChip(selected = modus == "kanal", onClick = { modus = "kanal" }, label = { Text("In den Kanal") })
+                FilterChip(selected = modus == "user", onClick = { modus = "user" }, label = { Text("@User antworten") })
+            }
+            if (modus == "user" && absender.isNotEmpty()) {
+                Umbruch(6.dp) {
+                    absender.take(8).forEach { s ->
+                        FilterChip(selected = an == s, onClick = { an = s }, label = { Text("@$s") })
+                    }
+                }
+                Text(
+                    if (Antworten.discordId(ctx, key, an) != null) "@$an wird erwähnt und angepingt."
+                    else "@$an steht als Text davor (Discord hat keine Nutzer-ID mitgeschickt).",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+        // KI-Antwortvorschläge
+        if (vorschlaege.isEmpty()) {
+            TextButton(onClick = {
+                laedt = true
+                scope.launch {
+                    try {
+                        vorschlaege = Antworten.vorschlaege(liste)
+                    } catch (e: Exception) {
+                        meldung = if (e is AiFehler) "${e.code}: ${e.message}" else "E999: ${e.javaClass.simpleName}"
+                    } finally {
+                        laedt = false
+                    }
+                }
+            }, enabled = !laedt) { Text(if (laedt) warteText("Vorschläge werden erstellt …") else "✨ Antwortvorschläge") }
+        } else {
+            Umbruch(6.dp) {
+                vorschlaege.forEach { v -> SuggestionChip(onClick = { text = v }, label = { Text(v, maxLines = 2) }) }
+            }
+        }
+        AntwortFeld(
+            text = text,
+            onText = { text = it },
+            label = if (discord && modus == "user") "Antwort an @$an …" else "Antwort …",
+            sendenAktiv = text.isNotBlank(),
+            onSenden = { senden() }
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(onClick = { meldung = Antworten.ueberMessenger(ctx, key, fertigerText()) }) {
+                Text(if (discord) "💬 In Discord (mit Zitat)" else "💬 Zum Chat")
+            }
+            if (Antworten.gelesen.containsKey(key)) {
+                TextButton(onClick = {
+                    if (Antworten.alsGelesen(ctx, key)) Gelesen.markiere(ctx, liste)
+                    meldung = "Im Messenger als gelesen markiert"
+                }) { Text("✓ Als gelesen") }
+            }
+        }
+        if (discord && modus == "user") {
+            Text(
+                "Echte Antwort mit Zitat: „💬 In Discord“ öffnet den Kanal, dein Text liegt in der Zwischenablage – Nachricht lange drücken → Antworten → einfügen.",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        meldung?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiArtikel.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiArtikel.kt' <<'AISNIP_EOF'
 @file:OptIn(ExperimentalMaterial3Api::class)
@@ -7723,27 +8555,19 @@ fun ArtikelChat(a: ArtikelText) {
         if (fragt) Laedt(if (web) "Sucht im Web …" else "Denkt nach …")
         val f = fehler
         if (f != null) Text(f, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = frage, onValueChange = { frage = it },
-                label = { Text("Frage oder Recherche …") },
-                modifier = Modifier.weight(1f), maxLines = 4,
-                // Senden direkt im Feld und über die Tastatur – die Tastatur kann den Knopf so nie verdecken
-                trailingIcon = {
-                    IconButton(onClick = { senden(frage, web) }, enabled = !fragt && frage.isNotBlank()) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Senden", tint = MaterialTheme.colorScheme.primary)
-                    }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { senden(frage, web) })
-            )
-            Spacer(Modifier.width(6.dp))
-            FilterChip(
-                selected = web || Einst.webImmer,
-                onClick = { web = !web },
-                label = { Text("🌐 Web") }
-            )
-        }
+        // Senden sitzt im Feld und auf der Tastatur; 😊 öffnet die Emoji-Auswahl wie bei WhatsApp
+        AntwortFeld(
+            text = frage,
+            onText = { frage = it },
+            label = "Frage oder Recherche …",
+            sendenAktiv = !fragt && frage.isNotBlank(),
+            onSenden = { senden(frage, web) }
+        )
+        FilterChip(
+            selected = web || Einst.webImmer,
+            onClick = { web = !web },
+            label = { Text("🌐 Web") }
+        )
         if (web) Text("Die nächste Frage nutzt die Websuche (etwas teurer, mit Quellen).", style = MaterialTheme.typography.labelSmall)
     }
 }
@@ -8762,6 +9586,14 @@ val HILFE = listOf(
         "In einer Neu-Karte fasst „Neue Nachrichten zusammenfassen“ nur das Ungelesene zusammen, in der normalen Karte „Diesen Chat zusammenfassen“ den ganzen Chat. Die Zusammenfassung oben lässt sich mit dem Pfeil einklappen.",
         "Welche Apps und Chats gesammelt werden, stellst du unter Einstellungen → Apps & Chats ein."
     ),
+    "Antworten aus AI Snip" to listOf(
+        "Chat aufklappen → unten „Antwort …“ eintippen und senden. ↩ an der Karte = die Antwort geht direkt raus (über das Antwortfeld der Benachrichtigung, wie bei einer Smartwatch).",
+        "💬 an der Karte = die Benachrichtigung ist nicht mehr frisch. Dann öffnet AI Snip den Messenger: WhatsApp-Einzelchats und SMS mit fertigem Text (nur noch Senden tippen), sonst den Chat bzw. die App – dein Text liegt in der Zwischenablage.",
+        "„💬 Zum Chat“ springt jederzeit in den Messenger. „✓ Als gelesen“ markiert den Chat auch dort als gelesen (wenn der Messenger das anbietet).",
+        "„✨ Antwortvorschläge“: Die KI schlägt 3 passende kurze Antworten vor – antippen übernimmt sie ins Feld (kostet ein paar Tokens).",
+        "😊 links im Feld öffnet alle Emojis wie bei WhatsApp (zuletzt benutzte oben, Hautton per langem Druck), ⌨ holt die Tastatur zurück.",
+        "Discord: „In den Kanal“ schreibt normal in den Kanal bzw. Unterkanal. „@User antworten“ setzt eine Erwähnung davor (mit Ping, wenn Discord die Nutzer-ID mitschickt). Eine echte Antwort mit Zitat geht nur in Discord: „💬 In Discord“ öffnet den Kanal, Text einfügen."
+    ),
     "Profile" to listOf(
         "Ein Profil ist deine Anweisung an die KI, z. B. deine ChatGPT-Projektanweisungen.",
         "★ = Standard für Chats und die Schnellkachel, 📰 = Standard für Artikel.",
@@ -8770,7 +9602,9 @@ val HILFE = listOf(
     "Reiter „News“" to listOf(
         "Über ✏️ Quellen hinzufügen: einfach die Adresse eingeben (z. B. welt.de, epochtimes.de) oder einen Vorschlag antippen. Der Feed wird automatisch gefunden.",
         "Mit ⟳ aktualisieren – „⟳ 4/34 Quellen“ zeigt live den Fortschritt, danach kurz das Ergebnis und welche Seiten nicht erreichbar waren (antippen). Ein Tipp auf Foto oder Überschrift fasst den Artikel zusammen. Oben rechts an jeder Karte: ♡ = Merken, ⇥ = im Browser öffnen.",
-        "Artikel nach rechts wischen = ausblenden (kommt auch beim Aktualisieren nicht wieder). 5 Sekunden lang geht „Rückgängig“.",
+        "Artikel nach rechts wischen = ausblenden (kommt auch beim Aktualisieren nicht wieder). Damit beim Scrollen nichts versehentlich verschwindet, zählt nur eine deutlich waagerechte Bewegung, und gelöscht wird erst ab halber Kartenbreite – die Karte bekommt dabei eine rote Umrandung. 5 Sekunden lang geht „Rückgängig“.",
+        "Google-News-Artikel löst AI Snip im Hintergrund zur echten Seite auf: Dann gibt es ein Vorschaubild und die Zusammenfassung direkt in der App. „Google-Bilder nur im WLAN“ findest du unter ✏️ Quellen.",
+        "„+ … abonnieren“ kommt in eine Warteschlange: weiterscrollen, oben rechts zeigt „Abos: 2 in Arbeit“ den Stand (antippen für die Liste). Seiten ohne eigenen Feed werden standardmäßig über Google gefolgt – umstellbar unter ✏️ Quellen → „Seiten ohne eigenen Feed“.",
         "„Überblick über die Schlagzeilen“ fasst alle ungelesenen Meldungen günstig in einem Text zusammen.",
         "Filter: nur bestimmte Themen zeigen oder Themen ausblenden (Wörter mit Komma trennen).",
         "Reihenfolge im Feed: 🔴 Eilmeldungen ganz oben, dann neue Artikel deiner ★ Favoriten, dann alle übrigen – gemischt, höchstens 2 Artikel einer Quelle hintereinander.",
@@ -8888,6 +9722,7 @@ val HILFE = listOf(
         "Nur wenn du zusammenfassen lässt, gehen die Texte (und auf Wunsch Fotos) an den gewählten KI-Anbieter.",
         "Chat nach rechts wischen: Alle Nachrichten dieses Chats und die Fotos daraus werden sofort vom Handy gelöscht. Profilbilder bleiben erhalten, weil sie auch zu anderen Chats derselben Person gehören können – sie werden nach der eingestellten Anzahl Tage automatisch gelöscht. Nach 5 Sekunden ist das endgültig – vorher geht „Rückgängig“.",
         "🗑 oben im Reiter Chats 1 Sekunde gedrückt halten löscht alle Chats und Fotos auf einmal (Profilbilder bleiben).",
+        "Zum Auflösen von Google-News-Links öffnet AI Snip den Google-Link kurz in einem unsichtbaren Browser und bricht ab, sobald die echte Adresse feststeht. Dabei wird Googles Cookie-Hinweis automatisch bestätigt.",
         "Regional-Feed mit „Mein Standort“: Der ungefähre Standort wird nur einmal zum Ermitteln des Ortsnamens genutzt und nicht gespeichert oder gesendet – gesucht wird nur mit dem Ortsnamen.",
         "Ältere Nachrichten und Bilder löscht AI Snip automatisch nach der eingestellten Anzahl Tage.",
         "Einstellungen → Über → „Alle Daten löschen“ entfernt alles auf einmal. API-Keys landen nie in Sicherungen oder Fehlerberichten."
@@ -8942,7 +9777,8 @@ private val SCHNELLFRAGEN = listOf(
     "Wie bekomme ich eine schönere Stimme?" to "KI-Stimme",
     "Wie installiere ich weitere Stimmen?" to "Weitere Handy-Stimmen installieren",
     "Wie lösche ich einen Chat samt Bildern?" to "Datenschutz",
-    "Wie richte ich meinen Regional-Feed ein?" to "Regional-Feed"
+    "Wie richte ich meinen Regional-Feed ein?" to "Regional-Feed",
+    "Wie antworte ich aus AI Snip?" to "Antworten aus AI Snip"
 )
 
 /** Gesamter Hilfetext – Grundlage für „KI fragen“. */
@@ -9256,7 +10092,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private fun fehlerText(e: Exception): String =
+fun fehlerText(e: Exception): String =
     if (e is AiFehler) {
         DevLog.log(e.code, e.message ?: "")
         "${e.code}: ${e.message}"
@@ -9349,8 +10185,14 @@ fun FeedKarte(
     val scope = rememberCoroutineScope()
     val db = Db.get(ctx)
     var gemerkt by remember(a.link) { mutableStateOf(false) }
-    var abonniert by remember(a.link) { mutableStateOf(false) }
-    var ausweg by remember(a.link) { mutableStateOf(false) }
+    // Google-Artikel: im Hintergrund zur echten Seite auflösen (Bild + Zusammenfassung in der App)
+    val ziel = GoogleAufloeser.ziele[a.link]
+    val echt = a.original.ifBlank { ziel?.original ?: "" }
+    val bildUrl = if (a.bild.startsWith("http")) a.bild else ziel?.bild?.takeIf { it.isNotBlank() } ?: a.bild
+    if (a.istGoogle && echt.isBlank()) {
+        LaunchedEffect(a.link) { GoogleAufloeser.anstossen(ctx, a.link) }
+    }
+    val googleOffen = a.istGoogle && echt.isBlank()
     val schonAbo = remember(a.herkunftUrl, Live.rev) {
         a.herkunftUrl.isNotBlank() && Feeds.domain(a.herkunftUrl) in Feeds.abonniert(ctx)
     }
@@ -9359,10 +10201,11 @@ fun FeedKarte(
     val oeffnen: () -> Unit = {
         db.gelesen(a.link)
         when {
-            a.istGoogle -> {
+            googleOffen -> {
                 Toast.makeText(ctx, "Im Browser: ⋮ → Teilen → AI Snip", Toast.LENGTH_LONG).show()
                 oeffneUrl(ctx, a.link)
             }
+            a.istGoogle -> zeigeArtikel(echt)
             a.video -> {
                 Video.auswahl(a.titel, if (a.bild.startsWith("http")) a.bild else "")
                 zeigeArtikel("video:" + a.link)
@@ -9399,7 +10242,7 @@ fun FeedKarte(
             }
             IconButton(
                 onClick = {
-                    db.merke(a.link, a.titel, a.anzeige, if (a.bild.startsWith("http")) a.bild else "")
+                    db.merke(echt.ifBlank { a.link }, a.titel, a.anzeige, if (bildUrl.startsWith("http")) bildUrl else "")
                     gemerkt = true
                     Toast.makeText(ctx, "Gemerkt ✓", Toast.LENGTH_SHORT).show()
                 },
@@ -9413,11 +10256,11 @@ fun FeedKarte(
                     modifier = Modifier.size(20.dp)
                 )
             }
-            if (!a.istGoogle) {
+            if (!googleOffen) {
                 IconButton(
                     onClick = {
                         db.gelesen(a.link)
-                        oeffneUrl(ctx, a.link)
+                        oeffneUrl(ctx, echt.ifBlank { a.link })
                     },
                     modifier = Modifier.size(36.dp)
                 ) {
@@ -9426,25 +10269,14 @@ fun FeedKarte(
             }
         }
     }
+    // Abonnieren über die Warteschlange im Hintergrund – man kann weiterscrollen
     val abonnieren: @Composable () -> Unit = {
         if (a.istGoogle && a.herkunftUrl.isNotBlank() && !schonAbo) {
-            TextButton(onClick = {
-                abonniert = true
-                scope.launch {
-                    try {
-                        val n = Feeds.hinzufuegen(ctx, a.herkunftUrl, a.anzeige)
-                        Toast.makeText(ctx, "„$n“ abonniert – Artikel kommen jetzt mit Foto", Toast.LENGTH_LONG).show()
-                        Feeds.aktualisieren(ctx)
-                    } catch (e: Exception) {
-                        abonniert = false
-                        if (e is AiFehler && e.code == "E462") {
-                            ausweg = true
-                        } else {
-                            Toast.makeText(ctx, fehlerText(e), Toast.LENGTH_LONG).show()
-                        }
-                    }
-                }
-            }, enabled = !abonniert) { Text(if (abonniert) "Wird abonniert …" else "+ ${a.anzeige} abonnieren") }
+            val e = AboSchlange.stand(a.herkunftUrl)
+            TextButton(
+                onClick = { AboSchlange.hinzu(ctx, a.herkunftUrl, a.anzeige) },
+                enabled = e == null || e.stand == "fehler"
+            ) { Text(AboSchlange.knopfText(e, a.anzeige)) }
         }
     }
 
@@ -9458,7 +10290,7 @@ fun FeedKarte(
             // Querformat: Bild links (zwei Drittel), Text rechts (ein Drittel)
             Row(Modifier.fillMaxSize()) {
                 ArtikelBild(
-                    a.bild, a.link, a.titel, a.anzeige, hoehe = Dp.Unspecified, nachladen = !a.istGoogle, onKlick = oeffnen,
+                    bildUrl, a.link, a.titel, a.anzeige, hoehe = Dp.Unspecified, nachladen = !a.istGoogle, onKlick = oeffnen,
                     modifier = Modifier.weight(2f).fillMaxHeight(), ecken = 0.dp
                 )
                 Column(
@@ -9479,7 +10311,7 @@ fun FeedKarte(
             }
         } else {
             Column {
-                ArtikelBild(a.bild, a.link, a.titel, a.anzeige, nachladen = !a.istGoogle, onKlick = oeffnen, ecken = 0.dp)
+                ArtikelBild(bildUrl, a.link, a.titel, a.anzeige, nachladen = !a.istGoogle, onKlick = oeffnen, ecken = 0.dp)
                 Column(Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     kopfzeile()
                     Text(a.titel, style = titelStil(), modifier = Modifier.clickable { oeffnen() })
@@ -9491,7 +10323,6 @@ fun FeedKarte(
             }
         }
     }
-    if (ausweg) GoogleAusweg(a.herkunftUrl, a.anzeige) { ausweg = false }
 }
 
 @Composable
@@ -9716,6 +10547,8 @@ fun NewsScreen(
             }
             // Live-Fortschritt „⟳ 4/34 Quellen“ und kurzes Ergebnis
             FeedFortschritt(Modifier.align(Alignment.TopCenter).padding(top = 56.dp))
+            // Abo-Warteschlange
+            AboLeiste(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp))
             if (neueOben > 0 && gridState.firstVisibleItemIndex > 0) {
                 val hoch: () -> Unit = {
                     neueOben = 0
@@ -9933,6 +10766,21 @@ fun QuellenScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState(
             Feld("Artikel mit diesen Wörtern ausblenden", Einst.filterOhne) { Einst.filterOhne = it }
         }
 
+        Karte("Seiten ohne eigenen Feed") {
+            Text(
+                "Was soll beim Abonnieren passieren, wenn eine Seite keinen eigenen News-Feed hat?",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Chips(
+                listOf("google" to "Immer über Google folgen", "skip" to "Immer überspringen", "sammeln" to "Sammeln und am Ende fragen"),
+                Einst.ohneFeed
+            ) { Einst.ohneFeed = it }
+            Schalter("Google-Bilder nur im WLAN", Einst.googleNurWlan) { Einst.googleNurWlan = it }
+            Text(
+                "Google-News-Artikel werden im Hintergrund zur echten Seite aufgelöst – für Vorschaubilder und die Zusammenfassung in der App.",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
         Karte("Eilmeldungen") {
             Text("Eilmeldungen stehen im Feed immer ganz oben (rot markiert, bis zu 6 Stunden).", style = MaterialTheme.typography.bodySmall)
             Schalter("Bei Eilmeldungen benachrichtigen", Einst.eilAlarm) { an ->
@@ -11093,6 +11941,8 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat, neuKa
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
                         )
                         if (hell) Abzeichen("● $neu neu", akzent, MaterialTheme.colorScheme.onPrimary)
+                        // ↩ = direkt antworten möglich, 💬 = Antwort über den Messenger
+                        Text(if (Antworten.direkt.containsKey(schluessel)) "↩" else "💬", style = MaterialTheme.typography.labelLarge)
                     }
                     Text(
                         "${neueste.app} · ${liste.size} Nachr. · ${fmt.format(Date(neueste.ts))}",
@@ -11157,6 +12007,7 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat, neuKa
                         }
                     }
                 }
+                AntwortBereich(schluessel, liste)
                 Button(onClick = { zusammenfassen() }, enabled = !laeuft, modifier = Modifier.fillMaxWidth()) {
                     Text(
                         when {
@@ -11755,6 +12606,20 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -11768,8 +12633,10 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /**
- * Nach rechts wischen = entfernen. Die Karte folgt dem Finger, dahinter liegt eine rote Fläche mit 🗑.
- * [deckkraft]: 1 = kräftiges Rot (Chats), 0.3 = zu 70 % durchsichtig (Feed).
+ * Nach rechts wischen = entfernen – absichtlich schwer auszulösen:
+ * nur deutlich waagerechte Bewegungen, gelöscht wird erst ab halber Kartenbreite.
+ * Sobald die Karte seitlich mitgeht, bekommt sie eine rote Umrandung; der rote Hintergrund
+ * ist nur während des Wischens zu sehen. [deckkraft]: 1 = kräftig (Chats), 0.3 = zu 70 % durchsichtig (Feed).
  */
 @Composable
 fun WischWeg(
@@ -11779,23 +12646,19 @@ fun WischWeg(
     deckkraft: Float = 1f,
     inhalt: @Composable () -> Unit
 ) {
-    val zustand = rememberSwipeToDismissBoxState(confirmValueChange = { wert ->
-        if (wert == SwipeToDismissBoxValue.StartToEnd) {
-            onWeg()
-            true
-        } else false
-    })
-    SwipeToDismissBox(
-        state = zustand,
-        modifier = modifier,
-        enableDismissFromStartToEnd = true,
-        enableDismissFromEndToStart = false,
-        backgroundContent = {
+    val scope = rememberCoroutineScope()
+    val versatz = remember { Animatable(0f) }
+    var breite by remember { mutableIntStateOf(1) }
+    var wischt by remember { mutableStateOf(false) }
+    val rot = Color(0xFFC62828)
+    val form = RoundedCornerShape(12.dp)
+    Box(modifier.onSizeChanged { breite = it.width.coerceAtLeast(1) }) {
+        if (versatz.value > 0.5f) {
             Row(
                 Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFFC62828).copy(alpha = deckkraft))
+                    .matchParentSize()
+                    .clip(form)
+                    .background(rot.copy(alpha = deckkraft))
                     .padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -11804,7 +12667,58 @@ fun WischWeg(
                 Text(text, color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
-    ) { inhalt() }
+        Box(
+            Modifier
+                .offset { IntOffset(versatz.value.roundToInt(), 0) }
+                .then(if (wischt) Modifier.border(2.dp, Color(0xFFE53935), form) else Modifier)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val runter = awaitFirstDown(requireUnconsumed = false)
+                        val schwelle = viewConfiguration.touchSlop * 1.5f
+                        var dx = 0f
+                        var dy = 0f
+                        var waagerecht = false
+                        while (true) {
+                            val ereignis = awaitPointerEvent()
+                            val c = ereignis.changes.firstOrNull { it.id == runter.id } ?: break
+                            if (!c.pressed) break
+                            val d = c.positionChange()
+                            if (!waagerecht) {
+                                if (c.isConsumed) break // z. B. die Liste scrollt schon
+                                dx += d.x
+                                dy += d.y
+                                // Senkrecht oder nach links → Finger gehört dem Scrollen
+                                if (abs(dy) > viewConfiguration.touchSlop && abs(dy) * 1.5f > abs(dx)) break
+                                if (dx < -viewConfiguration.touchSlop) break
+                                // Nur deutlich waagerecht nach rechts startet das Wischen
+                                if (dx > schwelle && dx > abs(dy) * 2.5f) {
+                                    waagerecht = true
+                                    wischt = true
+                                    c.consume()
+                                }
+                            } else {
+                                c.consume()
+                                val neu = (versatz.value + d.x).coerceAtLeast(0f)
+                                scope.launch { versatz.snapTo(neu) }
+                            }
+                        }
+                        if (waagerecht) {
+                            if (versatz.value > breite * 0.5f) {
+                                scope.launch {
+                                    versatz.animateTo(breite.toFloat(), tween(180))
+                                    onWeg()
+                                }
+                            } else {
+                                scope.launch {
+                                    versatz.animateTo(0f, spring())
+                                    wischt = false
+                                }
+                            }
+                        }
+                    }
+                }
+        ) { inhalt() }
+    }
 }
 
 /** Kurz vibrieren (z. B. nach dem Löschen). */
@@ -11840,7 +12754,8 @@ fun HalteTonne(onLoeschen: () -> Unit, onTipp: () -> Unit) {
                 if (p > 0f) {
                     drawCircle(
                         color = rot.copy(alpha = 0.25f + 0.55f * p),
-                        radius = size.minDimension / 2f * p
+                        // Wächst bis auf den doppelten Durchmesser der Tonne
+                        radius = size.minDimension * p
                     )
                 }
             }
