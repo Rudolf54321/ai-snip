@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 1.6 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 1.7 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,24 +8,18 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
-## Neu in AI Snip 1.6
+## Neu in AI Snip 1.7
 
-- 🎙 **KI-Stimme:** Vorlesen mit natürlicher Stimme über Gemini oder OpenAI – mit Stimmen- und Stilwahl. Audios werden gespeichert, ohne Key liest die Handy-Stimme.
-- 🎬 **Videos in der App:** gleiche Steuerung wie beim Vorlesen (±10 s, Regler, Tempo bis 2×), Ton im Hintergrund, Bild-in-Bild, Vollbild im Querformat. YouTube öffnet die YouTube-App.
-- ⏳ **Anfragelimit (E202):** sofortiger Wechsel zum Ausweich-Anbieter, sonst automatisches Warten mit Countdown.
-- ❓ **Hilfe:** Suche mit markierten Treffern, häufige Fragen als Sprungknöpfe und „🤖 KI fragen“.
-- 📰 **Feed:** kompaktere Karten – Tipp auf Foto oder Titel fasst zusammen, ♡ merkt, ⇥ öffnet im Browser.
-- 📐 **Breiter Feed & Querformat:** Karten fast randlos; quer ein Artikel pro Bildschirm (Foto links, Text rechts) mit sanftem Einrasten; geöffnete Artikel zweigeteilt.
-- 📰 **Neue Quelle:** Apollo News.
-- ⬆ **Updates:** Hinweis oben in allen Bereichen, direkt in der App installieren, „Was ist neu“.
-- 🌐 **Gesperrte Seiten (z. B. zeit.de):** werden automatisch über einen unsichtbaren Browser geladen – oder im neuen App-Browser (Cookies bestätigen, Abo-Login) und von dort zusammengefasst.
-- 🖼 **Als Karte teilen:** zeigt jetzt die ganze Zusammenfassung.
-- Zurück-Pfeil führt immer dorthin, woher du kamst. Senden-Knopf im Artikel-Chat sitzt jetzt im Eingabefeld.
+- 📐 **Feed im Querformat:** News-Leiste verschwindet beim Scrollen und kommt ganz oben wieder. Schmale Navigation rechts (nur Symbole) – ✏️ ⟳ ⚙ wandern mit, wenn die Leiste weg ist. „↑ neu“ sitzt klein unten in der Mitte. Quelle und Uhrzeit in zwei Zeilen.
+- 📄 **Originaltext schöner:** Vorspann hervorgehoben, Zwischenüberschriften, mehr Abstand, Zitate kursiv, Link „Zum Original“.
+- 🔠 **Größerer Titel** in der Artikelansicht, **Foto fast randlos**.
+- ❓ **Hilfe:** ↑-Pfeil zurück zu den häufigen Fragen, neuer Abschnitt „Weitere Handy-Stimmen installieren“.
+- 🎙 **KI-Stimme:** Hinweis, dass zu viele Anfragen hintereinander E202 auslösen.
 AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.6
+1.7
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -3735,6 +3729,26 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.Surface
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Email
@@ -3975,18 +3989,15 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                     }
                 }
                 if (istBreit()) {
+                    // Querformat: schmale Leiste rechts, nur Symbole – mehr Platz für den Inhalt
                     Row(Modifier.fillMaxSize()) {
-                        NavigationRail(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)) {
-                            reiter.forEach { (k, name, icon) ->
-                                NavigationRailItem(
-                                    selected = tab == k,
-                                    onClick = { antippen(k) },
-                                    icon = { Icon(icon, contentDescription = name) },
-                                    label = { Text(name) }
-                                )
-                            }
-                        }
-                        Box(Modifier.weight(1f).fillMaxHeight()) { inhalt() }
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
+                        ) { inhalt() }
+                        SchmaleLeiste(reiter, tab, antippen, oeffne)
                     }
                 } else {
                     Column(Modifier.fillMaxSize()) {
@@ -4014,6 +4025,49 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                     .navigationBarsPadding(),
                 oeffneVideo = if (seite != "video" && Sprecher.modus == Modus.VIDEO) oeffneVideo else null
             )
+        }
+    }
+}
+
+/** Schmale Navigationsleiste rechts (Querformat). Ist die News-Leiste ausgeblendet, sitzen ✏️ ⟳ ⚙ hier. */
+@Composable
+fun SchmaleLeiste(
+    reiter: List<Triple<String, String, ImageVector>>,
+    aktiv: String,
+    antippen: (String) -> Unit,
+    oeffne: (String) -> Unit
+) {
+    Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), modifier = Modifier.fillMaxHeight()) {
+        Column(
+            Modifier
+                .navigationBarsPadding()
+                .statusBarsPadding()
+                .width(56.dp)
+                .padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            reiter.forEach { (k, name, icon) ->
+                val gewaehlt = aktiv == k
+                IconButton(
+                    onClick = { antippen(k) },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .background(if (gewaehlt) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, CircleShape)
+                ) {
+                    Icon(
+                        icon, contentDescription = name,
+                        tint = if (gewaehlt) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+            if (aktiv == "news" && FeedLeiste.versteckt) {
+                Spacer(Modifier.weight(1f))
+                HorizontalDivider(Modifier.width(28.dp))
+                IconButton(onClick = { oeffne("quellen") }) { Icon(Icons.Default.Edit, contentDescription = "Quellen") }
+                IconButton(onClick = { FeedLeiste.neuLaden?.invoke() }) { Icon(Icons.Default.Refresh, contentDescription = "Aktualisieren") }
+                IconButton(onClick = { oeffne("einstellungen") }) { Icon(Icons.Default.Settings, contentDescription = "Einstellungen") }
+            }
         }
     }
 }
@@ -4060,7 +4114,10 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -4098,6 +4155,10 @@ object Md {
             var marke = ""
             val nummer = OL.find(z)
             when {
+                z.startsWith("> ") -> {
+                    typ = "lead"
+                    inhalt = z.removePrefix("> ").trim()
+                }
                 z.startsWith("#") -> {
                     typ = "h"
                     inhalt = z.trimStart('#').trim()
@@ -4145,6 +4206,30 @@ object Md {
             letzte = m.range.last + 1
         }
         append(s.substring(letzte).replace("*", ""))
+        // Zitate („…“) kursiv, damit Aussagen auffallen
+        val fertig = toAnnotatedString().text
+        for (m in ZITAT.findAll(fertig)) addStyle(SpanStyle(fontStyle = FontStyle.Italic), m.range.first, m.range.last + 1)
+    }
+
+    private val ZITAT = Regex("„[^“„]{2,400}“|»[^«»]{2,400}«")
+
+    /** Macht aus dem rohen Originaltext gut lesbares Markdown: Vorspann, Zwischenüberschriften, Absätze. */
+    fun ausOriginal(roh: String): String {
+        val absaetze = roh.replace("\r", "")
+            .split(Regex("\n+"))
+            .map { it.replace(Regex("^\\s*[-*#>]+\\s*"), "").trim() }
+            .filter { it.isNotEmpty() }
+        val out = mutableListOf<String>()
+        absaetze.forEachIndexed { i, p ->
+            val woerter = p.split(Regex("\\s+")).size
+            val ueberschrift = i > 0 && p.length <= 80 && woerter <= 10 && !p.last().let { it in ".,;:!?\"“”)…'" }
+            out += when {
+                i == 0 && p.length >= 60 -> "> $p"
+                ueberschrift -> "## $p"
+                else -> p
+            }
+        }
+        return out.joinToString("\n")
     }
 
     /** Reiner Text, exakt passend zu den Blöcken (für Vorlesen und Markierung). */
@@ -4214,7 +4299,8 @@ fun Formatiert(
     text: String,
     id: String = textId(text),
     modifier: Modifier = Modifier,
-    nachUeberschrift: (@Composable (List<Int>) -> Unit)? = null
+    nachUeberschrift: (@Composable (List<Int>) -> Unit)? = null,
+    abstand: Dp = 10.dp
 ) {
     val bloecke = remember(text) { Md.bloecke(text) }
     val gruppen = remember(bloecke) {
@@ -4231,7 +4317,7 @@ fun Formatiert(
     }
     val aktiv = Sprecher.textId == id
     val satz = if (aktiv) Sprecher.bereich() else null
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(abstand)) {
         for ((g, liste) in gruppen) {
             when (g) {
                 "blick" -> Card(
@@ -4304,6 +4390,12 @@ private fun BlockText(b: Block, satz: IntRange?, aktiv: Boolean, ueberschriftFar
             color = ueberschriftFarbe ?: MaterialTheme.colorScheme.primary,
             onTextLayout = { layout = it },
             modifier = mod.padding(top = 4.dp)
+        )
+        "lead" -> Text(
+            anzeige,
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 1.5.em, fontWeight = FontWeight.SemiBold),
+            onTextLayout = { layout = it },
+            modifier = mod
         )
         "li", "ol" -> Row {
             Text(
@@ -6031,12 +6123,16 @@ fun Seite(
     titel: String,
     onBack: () -> Unit,
     scroll: ScrollState = rememberScrollState(),
+    knopf: @Composable () -> Unit = {},
     inhalt: @Composable ColumnScope.() -> Unit
 ) {
     ParallaxMelden(scroll)
     Scaffold(
         containerColor = Color.Transparent,
         contentColor = textFarbe(),
+        floatingActionButton = {
+            Box(Modifier.padding(bottom = if (Sprecher.textId != null) 130.dp else 0.dp)) { knopf() }
+        },
         topBar = {
             Column {
                 TopAppBar(
@@ -6167,6 +6263,7 @@ fun TabGeruest(
     titel: String,
     oeffneEinst: () -> Unit,
     aktionen: @Composable RowScope.() -> Unit = {},
+    leisteZeigen: Boolean = true,
     inhalt: @Composable (PaddingValues) -> Unit
 ) {
     Scaffold(
@@ -6174,6 +6271,11 @@ fun TabGeruest(
         contentColor = textFarbe(),
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = leisteZeigen,
+                enter = androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut()
+            ) {
             Column {
                 TopAppBar(
                     title = { Text(titel) },
@@ -6186,6 +6288,7 @@ fun TabGeruest(
                     }
                 )
                 UpdateLeiste()
+            }
             }
         }
     ) { pad -> inhalt(pad) }
@@ -6482,6 +6585,10 @@ cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiArtikel.kt' <<'AISNIP_EOF'
 
 package com.mishkarockheart.aisnip
 
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.layout
 import android.content.res.Configuration
 import androidx.compose.ui.platform.LocalConfiguration
 import android.content.Intent
@@ -6675,6 +6782,7 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
 
     // Querformat (nicht im Teilen-Fenster): links Bild & Bedienung, rechts der Text
     val quer = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE && !imFenster
+    val randPx = with(LocalDensity.current) { 1.toDp() }
 
     val teilKopf: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -6697,9 +6805,13 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
         val a = artikel
         if (a != null) {
             if (a.url.isNotEmpty()) {
-                ArtikelBild(a.bild, a.url, a.titel, a.quelle, hoehe = if (imFenster) 170.dp else if (quer) 230.dp else 210.dp, nachladen = false)
+                // Foto fast randlos: bis auf 1 Pixel an den Bildschirmrand
+                ArtikelBild(
+                    a.bild, a.url, a.titel, a.quelle, hoehe = if (imFenster) 190.dp else if (quer) 230.dp else 230.dp, nachladen = false,
+                    modifier = if (quer) Modifier else Modifier.randlos(16.dp - randPx), ecken = 0.dp
+                )
             }
-            Text(a.titel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(a.titel, style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp, lineHeight = 28.sp), fontWeight = FontWeight.Bold)
             if (a.quelle.isNotEmpty()) Text(a.quelle, style = MaterialTheme.typography.bodySmall)
             if (a.paywall) {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
@@ -6819,7 +6931,7 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
                         .weight(1f)
                         .fillMaxHeight()
                         .verticalScroll(rememberScrollState())
-                        .padding(start = 1.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                        .padding(start = randPx, end = 10.dp, top = 8.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     teilKopf()
@@ -6905,9 +7017,18 @@ fun OriginalBereich(a: ArtikelText, offen: Boolean, umschalten: () -> Unit) {
                 }
             }
             if (offen) {
-                val original = remember(a.text) { a.text.replace(Regex("(?m)^\\s*[-*#]+\\s*"), "") }
-                Formatiert(original)
+                val ctx = LocalContext.current
+                val original = remember(a.text) { Md.ausOriginal(a.text) }
+                Text(
+                    (if (a.quelle.isNotEmpty()) a.quelle + " · " else "") + Md.lesezeit(a.text),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Formatiert(original, abstand = 14.dp)
                 TextAktionen(original, "Original: " + a.titel, bildUrl = a.bild)
+                if (a.url.isNotEmpty()) {
+                    TextButton(onClick = { oeffneUrl(ctx, a.url) }) { Text("Zum Original ↗") }
+                }
             }
         }
     }
@@ -7067,6 +7188,14 @@ fun ArtikelChat(a: ArtikelText) {
         }
         if (web) Text("Die nächste Frage nutzt die Websuche (etwas teurer, mit Quellen).", style = MaterialTheme.typography.labelSmall)
     }
+}
+
+/** Lässt ein Element über den Innenabstand [innen] des Elternteils hinausragen (z. B. randloses Foto). */
+fun Modifier.randlos(innen: Dp): Modifier = layout { messbar, grenzen ->
+    val extra = innen.roundToPx().coerceAtLeast(0) * 2
+    val breite = if (grenzen.hasBoundedWidth) grenzen.maxWidth + extra else grenzen.maxWidth
+    val p = messbar.measure(grenzen.copy(minWidth = breite, maxWidth = breite))
+    layout(grenzen.maxWidth, p.height) { p.place(-extra / 2, 0) }
 }
 AISNIP_EOF
 
@@ -7496,6 +7625,11 @@ fun KiStimmeKarte() {
             Text(
                 if (a == "gemini") "Kostenlos im Rahmen des Gemini-Kontingents. Das Sprach-Limit ist klein – bei langen Texten kann es kurz dauern."
                 else "Kostet etwa 1,5 Cent pro Minute. Hinweis: OpenAI stellt diese Sprach-Schnittstelle am 6. Januar 2027 ein – danach Gemini wählen.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                "⚠ Zu viele Anfragen kurz hintereinander (z. B. mehrmals „Probe anhören“ oder schnelles Springen beim Vorlesen) " +
+                    "lösen den Fehler E202 aus. Dann kurz warten – solange liest die Handy-Stimme weiter.",
                 style = MaterialTheme.typography.bodySmall
             )
             Text("Stimme", style = MaterialTheme.typography.labelLarge)
@@ -8005,6 +8139,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -8089,7 +8224,7 @@ val HILFE = listOf(
     "Fotos & Querformat" to listOf(
         "Artikel zeigen ihr Originalfoto. Fehlt eins, erscheint eine Themenkarte. Die 🔍-Lupe öffnet das Foto im Vollbild – mit zwei Fingern oder Doppeltippen zoomen, Teilen oder Speichern.",
         "Einstellungen → Bilder im News-Feed: Immer, Nur im WLAN oder Aus.",
-        "Handy quer halten: Navigation links. Im Feed steht ein Artikel pro Bildschirm – Foto links, Text rechts – und rastet beim Wischen sanft in der Mitte ein.",
+        "Handy quer halten: schmale Navigation rechts. Im Feed steht ein Artikel pro Bildschirm – Foto links, Text rechts – und rastet beim Wischen sanft in der Mitte ein. Die News-Leiste oben verschwindet beim Scrollen (✏️ ⟳ ⚙ wandern dann in die rechte Leiste) und kommt ganz oben wieder.",
         "Geöffnete Artikel im Querformat: links Foto, Titel und alle Knöpfe, rechts die Zusammenfassung mit viel Platz zum Lesen."
     ),
     "Artikel öffnen & Originaltext" to listOf(
@@ -8125,7 +8260,16 @@ val HILFE = listOf(
         "Stimme (z. B. Kore, Charon) und Stil (Nachrichtensprecher, Ruhig, Freundlich, Lebendig) wählen und mit „▶ Probe anhören“ testen.",
         "Gemini ist im kostenlosen Kontingent enthalten (kleines Limit), OpenAI kostet etwa 1,5 Cent pro Minute und wird am 6. Januar 2027 eingestellt.",
         "Fertige Audios werden gespeichert: Dieselbe Zusammenfassung nochmal vorlesen kostet nichts. „Leeren“ gibt den Speicher frei.",
-        "Beim ersten Satz dauert es kurz („Stimme wird erzeugt …“). Fehlt der Key oder gibt es einen Fehler, liest automatisch die Handy-Stimme weiter."
+        "Beim ersten Satz dauert es kurz („Stimme wird erzeugt …“). Fehlt der Key oder gibt es einen Fehler, liest automatisch die Handy-Stimme weiter.",
+        "Achtung: Zu viele Anfragen kurz hintereinander (z. B. mehrmals „Probe anhören“ oder schnelles Springen beim Vorlesen) lösen den Fehler E202 aus. Dann kurz warten – solange liest die Handy-Stimme weiter."
+    ),
+    "Weitere Handy-Stimmen installieren" to listOf(
+        "Die kostenlosen Handy-Stimmen kommen von Google. Im Play Store heißt die App „Speech Recognition & Synthesis“ (Google LLC) – auf Deutsch auch „Sprachdienste von Google“. Installieren bzw. aktualisieren.",
+        "1. AI Snip → Einstellungen → Vorlesen → „Weitere Stimmen laden“. Die Sprachausgabe von Android öffnet sich.",
+        "2. Als bevorzugtes Modul „Sprachdienste von Google“ wählen.",
+        "3. Auf das ⚙ Zahnrad daneben → „Sprachdaten installieren“ → „Deutsch (Deutschland)“ → Stimmen herunterladen (am besten im WLAN).",
+        "4. Zurück in AI Snip: „Stimme wählen“, mit „▶ Probe“ anhören und die beste übernehmen. ⭐ = höchste Qualität.",
+        "Samsung-Handys nutzen oft die Samsung-Sprachausgabe – für mehr deutsche Stimmen auf Google umstellen."
     ),
     "Videos" to listOf(
         "▶ Video-Einträge im Feed spielen direkt in AI Snip. YouTube-Videos öffnen sich in der YouTube-App.",
@@ -8209,7 +8353,8 @@ private val SCHNELLFRAGEN = listOf(
     "Wie füge ich News-Quellen hinzu?" to "Reiter „News“",
     "Was bedeutet ein Fehlercode?" to "Häufige Fehler",
     "Wie richte ich einen Ausweich-Anbieter ein?" to "Ausweich-Anbieter",
-    "Wie bekomme ich eine schönere Stimme?" to "KI-Stimme"
+    "Wie bekomme ich eine schönere Stimme?" to "KI-Stimme",
+    "Wie installiere ich weitere Stimmen?" to "Weitere Handy-Stimmen installieren"
 )
 
 /** Gesamter Hilfetext – Grundlage für „KI fragen“. */
@@ -8292,7 +8437,16 @@ fun HilfeScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState())
         }
     }
 
-    Seite("Hilfe", onBack, scroll) {
+    // Pfeil nach oben, sobald man nach unten gescrollt hat
+    val pfeil: @Composable () -> Unit = {
+        if (scroll.value > 600) {
+            FloatingActionButton(onClick = { scope.launch { scroll.animateScrollTo(0) } }) {
+                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Nach oben zu den häufigen Fragen")
+            }
+        }
+    }
+
+    Seite("Hilfe", onBack, scroll, knopf = pfeil) {
         Box(Modifier.height(0.dp).onGloballyPositioned { anker = it })
         Text("So nutzt du AI Snip", style = MaterialTheme.typography.titleLarge)
 
@@ -8465,6 +8619,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -8551,6 +8707,12 @@ fun warteText(normal: String): String =
 
 // ======================= News =======================
 
+/** Zustand der News-Kopfleiste im Querformat (für die schmale Leiste rechts). */
+object FeedLeiste {
+    var versteckt by mutableStateOf(false)
+    var neuLaden: (() -> Unit)? = null
+}
+
 /** Merkt sich den obersten Artikel, um neue Artikel zu zählen. */
 object NewsMerker {
     var oben: String? = null
@@ -8626,13 +8788,26 @@ fun FeedKarte(
             if (eil) Abzeichen("EIL", Color(0xFFD32F2F))
             if (a.video) Abzeichen("▶ Video", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
             QuellenLogo(a.logoLink)
-            Text(
-                (if (fav) "★ " else "") + a.anzeige + (if (a.istGoogle) " · via Google" else "") + " · ${fmt.format(Date(a.ts))}",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (fav) Color(0xFFFFB300) else Color.Unspecified,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            if (quer) {
+                // Schmale Spalte: Quelle und Zeit in zwei Zeilen
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        (if (fav) "★ " else "") + a.anzeige + (if (a.istGoogle) " · via Google" else ""),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (fav) Color(0xFFFFB300) else Color.Unspecified,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    Text(fmt.format(Date(a.ts)), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            } else {
+                Text(
+                    (if (fav) "★ " else "") + a.anzeige + (if (a.istGoogle) " · via Google" else "") + " · ${fmt.format(Date(a.ts))}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (fav) Color(0xFFFFB300) else Color.Unspecified,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
             IconButton(
                 onClick = {
                     db.merke(a.link, a.titel, a.anzeige, if (a.bild.startsWith("http")) a.bild else "")
@@ -8802,9 +8977,22 @@ fun NewsScreen(
         if (db.quellen().isNotEmpty() && System.currentTimeMillis() - Einst.letzteAktualisierung > 15 * 60_000L) neuLaden()
     }
 
+    // Querformat: Kopfleiste verschwindet beim Scrollen und kommt erst ganz oben wieder
+    val amAnfang by remember { derivedStateOf { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 } }
+    val leisteWeg = quer && !amAnfang
+    LaunchedEffect(leisteWeg) { FeedLeiste.versteckt = leisteWeg }
+    DisposableEffect(Unit) {
+        FeedLeiste.neuLaden = { neuLaden() }
+        onDispose {
+            FeedLeiste.neuLaden = null
+            FeedLeiste.versteckt = false
+        }
+    }
+
     TabGeruest(
         titel = "News",
         oeffneEinst = { oeffne("einstellungen") },
+        leisteZeigen = !leisteWeg,
         aktionen = {
             IconButton(onClick = { oeffne("quellen") }) { Icon(Icons.Default.Edit, contentDescription = "Quellen") }
             IconButton(onClick = { neuLaden() }, enabled = !laedt) { Icon(Icons.Default.Refresh, contentDescription = "Aktualisieren") }
@@ -8895,13 +9083,20 @@ fun NewsScreen(
             }
             }
             if (neueOben > 0 && gridState.firstVisibleItemIndex > 0) {
-                Button(
-                    onClick = {
-                        neueOben = 0
-                        scope.launch { gridState.animateScrollToItem(0) }
-                    },
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
-                ) { Text("↑ $neueOben neue Artikel") }
+                val hoch: () -> Unit = {
+                    neueOben = 0
+                    scope.launch { gridState.animateScrollToItem(0) }
+                }
+                if (quer) {
+                    // Querformat: klein unten in der Mitte, damit nichts verdeckt wird
+                    Button(
+                        onClick = hoch,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp).height(32.dp)
+                    ) { Text("↑ $neueOben neu", style = MaterialTheme.typography.labelLarge) }
+                } else {
+                    Button(onClick = hoch, modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)) { Text("↑ $neueOben neue Artikel") }
+                }
             }
         }
     }
