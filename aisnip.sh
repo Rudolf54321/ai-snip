@@ -15,6 +15,7 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - ⏳ **Anfragelimit (E202):** sofortiger Wechsel zum Ausweich-Anbieter, sonst automatisches Warten mit Countdown.
 - ❓ **Hilfe:** Suche mit markierten Treffern, häufige Fragen als Sprungknöpfe und „🤖 KI fragen“.
 - 📰 **Feed:** kompaktere Karten – Tipp auf Foto oder Titel fasst zusammen, ♡ merkt, ⇥ öffnet im Browser.
+- 📐 **Breiter Feed & Querformat:** Karten fast randlos; quer ein Artikel pro Bildschirm (Foto links, Text rechts) mit sanftem Einrasten; geöffnete Artikel zweigeteilt.
 - 📰 **Neue Quelle:** Apollo News.
 - ⬆ **Updates:** Hinweis oben in allen Bereichen, direkt in der App installieren, „Was ist neu“.
 - 🌐 **Gesperrte Seiten (z. B. zeit.de):** werden automatisch über einen unsichtbaren Browser geladen – oder im neuen App-Browser (Cookies bestätigen, Abo-Login) und von dort zusammengefasst.
@@ -1582,7 +1583,9 @@ fun ArtikelBild(
     quelle: String,
     hoehe: Dp = 190.dp,
     nachladen: Boolean = true,
-    onKlick: (() -> Unit)? = null
+    onKlick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    ecken: Dp = 12.dp
 ) {
     val ctx = LocalContext.current
     val erlaubt = remember(Einst.rev) { bilderErlaubt(ctx) }
@@ -1603,10 +1606,10 @@ fun ArtikelBild(
 
     val zeigen = erlaubt && bild.startsWith("http")
     Box(
-        Modifier
+        modifier
             .fillMaxWidth()
-            .height(hoehe)
-            .clip(RoundedCornerShape(12.dp))
+            .then(if (hoehe != Dp.Unspecified) Modifier.height(hoehe) else Modifier)
+            .clip(RoundedCornerShape(ecken))
             .then(if (onKlick != null) Modifier.clickable { onKlick() } else Modifier)
     ) {
         Themenkarte(titel, quelle, Modifier.fillMaxSize())
@@ -6479,6 +6482,8 @@ cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiArtikel.kt' <<'AISNIP_EOF'
 
 package com.mishkarockheart.aisnip
 
+import android.content.res.Configuration
+import androidx.compose.ui.platform.LocalConfiguration
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
@@ -6668,122 +6673,195 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
         }
     }
 
-    Surface(color = Color.Transparent, contentColor = if (imFenster) MaterialTheme.colorScheme.onSurface else textFarbe()) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .then(if (imFenster) Modifier else Modifier.statusBarsPadding().navigationBarsPadding().imePadding())
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+    // Querformat (nicht im Teilen-Fenster): links Bild & Bedienung, rechts der Text
+    val quer = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE && !imFenster
+
+    val teilKopf: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("AI Snip", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            IconButton(onClick = {
+                if (imFenster) Sprecher.beenden(ctx)
+                onSchliessen()
+            }) { Icon(Icons.Default.Close, contentDescription = "Schließen") }
+        }
+        if (laedt) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("AI Snip", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                IconButton(onClick = {
-                    if (imFenster) Sprecher.beenden(ctx)
-                    onSchliessen()
-                }) { Icon(Icons.Default.Close, contentDescription = "Schließen") }
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp))
+                Text("Artikel wird geladen …")
             }
+        }
+    }
 
-            if (laedt) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text("Artikel wird geladen …")
+    val teilArtikel: @Composable (Boolean) -> Unit = { mitOriginal ->
+        val a = artikel
+        if (a != null) {
+            if (a.url.isNotEmpty()) {
+                ArtikelBild(a.bild, a.url, a.titel, a.quelle, hoehe = if (imFenster) 170.dp else if (quer) 230.dp else 210.dp, nachladen = false)
+            }
+            Text(a.titel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (a.quelle.isNotEmpty()) Text(a.quelle, style = MaterialTheme.typography.bodySmall)
+            if (a.paywall) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+                    Text(
+                        "E451: Bezahlschranke erkannt – vermutlich wurde nur der Anfang geladen. " +
+                            "Tipp: Text im Browser markieren und „AI Snip“ wählen.",
+                        modifier = Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
             }
+            if (mitOriginal && a.url.isNotEmpty()) {
+                OriginalBereich(a, offen = lesemodus) { lesemodus = !lesemodus }
+            }
+            if (profile.size > 1) {
+                Chips(profile.map { it.id to it.name }, profilId) { profilId = it }
+            }
+            Chips(listOf("kurz" to "Kurz", "mittel" to "Mittel", "lang" to "Ausführlich"), laenge) {
+                laenge = it
+                Einst.laenge = it
+            }
+            Chips(listOf("gemischt" to "Gemischt", "fliess" to "Fließtext", "punkte" to "Stichpunkte"), stil) {
+                stil = it
+                Einst.stil = it
+            }
+        }
+    }
 
-            val a = artikel
-            if (a != null) {
-                if (a.url.isNotEmpty()) {
-                    ArtikelBild(a.bild, a.url, a.titel, a.quelle, hoehe = if (imFenster) 170.dp else 210.dp, nachladen = false)
-                }
-                Text(a.titel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                if (a.quelle.isNotEmpty()) Text(a.quelle, style = MaterialTheme.typography.bodySmall)
-                if (a.paywall) {
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
-                        Text(
-                            "E451: Bezahlschranke erkannt – vermutlich wurde nur der Anfang geladen. " +
-                                "Tipp: Text im Browser markieren und „AI Snip“ wählen.",
-                            modifier = Modifier.padding(12.dp),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-                if (a.url.isNotEmpty()) {
-                    OriginalBereich(a, offen = lesemodus) { lesemodus = !lesemodus }
-                }
-                if (profile.size > 1) {
-                    Chips(profile.map { it.id to it.name }, profilId) { profilId = it }
-                }
-                Chips(listOf("kurz" to "Kurz", "mittel" to "Mittel", "lang" to "Ausführlich"), laenge) {
-                    laenge = it
-                    Einst.laenge = it
-                }
-                Chips(listOf("gemischt" to "Gemischt", "fliess" to "Fließtext", "punkte" to "Stichpunkte"), stil) {
-                    stil = it
-                    Einst.stil = it
-                }
+    val teilFehler: @Composable () -> Unit = {
+        val f = fehler
+        if (f != null) {
+            FehlerKarte(f) {
+                if (artikel == null) ladeVersuch++ else fassVersuch++
             }
+            // Seite blockt oder will Cookies/Anmeldung: im App-Browser öffnen und von dort zusammenfassen
+            if (url != null && (artikel == null || artikel?.paywall == true) && Regex("^E45[0-4]").containsMatchIn(f)) {
+                androidx.compose.material3.Button(onClick = { browser = true }) { Text("🌐 Im App-Browser öffnen") }
+            }
+        }
+        if (url != null && artikel?.paywall == true && f == null) {
+            androidx.compose.material3.OutlinedButton(onClick = { browser = true }) { Text("🌐 Mit Abo im App-Browser lesen") }
+        }
+        if (browser && url != null) {
+            AppBrowser(url, onArtikel = {
+                browser = false
+                fehler = null
+                artikel = it
+            }, onClose = { browser = false })
+        }
+    }
 
-            val f = fehler
-            if (f != null) {
-                FehlerKarte(f) {
-                    if (artikel == null) ladeVersuch++ else fassVersuch++
-                }
-                // Seite blockt oder will Cookies/Anmeldung: im App-Browser öffnen und von dort zusammenfassen
-                if (url != null && (artikel == null || artikel?.paywall == true) && Regex("^E45[0-4]").containsMatchIn(f)) {
-                    androidx.compose.material3.Button(onClick = { browser = true }) { Text("🌐 Im App-Browser öffnen") }
-                }
+    val teilFasst: @Composable () -> Unit = {
+        if (fasst) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(warteText("Wird zusammengefasst …"))
             }
-            if (url != null && artikel?.paywall == true && f == null) {
-                androidx.compose.material3.OutlinedButton(onClick = { browser = true }) { Text("🌐 Mit Abo im App-Browser lesen") }
-            }
-            if (browser && url != null) {
-                AppBrowser(url, onArtikel = {
-                    browser = false
-                    fehler = null
-                    artikel = it
-                }, onClose = { browser = false })
-            }
+        }
+    }
 
-            if (fasst) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text(warteText("Wird zusammengefasst …"))
-                }
-            }
+    val teilText: @Composable () -> Unit = {
+        val e = ergebnis
+        if (e != null && !fasst) {
+            Formatiert(e.text, id = textId(e.text))
+            Text(
+                if (e.ausCache) "Aus dem Verlauf (kostenlos)"
+                else "${e.tokensIn + e.tokensOut} Tokens · ca. ${"%.4f".format(e.kosten)} $" + e.herkunft,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
 
-            val e = ergebnis
-            if (e != null && !fasst) {
-                Formatiert(e.text, id = textId(e.text))
-                Text(
-                    if (e.ausCache) "Aus dem Verlauf (kostenlos)"
-                    else "${e.tokensIn + e.tokensOut} Tokens · ca. ${"%.4f".format(e.kosten)} $" + e.herkunft,
-                    style = MaterialTheme.typography.bodySmall
-                )
-                TextAktionen(e.text, a?.titel ?: "Zusammenfassung", bildUrl = a?.bild ?: "")
+    val teilAktionen: @Composable () -> Unit = {
+        val e = ergebnis
+        val a = artikel
+        if (e != null && !fasst) {
+            TextAktionen(e.text, a?.titel ?: "Zusammenfassung", bildUrl = a?.bild ?: "")
+            Umbruch {
                 OutlinedButton(onClick = { karte = true }) { Text("Als Karte teilen") }
                 if (a != null && a.url.isNotEmpty()) {
-                    Umbruch {
-                        OutlinedButton(
-                            onClick = {
-                                Db.get(ctx).merke(a.url, a.titel, a.quelle, a.bild)
-                                gemerkt = true
-                            },
-                            enabled = !gemerkt
-                        ) { Text(if (gemerkt) "Gemerkt ✓" else "Für später merken") }
-                        if (!imFenster) {
-                            OutlinedButton(onClick = { oeffneUrl(ctx, a.url) }) { Text("Im Browser") }
-                        }
+                    OutlinedButton(
+                        onClick = {
+                            Db.get(ctx).merke(a.url, a.titel, a.quelle, a.bild)
+                            gemerkt = true
+                        },
+                        enabled = !gemerkt
+                    ) { Text(if (gemerkt) "Gemerkt ✓" else "Für später merken") }
+                    if (!imFenster) {
+                        OutlinedButton(onClick = { oeffneUrl(ctx, a.url) }) { Text("Im Browser") }
                     }
                 }
-
-                HorizontalDivider()
-                if (a != null) ArtikelChat(a)
             }
-            Spacer(Modifier.height(untenFrei()))
+        }
+    }
+
+    val teilChat: @Composable () -> Unit = {
+        val a = artikel
+        if (ergebnis != null && !fasst && a != null) {
+            HorizontalDivider()
+            ArtikelChat(a)
+        }
+    }
+
+    Surface(color = Color.Transparent, contentColor = if (imFenster) MaterialTheme.colorScheme.onSurface else textFarbe()) {
+        if (quer) {
+            Row(
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
+                // Links: Bild, Titel, Auswahl und alle Knöpfe – der rechten Seite bleibt der Platz für den Text
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 1.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    teilKopf()
+                    teilArtikel(false)
+                    teilFehler()
+                    teilAktionen()
+                    Spacer(Modifier.height(untenFrei()))
+                }
+                // Rechts: Zusammenfassung, Originaltext und Chat
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 10.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    teilFasst()
+                    teilText()
+                    artikel?.let { a -> if (a.url.isNotEmpty()) OriginalBereich(a, offen = lesemodus) { lesemodus = !lesemodus } }
+                    teilChat()
+                    Spacer(Modifier.height(untenFrei()))
+                }
+            }
+        } else {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .then(if (imFenster) Modifier else Modifier.statusBarsPadding().navigationBarsPadding().imePadding())
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                teilKopf()
+                teilArtikel(true)
+                teilFehler()
+                teilFasst()
+                teilText()
+                teilAktionen()
+                teilChat()
+                Spacer(Modifier.height(untenFrei()))
+            }
         }
     }
     val ak = artikel
@@ -8011,7 +8089,8 @@ val HILFE = listOf(
     "Fotos & Querformat" to listOf(
         "Artikel zeigen ihr Originalfoto. Fehlt eins, erscheint eine Themenkarte. Die 🔍-Lupe öffnet das Foto im Vollbild – mit zwei Fingern oder Doppeltippen zoomen, Teilen oder Speichern.",
         "Einstellungen → Bilder im News-Feed: Immer, Nur im WLAN oder Aus.",
-        "Handy quer halten: Navigation links, News in zwei Spalten."
+        "Handy quer halten: Navigation links. Im Feed steht ein Artikel pro Bildschirm – Foto links, Text rechts – und rastet beim Wischen sanft in der Mitte ein.",
+        "Geöffnete Artikel im Querformat: links Foto, Titel und alle Knöpfe, rechts die Zusammenfassung mit viel Platz zum Lesen."
     ),
     "Artikel öffnen & Originaltext" to listOf(
         "Im Feed öffnet ein Tipp auf das Foto oder die Überschrift den Artikel und startet die Zusammenfassung. Die 🔍-Lupe vergrößert nur das Foto.",
@@ -8333,7 +8412,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiNews.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiNews.kt' <<'AISNIP_EOF'
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package com.mishkarockheart.aisnip
 
@@ -8351,6 +8430,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyColumn
@@ -8375,6 +8455,16 @@ import android.widget.Toast
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import android.content.res.Configuration
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.ScrollableDefaults
+import androidx.compose.foundation.gestures.snapping.SnapLayoutInfoProvider
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -8501,7 +8591,10 @@ fun GoogleAusweg(adresse: String, name: String, fertig: () -> Unit) {
 }
 
 @Composable
-fun FeedKarte(a: FeedArtikel, fmt: SimpleDateFormat, zeigeArtikel: (String) -> Unit, favoriten: Set<String> = emptySet()) {
+fun FeedKarte(
+    a: FeedArtikel, fmt: SimpleDateFormat, zeigeArtikel: (String) -> Unit, favoriten: Set<String> = emptySet(),
+    quer: Boolean = false, kartenHoehe: Dp = 0.dp
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val db = Db.get(ctx)
@@ -8513,89 +8606,124 @@ fun FeedKarte(a: FeedArtikel, fmt: SimpleDateFormat, zeigeArtikel: (String) -> U
     }
     val eil = Feeds.istEil(a)
     val fav = a.quelle in favoriten
+    val oeffnen: () -> Unit = {
+        db.gelesen(a.link)
+        when {
+            a.istGoogle -> {
+                Toast.makeText(ctx, "Im Browser: ⋮ → Teilen → AI Snip", Toast.LENGTH_LONG).show()
+                oeffneUrl(ctx, a.link)
+            }
+            a.video -> {
+                Video.auswahl(a.titel, if (a.bild.startsWith("http")) a.bild else "")
+                zeigeArtikel("video:" + a.link)
+            }
+            else -> zeigeArtikel(a.link)
+        }
+    }
+    // Kopfzeile mit Quelle, Zeit und kompakten Knöpfen (Merken, im Browser öffnen)
+    val kopfzeile: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (eil) Abzeichen("EIL", Color(0xFFD32F2F))
+            if (a.video) Abzeichen("▶ Video", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
+            QuellenLogo(a.logoLink)
+            Text(
+                (if (fav) "★ " else "") + a.anzeige + (if (a.istGoogle) " · via Google" else "") + " · ${fmt.format(Date(a.ts))}",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (fav) Color(0xFFFFB300) else Color.Unspecified,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = {
+                    db.merke(a.link, a.titel, a.anzeige, if (a.bild.startsWith("http")) a.bild else "")
+                    gemerkt = true
+                    Toast.makeText(ctx, "Gemerkt ✓", Toast.LENGTH_SHORT).show()
+                },
+                enabled = !gemerkt,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    if (gemerkt) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = if (gemerkt) "Gemerkt" else "Merken",
+                    tint = if (gemerkt) Color(0xFFE53935) else LocalContentColor.current,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            if (!a.istGoogle) {
+                IconButton(
+                    onClick = {
+                        db.gelesen(a.link)
+                        oeffneUrl(ctx, a.link)
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Im Browser öffnen", modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+    val abonnieren: @Composable () -> Unit = {
+        if (a.istGoogle && a.herkunftUrl.isNotBlank() && !schonAbo) {
+            TextButton(onClick = {
+                abonniert = true
+                scope.launch {
+                    try {
+                        val n = Feeds.hinzufuegen(ctx, a.herkunftUrl, a.anzeige)
+                        Toast.makeText(ctx, "„$n“ abonniert – Artikel kommen jetzt mit Foto", Toast.LENGTH_LONG).show()
+                        Feeds.aktualisieren(ctx)
+                    } catch (e: Exception) {
+                        abonniert = false
+                        if (e is AiFehler && e.code == "E462") {
+                            ausweg = true
+                        } else {
+                            Toast.makeText(ctx, fehlerText(e), Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }, enabled = !abonniert) { Text(if (abonniert) "Wird abonniert …" else "+ ${a.anzeige} abonnieren") }
+        }
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (quer && kartenHoehe > 0.dp) Modifier.height(kartenHoehe) else Modifier)
             .alpha(if (a.gelesen) 0.65f else 1f)
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            val oeffnen: () -> Unit = {
-                db.gelesen(a.link)
-                when {
-                    a.istGoogle -> {
-                        Toast.makeText(ctx, "Im Browser: ⋮ → Teilen → AI Snip", Toast.LENGTH_LONG).show()
-                        oeffneUrl(ctx, a.link)
-                    }
-                    a.video -> {
-                        Video.auswahl(a.titel, if (a.bild.startsWith("http")) a.bild else "")
-                        zeigeArtikel("video:" + a.link)
-                    }
-                    else -> zeigeArtikel(a.link)
-                }
-            }
-            ArtikelBild(a.bild, a.link, a.titel, a.anzeige, nachladen = !a.istGoogle, onKlick = oeffnen)
-            // Kopfzeile mit Quelle, Zeit und kompakten Knöpfen (Merken, im Browser öffnen)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (eil) Abzeichen("EIL", Color(0xFFD32F2F))
-                if (a.video) Abzeichen("▶ Video", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
-                QuellenLogo(a.logoLink)
-                Text(
-                    (if (fav) "★ " else "") + a.anzeige + (if (a.istGoogle) " · via Google" else "") + " · ${fmt.format(Date(a.ts))}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (fav) Color(0xFFFFB300) else Color.Unspecified,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+        if (quer) {
+            // Querformat: Bild links (zwei Drittel), Text rechts (ein Drittel)
+            Row(Modifier.fillMaxSize()) {
+                ArtikelBild(
+                    a.bild, a.link, a.titel, a.anzeige, hoehe = Dp.Unspecified, nachladen = !a.istGoogle, onKlick = oeffnen,
+                    modifier = Modifier.weight(2f).fillMaxHeight(), ecken = 0.dp
                 )
-                IconButton(
-                    onClick = {
-                        db.merke(a.link, a.titel, a.anzeige, if (a.bild.startsWith("http")) a.bild else "")
-                        gemerkt = true
-                        Toast.makeText(ctx, "Gemerkt ✓", Toast.LENGTH_SHORT).show()
-                    },
-                    enabled = !gemerkt,
-                    modifier = Modifier.size(36.dp)
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        if (gemerkt) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = if (gemerkt) "Gemerkt" else "Merken",
-                        tint = if (gemerkt) Color(0xFFE53935) else LocalContentColor.current,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                if (!a.istGoogle) {
-                    IconButton(
-                        onClick = {
-                            db.gelesen(a.link)
-                            oeffneUrl(ctx, a.link)
-                        },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Im Browser öffnen", modifier = Modifier.size(20.dp))
+                    kopfzeile()
+                    Text(a.titel, style = titelStil(), modifier = Modifier.clickable { oeffnen() })
+                    if (a.beschreibung.isNotBlank() && !a.istGoogle) {
+                        Text(a.beschreibung, maxLines = 10, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                     }
+                    abonnieren()
                 }
             }
-            Text(a.titel, style = titelStil(), modifier = Modifier.clickable { oeffnen() })
-            if (a.beschreibung.isNotBlank() && !a.istGoogle) {
-                Text(a.beschreibung, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-            }
-            if (a.istGoogle && a.herkunftUrl.isNotBlank() && !schonAbo) {
-                TextButton(onClick = {
-                    abonniert = true
-                    scope.launch {
-                        try {
-                            val n = Feeds.hinzufuegen(ctx, a.herkunftUrl, a.anzeige)
-                            Toast.makeText(ctx, "„$n“ abonniert – Artikel kommen jetzt mit Foto", Toast.LENGTH_LONG).show()
-                            Feeds.aktualisieren(ctx)
-                        } catch (e: Exception) {
-                            abonniert = false
-                            if (e is AiFehler && e.code == "E462") {
-                                ausweg = true
-                            } else {
-                                Toast.makeText(ctx, fehlerText(e), Toast.LENGTH_LONG).show()
-                            }
-                        }
+        } else {
+            Column {
+                ArtikelBild(a.bild, a.link, a.titel, a.anzeige, nachladen = !a.istGoogle, onKlick = oeffnen, ecken = 0.dp)
+                Column(Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    kopfzeile()
+                    Text(a.titel, style = titelStil(), modifier = Modifier.clickable { oeffnen() })
+                    if (a.beschreibung.isNotBlank() && !a.istGoogle) {
+                        Text(a.beschreibung, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                     }
-                }, enabled = !abonniert) { Text(if (abonniert) "Wird abonniert …" else "+ ${a.anzeige} abonnieren") }
+                    abonnieren()
+                }
             }
         }
     }
@@ -8631,7 +8759,11 @@ fun NewsScreen(
     var fehler by remember { mutableStateOf<String?>(null) }
     var nochmal by remember { mutableStateOf<(() -> Unit)?>(null) }
     val fmt = remember { SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY) }
-    val spalten = if (istBreit()) 2 else 1
+    // Querformat: ein Artikel pro Bildschirm, sanft mittig einrastend
+    val quer = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val spalten = if (!quer && istBreit()) 2 else 1
+    val rand = with(LocalDensity.current) { 1.toDp() }
+    val einrasten = rememberSnapFlingBehavior(SnapLayoutInfoProvider(gridState, SnapPosition.Center))
 
     fun neuLaden() {
         scope.launch {
@@ -8683,11 +8815,14 @@ fun NewsScreen(
             onRefresh = { neuLaden() },
             modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding())
         ) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+            val kartenHoehe = maxHeight - 16.dp
             LazyVerticalGrid(
                 state = gridState,
                 columns = GridCells.Fixed(spalten),
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = untenFrei()),
+                flingBehavior = if (quer) einrasten else ScrollableDefaults.flingBehavior(),
+                contentPadding = PaddingValues(start = rand, end = rand, top = 4.dp, bottom = if (quer) 8.dp else untenFrei()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -8756,7 +8891,8 @@ fun NewsScreen(
                     Karte { Text("Keine Artikel. Zum Aktualisieren nach unten ziehen oder die Filter prüfen.") }
                 }
 
-                items(artikel, key = { it.link }) { a -> FeedKarte(a, fmt, zeigeArtikel, favoriten) }
+                items(artikel, key = { it.link }) { a -> FeedKarte(a, fmt, zeigeArtikel, favoriten, quer, kartenHoehe) }
+            }
             }
             if (neueOben > 0 && gridState.firstVisibleItemIndex > 0) {
                 Button(
