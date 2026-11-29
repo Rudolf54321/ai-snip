@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 2.3 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 2.4 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,19 +8,17 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
-## Neu in AI Snip 2.3
+## Neu in AI Snip 2.4
 
-- 🤖 **Sende-Helfer (optional, pro App):** „Nur einfügen“ – du drückst nur noch Senden – oder „Einfügen & senden“ – komplett automatisch. Für WhatsApp, Discord, Telegram, Signal, SMS.
-- ↩ **Direkt antworten öfter möglich:** Nach Neustart/Update holt AI Snip das Antwortfeld aus noch vorhandenen Benachrichtigungen zurück.
-- 📇 **WhatsApp-Einzelchats:** Mit Kontakte-Erlaubnis steht dein Text direkt im Eingabefeld.
-- 💬 „Zum Chat“ öffnet jetzt immer den richtigen Messenger.
-- 🔠 Etwas größere Schrift in den Chats.
-- 🧭 Titelleiste nur ganz oben, Inhalt endet unter der Statusleiste – nichts liegt mehr übereinander.
+- 🗂 **Chats in drei Ebenen:** Messenger-Gruppen (WhatsApp, Discord, Telegram …) → Chats → Nachrichten. Ungelesen bleibt hell – der Chat, bis du ihn öffnest, die Gruppe, bis alle Chats darin gelesen sind.
+- ── **„3 ungelesene Nachrichten“-Linie** im Chat wie bei WhatsApp, neue Nachrichten leicht hervorgehoben.
+- 📌 **Mitlaufende Kopfzeile:** ▲ klappt jederzeit zu. Unten „▲ Einklappen“ und „Nächster ungelesener ▶“.
+- 👉 **Ganze Messenger-Gruppe wegwischen** (mit „Rückgängig“), „Gelesen“ pro Gruppe.
 AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-2.3
+2.4
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1309,6 +1307,19 @@ object Antworten {
         (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Antwort", text))
     }
 
+    /**
+     * Fremden Sprung-Befehl (z. B. von WhatsApp) auslösen. Ab Android 14 muss AI Snip ausdrücklich erlauben,
+     * dass dabei eine andere App geöffnet wird – sonst blockt Android das Öffnen still.
+     */
+    fun ausloesen(ctx: Context, pi: PendingIntent) {
+        val opt = android.app.ActivityOptions.makeBasic()
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            @Suppress("DEPRECATION")
+            opt.setPendingIntentBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+        }
+        pi.send(ctx, 0, null, null, null, null, opt.toBundle())
+    }
+
     fun kontakteErlaubt(ctx: Context) = androidx.core.content.ContextCompat.checkSelfPermission(
         ctx, android.Manifest.permission.READ_CONTACTS
     ) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -1361,7 +1372,7 @@ object Antworten {
             sprung[key]?.let {
                 try {
                     auftrag(schonImFeld = false)
-                    it.send()
+                    ausloesen(ctx, it)
                     return hinweis(if (text.isNotBlank()) "Chat geöffnet – Text einfügen (lange drücken → Einfügen)" else "Chat geöffnet")
                 } catch (_: Exception) {
                     SendeHelfer.auftrag = null
@@ -2813,6 +2824,15 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
     }
 
     fun insertMsg(m: Msg, schluessel: String): Boolean {
+        // Doppelte vermeiden: Manche Messenger schicken dieselbe Nachricht erneut (z. B. beim Öffnen) mit leicht anderer Zeit.
+        // Fotos („📷 …“) sind ausgenommen – zwei Fotos hintereinander sind ja echte, getrennte Nachrichten.
+        if (!m.text.startsWith("📷")) {
+            val doppelt = readableDatabase.rawQuery(
+                "SELECT 1 FROM msg WHERE pkg = ? AND chat = ? AND sender = ? AND text = ? AND ABS(ts - ?) < 120000 LIMIT 1",
+                arrayOf(m.pkg, m.chat, m.sender, m.text, m.ts.toString())
+            ).use { it.moveToFirst() }
+            if (doppelt) return false
+        }
         val cv = ContentValues().apply {
             put("pkg", m.pkg); put("app", m.app); put("chat", m.chat)
             put("sender", m.sender); put("text", m.text); put("ts", m.ts)
@@ -3468,6 +3488,8 @@ object Einst {
     var ohneFeed by StrP("ohne_feed", "google")
     /** Sende-Helfer je App (JSON: Paket → "aus" / "einfuegen" / "senden"). */
     var autoSenden by StrP("auto_senden", "{}")
+    /** Aufgeklappte Messenger-Gruppen im Reiter Chats. */
+    var offeneApps by StrP("offene_apps", "")
     /** Höchstens so viele Artikel pro Quelle und Tag im Feed (0 = unbegrenzt). */
     var vielschreiber by IntP("vielschreiber", 15)
     var ausweichAn by BoolP("ausweich", true)
@@ -9847,8 +9869,11 @@ val HILFE = listOf(
         "Hier sammelt AI Snip neue Nachrichten aus WhatsApp, SMS, Telegram usw. – nur ab der Installation und nur auf deinem Handy.",
         "Zeitraum wählen (Letzte X, Heute, Seit letztem Mal) und „Zusammenfassen“ tippen. Zusammengefasst werden nur ungelesene Nachrichten – immer kurz. Danach gelten sie als gelesen.",
         "Gibt es nichts Neues, erscheint „Keine neuen Nachrichten“ – mit „Trotzdem alles zusammenfassen“ geht es dann doch.",
-        "Oben im Bereich „● Neu“ steht pro Chat eine helle Karte nur mit den ungelesenen Nachrichten (Balken links, „● 3 neu“). Aufklappen = gelesen; beim Zuklappen wandert sie in die normale Karte des Chats. „Alle als gelesen“ setzt alles auf einmal zurück.",
-        "Chat nach rechts wischen = Chat samt Fotos löschen (Profilbilder bleiben). Die Karten darunter rücken nach. 5 Sekunden lang kannst du das mit „Rückgängig“ zurücknehmen.",
+        "Drei Ebenen: Messenger (WhatsApp, Discord …) → Chats → Nachrichten. Tipp auf eine Messenger-Gruppe klappt sie auf, darin jeder Chat als eigene Karte.",
+        "Ungelesen = hell mit Balken und „● 3 neu“. Ein Chat gilt als gelesen, sobald du ihn aufklappst; die Messenger-Gruppe erst, wenn alle Chats darin gelesen sind. Im Chat zeigt eine Linie „── 3 ungelesene Nachrichten ──“, was neu war.",
+        "Beim Runterlesen bleibt die Kopfzeile des Chats oben stehen – ▲ klappt jederzeit zu. Unten: „▲ Einklappen“ (der nächste Chat steht dann oben) oder „Nächster ungelesener ▶“.",
+        "„Alle als gelesen“ gibt es oben für alles und in jeder offenen Messenger-Gruppe („Gelesen“).",
+        "Chat nach rechts wischen = Chat samt Fotos löschen, Messenger-Gruppe wischen = alle Chats dieser App löschen (Profilbilder bleiben). 5 Sekunden lang geht „Rückgängig“.",
         "🗑 oben 1 Sekunde gedrückt halten = alle Chats auf einmal löschen: Die Tonne wird rot, ein roter Punkt wächst, dann vibriert das Handy. Auch hier gibt es 5 Sekunden „Rückgängig“. Ein kurzer Tipp zeigt nur den Hinweis.",
         "Der Zähler am Symbol „Chats“ zeigt, wie viele Nachrichten neu sind.",
         "Fotos aus Chats siehst du schon auf der zugeklappten Karte – antippen vergrößert sie.",
@@ -11612,7 +11637,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiStart.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiStart.kt' <<'AISNIP_EOF'
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package com.mishkarockheart.aisnip
 
@@ -11688,6 +11713,7 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -11793,6 +11819,101 @@ fun StartScreen(
             schnellErledigt()
         }
     }
+
+            // ---- Drei Ebenen: Messenger → Chats → Nachrichten ----
+            // Gelesen-Logik von unten nach oben: Chat neu, bis aufgeklappt; Messenger-Gruppe neu, solange ein Chat neu ist.
+            val sichtbar = nachrichten.filter { "${it.app} · ${it.chat}" !in weg }
+            // Für die Reihenfolge zählt ein gerade geöffneter Chat weiter als „neu“ – er springt also nicht weg, solange er offen ist
+            fun neuFuerSortierung(k: String, l: List<Msg>): Boolean {
+                val m = ChatZustand.vorher[k] ?: Gelesen.bis(ctx, k)
+                return l.any { it.ts > m && it.sender != "Ich" }
+            }
+            val appGruppen = sichtbar.groupBy { it.app }.map { (app, l) ->
+                val chats = l.groupBy { "${it.app} · ${it.chat}" }.toList()
+                    .sortedWith(compareByDescending<Pair<String, List<Msg>>> { neuFuerSortierung(it.first, it.second) }.thenByDescending { it.second.maxOf { m -> m.ts } })
+                Triple(app, chats, Gelesen.anzahl(ctx, l))
+            }.sortedWith(compareByDescending<Triple<String, List<Pair<String, List<Msg>>>, Int>> { t -> t.second.any { neuFuerSortierung(it.first, it.second) } }
+                .thenByDescending { t -> t.second.maxOf { c -> c.second.maxOf { it.ts } } })
+
+            /** Löschen mit 5 Sekunden „Rückgängig“ – einzelner Chat oder ganze Messenger-Gruppe. */
+            val loeschen: (List<Pair<String, List<Msg>>>, String) -> Unit = { chats, text ->
+                val keys = chats.map { it.first }
+                weg = weg + keys
+                scope.launch {
+                    hinweis.currentSnackbarData?.dismiss()
+                    val r = kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                        hinweis.showSnackbar(text, actionLabel = "Rückgängig", duration = SnackbarDuration.Indefinite)
+                    }
+                    if (r == SnackbarResult.ActionPerformed) {
+                        weg = weg - keys.toSet()
+                    } else {
+                        // Endgültig: Nachrichten und Fotos vom Handy löschen (Profilbilder bleiben)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            chats.forEach { (_, l) -> Db.get(ctx).chatLoeschen(l.first().app, l.first().chat).forEach { java.io.File(it).delete() } }
+                        }
+                        keys.forEach {
+                            ChatZustand.offen.remove(it)
+                            ChatZustand.vorher.remove(it)
+                        }
+                        weg = weg - keys.toSet()
+                        Live.rev++
+                    }
+                }
+            }
+
+            // Reihenfolge der Einträge (für Sprünge: Einklappen, nächster ungelesener)
+            val eintraege = mutableListOf<ChatEintrag>()
+            appGruppen.forEach { (app, chats, _) ->
+                eintraege += ChatEintrag("app:$app", "app", app)
+                if (ChatZustand.appOffen(app)) chats.forEach { c ->
+                    if (ChatZustand.offen[c.first] == true) {
+                        eintraege += ChatEintrag("kopf:${c.first}", "kopf", app, c)
+                        eintraege += ChatEintrag("inhalt:${c.first}", "inhalt", app, c)
+                    } else eintraege += ChatEintrag("zu:${c.first}", "zu", app, c)
+                }
+            }
+            // Anzahl der Einträge oberhalb der Chats (für die Sprung-Berechnung)
+            val oben = (if (!Einst.bereit(Einst.anbieter)) 1 else 0) + (if (!aktiv) 1 else 0) + 1 + (if (keineNeuen) 1 else 0) +
+                (if (fehler != null) 1 else 0) + (if (ergebnis != null) 1 else 0) + 2
+            val einklappen: (String) -> Unit = { k ->
+                // Danach so springen, dass der Chat, der darunter folgte, oben steht
+                val i = eintraege.indexOfFirst { it.key == "inhalt:$k" }
+                val danach = eintraege.getOrNull(i + 1)?.key
+                ChatZustand.offen[k] = false
+                ChatZustand.vorher.remove(k)
+                ChatZustand.springen = danach ?: "zu:$k"
+            }
+            val naechster: (String) -> Unit = { k ->
+                // Nächsten ungelesenen Chat (auch in der nächsten Messenger-Gruppe) öffnen
+                val alle = appGruppen.flatMap { t -> t.second.map { t.first to it } }
+                val pos = alle.indexOfFirst { it.second.first == k }
+                val ziel = (alle.drop(pos + 1) + alle.take(pos.coerceAtLeast(0)))
+                    .firstOrNull { it.second.first != k && Gelesen.anzahl(ctx, it.second.second) > 0 }
+                ChatZustand.offen[k] = false
+                ChatZustand.vorher.remove(k)
+                if (ziel == null) {
+                    ChatZustand.springen = "zu:$k"
+                    scope.launch { hinweis.showSnackbar("Keine weiteren ungelesenen Chats ✓") }
+                } else {
+                    val (zApp, zChat) = ziel
+                    ChatZustand.setzeAppOffen(zApp, true)
+                    ChatZustand.vorher[zChat.first] = Gelesen.bis(ctx, zChat.first)
+                    Gelesen.markiere(ctx, zChat.second)
+                    ChatZustand.offen[zChat.first] = true
+                    ChatZustand.springen = "kopf:${zChat.first}"
+                }
+            }
+            // Nach Einklappen / „Nächster ungelesener“: zum Chat springen, sobald die Liste neu aufgebaut ist
+            val sprungZiel = ChatZustand.springen
+            LaunchedEffect(sprungZiel) {
+                if (sprungZiel != null) {
+                    kotlinx.coroutines.delay(80)
+                    val i = eintraege.indexOfFirst { it.key == sprungZiel }
+                    if (i >= 0) listState.animateScrollToItem(oben + i)
+                    ChatZustand.springen = null
+                }
+            }
+
 
     Scaffold(
         snackbarHost = { SnackbarHost(hinweis) },
@@ -11970,64 +12091,62 @@ fun StartScreen(
                 }
             }
 
-            // Pro Chat: ungelesene Nachrichten als eigene „Neu“-Karte, der Rest in der normalen Karte.
-            // Eine aufgeklappte Neu-Karte bleibt stehen, bis sie wieder zugeklappt wird.
-            val neuTeil = mutableListOf<Pair<String, List<Msg>>>()
-            val altTeil = mutableListOf<Pair<String, List<Msg>>>()
-            nachrichten.groupBy { "${it.app} · ${it.chat}" }.forEach { (k, l) ->
-                if (k in weg) return@forEach
-                val marke = if (ChatZustand.offen["neu:$k"] == true) ChatZustand.vorher[k] ?: Gelesen.bis(ctx, k) else Gelesen.bis(ctx, k)
-                val n = l.filter { it.ts > marke && it.sender != "Ich" }
-                val a = l.filter { m -> n.none { it.id == m.id } }
-                if (n.isNotEmpty()) neuTeil += k to n
-                if (a.isNotEmpty()) altTeil += k to a
-            }
-            val loeschen: (String, List<Msg>) -> Unit = { k, l ->
-                weg = weg + k
-                val m = l.first()
-                scope.launch {
-                    val r = kotlinx.coroutines.withTimeoutOrNull(5_000) {
-                        hinweis.showSnackbar("„${m.chat}“ gelöscht", actionLabel = "Rückgängig", duration = SnackbarDuration.Indefinite)
-                    }
-                    if (r == SnackbarResult.ActionPerformed) {
-                        weg = weg - k
-                    } else {
-                        // Endgültig: Nachrichten und alle zugehörigen Bilder vom Handy löschen
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            Db.get(ctx).chatLoeschen(m.app, m.chat).forEach { java.io.File(it).delete() }
-                        }
-                        ChatZustand.offen.remove(k)
-                        ChatZustand.offen.remove("neu:$k")
-                        ChatZustand.vorher.remove(k)
-                        weg = weg - k
-                        Live.rev++
-                    }
-                }
-            }
-
-            if (neuTeil.isNotEmpty()) item(key = "kopf_neu") {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                    Text(if (neuGesamt > 0) "● Neu ($neuGesamt)" else "● Neu", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { Gelesen.markiere(ctx, nachrichten) }) { Text("Alle als gelesen") }
-                }
-            }
-            neuTeil.forEach { (k, l) ->
-                item(key = "neu:$k") { WischWeg(onWeg = { loeschen(k, l) }, text = "Chat & Fotos löschen", modifier = Modifier.animateItem()) { ChatKarte(k, l, fmt, neuKarte = true) } }
-            }
             item(key = "kopf_alt") {
-                Text(
-                    "Gesammelte Nachrichten (${nachrichten.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                    Text(
+                        "Gesammelte Nachrichten (${sichtbar.size})" + if (neuGesamt > 0) " · ● $neuGesamt neu" else "",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (neuGesamt > 0) TextButton(onClick = { Gelesen.markiere(ctx, nachrichten) }) { Text("Alle als gelesen") }
+                }
             }
-            if (nachrichten.isEmpty()) item {
+            if (nachrichten.isEmpty()) item(key = "leer") {
                 Karte { Text("Noch keine Nachrichten. Sie erscheinen, sobald neue Benachrichtigungen eintreffen.") }
             } else item(key = "tipp_wisch") {
-                Text("Tipp: Chat nach rechts wischen = Chat samt Fotos löschen (Profilbilder bleiben). 🗑 oben 1 Sekunde halten = alle Chats löschen.", style = MaterialTheme.typography.bodySmall)
+                Text("Tipp: nach rechts wischen = löschen (Chat oder ganze App, Profilbilder bleiben). 🗑 oben 1 Sekunde halten = alles löschen.", style = MaterialTheme.typography.bodySmall)
             }
-            altTeil.forEach { (k, l) ->
-                item(key = k) { WischWeg(onWeg = { loeschen(k, l) }, text = "Chat & Fotos löschen", modifier = Modifier.animateItem()) { ChatKarte(k, l, fmt) } }
+            eintraege.forEach { en ->
+                when (en.art) {
+                    "app" -> {
+                        val t = appGruppen.first { it.first == en.app }
+                        val inhalt: @Composable (Modifier) -> Unit = { mod ->
+                            WischWeg(
+                                onWeg = { loeschen(t.second, "Alle ${en.app}-Chats gelöscht") },
+                                text = "Alle ${en.app}-Chats löschen",
+                                modifier = mod
+                            ) { AppKopf(en.app, t.second, t.third) }
+                        }
+                        // Offene Messenger-Gruppe: Kopf läuft oben mit
+                        if (ChatZustand.appOffen(en.app)) stickyHeader(key = en.key) { inhalt(Modifier) }
+                        else item(key = en.key) { inhalt(Modifier.animateItem()) }
+                    }
+                    "zu" -> {
+                        val c = en.chat!!
+                        item(key = en.key) {
+                            WischWeg(
+                                onWeg = { loeschen(listOf(c), "„${c.second.first().chat}“ gelöscht") },
+                                text = "Chat & Fotos löschen",
+                                modifier = Modifier.animateItem().padding(start = 10.dp)
+                            ) { ChatKarte(c.first, c.second, fmt) }
+                        }
+                    }
+                    "kopf" -> {
+                        val c = en.chat!!
+                        // Mitlaufende Kopfzeile: bleibt oben stehen, ▲ klappt jederzeit zu
+                        stickyHeader(key = en.key) {
+                            Box(Modifier.padding(start = 10.dp)) { ChatKarte(c.first, c.second, fmt, teil = "kopf", einklappen = einklappen) }
+                        }
+                    }
+                    "inhalt" -> {
+                        val c = en.chat!!
+                        item(key = en.key) {
+                            Box(Modifier.padding(start = 10.dp)) {
+                                ChatKarte(c.first, c.second, fmt, teil = "inhalt", einklappen = einklappen, naechster = naechster)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -12103,11 +12222,22 @@ fun SperrScreen(onZurueck: () -> Unit = {}, onEntsperren: () -> Unit) {
     }
 }
 
-/** Merkt sich, welche Chat-Karten aufgeklappt sind und was beim Öffnen noch ungelesen war (solange die App läuft). */
+/** Merkt sich offene Chats/Messenger-Gruppen und was beim Öffnen noch ungelesen war. */
 object ChatZustand {
     val offen = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
-    /** Gelesen-Marke vor dem Aufklappen – damit „Diesen Chat zusammenfassen“ trotzdem nur das Neue nimmt. */
+    /** Gelesen-Marke vor dem Aufklappen – zeigt im offenen Chat, was neu war, und fasst nur das zusammen. */
     val vorher = mutableMapOf<String, Long>()
+    /** Nach Einklappen / „Nächster ungelesener“: Ziel, zu dem die Liste springt. */
+    var springen by androidx.compose.runtime.mutableStateOf<String?>(null)
+
+    /** Offene Messenger-Gruppen (bleiben gespeichert). */
+    fun appOffen(app: String): Boolean = app in Einst.offeneApps.split('\u0001')
+
+    fun setzeAppOffen(app: String, auf: Boolean) {
+        val l = Einst.offeneApps.split('\u0001').filter { it.isNotBlank() }.toMutableSet()
+        if (auf) l += app else l -= app
+        Einst.offeneApps = l.joinToString("\u0001")
+    }
 }
 
 /** Erste aussagekräftige Zeile einer Zusammenfassung (für den eingeklappten Zustand). */
@@ -12133,43 +12263,99 @@ fun Klappknopf(offen: Boolean) {
     }
 }
 
-/** Einklappbare Chat-Karte: ungelesen hell, Fotos auch zugeklappt sichtbar, Zusammenfassung nur des Neuen. */
+/** Heller Hintergrund für Ungelesenes. */
 @Composable
-fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat, neuKarte: Boolean = false) {
+private fun hellFarbe() = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+    .compositeOver(Color.White.copy(alpha = 0.16f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHighest))
+
+/** Kopf einer Messenger-Gruppe (WhatsApp, Discord …): hell, solange darin ein Chat ungelesen ist. */
+@Composable
+fun AppKopf(app: String, chats: List<Pair<String, List<Msg>>>, neu: Int) {
+    val ctx = LocalContext.current
+    val offen = ChatZustand.appOffen(app)
+    val hell = neu > 0
+    val akzent = MaterialTheme.colorScheme.primary
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (hell) Modifier.border(2.dp, akzent, RoundedCornerShape(12.dp)) else Modifier),
+        colors = if (hell) CardDefaults.cardColors(containerColor = hellFarbe()) else CardDefaults.cardColors()
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { ChatZustand.setzeAppOffen(app, !offen) }
+                .padding(12.dp)
+        ) {
+            Box(
+                Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(quellFarbe(app)),
+                contentAlignment = Alignment.Center
+            ) { Text(app.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold) }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(app, style = MaterialTheme.typography.titleMedium, fontWeight = if (hell) FontWeight.ExtraBold else FontWeight.Bold)
+                Text(
+                    "${chats.size} Chat" + (if (chats.size == 1) "" else "s") + " · ${chats.sumOf { it.second.size }} Nachr.",
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+            if (hell) {
+                Abzeichen("● $neu neu", akzent, MaterialTheme.colorScheme.onPrimary)
+                Spacer(Modifier.width(6.dp))
+            }
+            if (offen && hell) {
+                TextButton(onClick = { Gelesen.markiere(ctx, chats.flatMap { it.second }) }) { Text("Gelesen") }
+            }
+            Klappknopf(offen)
+        }
+    }
+}
+
+/**
+ * Chat-Karte. [teil]: "ganz" = zugeklappte Karte, "kopf" = mitlaufende Kopfzeile eines offenen Chats,
+ * "inhalt" = Nachrichten, Antworten, Zusammenfassung und die Knöpfe ▲ Einklappen / Nächster ungelesener ▶.
+ */
+@Composable
+fun ChatKarte(
+    schluessel: String,
+    liste: List<Msg>,
+    fmt: SimpleDateFormat,
+    teil: String = "ganz",
+    einklappen: (String) -> Unit = {},
+    naechster: (String) -> Unit = {}
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val zustandKey = if (neuKarte) "neu:$schluessel" else schluessel
-    val offen = ChatZustand.offen[zustandKey] == true
     val neueste = liste.first()
     val avatar = liste.firstOrNull { it.avatar.isNotBlank() && it.sender != "Ich" }?.avatar ?: ""
     val neu = Gelesen.anzahl(ctx, liste)
+    // Was beim Aufklappen neu war (bleibt im offenen Chat markiert)
+    val marke = ChatZustand.vorher[schluessel] ?: Gelesen.bis(ctx, schluessel)
+    val neuSeit = liste.filter { it.ts > marke && it.sender != "Ich" }
     val fotos = liste.filter { it.bild.isNotBlank() && File(it.bild).exists() }
-    var ergebnis by remember(zustandKey) { mutableStateOf<Ergebnis?>(null) }
-    var laeuft by remember(zustandKey) { mutableStateOf(false) }
-    var fehler by remember(zustandKey) { mutableStateOf<String?>(null) }
+    var ergebnis by remember(schluessel) { mutableStateOf<Ergebnis?>(null) }
+    var laeuft by remember(schluessel) { mutableStateOf(false) }
+    var fehler by remember(schluessel) { mutableStateOf<String?>(null) }
     var gross by remember { mutableStateOf<String?>(null) }
 
-    fun umschalten() {
-        if (neuKarte) {
-            if (!offen) {
-                // Aufklappen = gelesen. Die alte Marke hält die Neu-Karte sichtbar, bis sie wieder zugeklappt wird.
-                ChatZustand.vorher[schluessel] = Gelesen.bis(ctx, schluessel)
-                Gelesen.markiere(ctx, liste)
-            } else {
-                ChatZustand.vorher.remove(schluessel)
-            }
-        }
-        ChatZustand.offen[zustandKey] = !offen
+    fun oeffnen() {
+        // Aufklappen = gelesen; die alte Marke zeigt im Chat weiter, was neu war
+        ChatZustand.vorher[schluessel] = Gelesen.bis(ctx, schluessel)
+        Gelesen.markiere(ctx, liste)
+        ChatZustand.offen[schluessel] = true
+        ChatZustand.springen = "kopf:$schluessel"
     }
 
-    /** Neu-Karte: nur die ungelesenen Nachrichten. Normale Karte: der ganze Chat. */
+    /** Waren beim Öffnen neue Nachrichten da, werden nur diese zusammengefasst – sonst der ganze Chat. */
     fun zusammenfassen() {
         val p = Einst.standard() ?: return
+        val auswahl = neuSeit.ifEmpty { liste }
         scope.launch {
             laeuft = true
             fehler = null
             try {
-                ergebnis = Ai.zusammenfassen(ctx, p, liste)
+                ergebnis = Ai.zusammenfassen(ctx, p, auswahl)
                 Gelesen.markiere(ctx, liste)
             } catch (e: Exception) {
                 fehler = if (e is AiFehler) "${e.code}: ${e.message}" else "E999: ${e.javaClass.simpleName}"
@@ -12180,72 +12366,77 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat, neuKa
         }
     }
 
-    // Ungelesen: deutlich heller, farbiger Balken links und Rand – gelesen: normal dunkel
-    val hell = neu > 0
+    val hell = teil == "ganz" && neu > 0
     val akzent = MaterialTheme.colorScheme.primary
+    val form = when (teil) {
+        "kopf" -> RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+        "inhalt" -> RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+        else -> RoundedCornerShape(12.dp)
+    }
     Card(
+        shape = form,
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (hell) Modifier.border(2.dp, akzent, RoundedCornerShape(12.dp)) else Modifier),
-        colors = if (hell) CardDefaults.cardColors(
-            containerColor = akzent.copy(alpha = 0.30f).compositeOver(Color.White.copy(alpha = 0.16f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHighest))
-        ) else CardDefaults.cardColors()
+            .then(if (hell) Modifier.border(2.dp, akzent, form) else Modifier),
+        colors = if (hell) CardDefaults.cardColors(containerColor = hellFarbe()) else CardDefaults.cardColors()
     ) {
         Column(
             Modifier
                 .then(if (hell) Modifier.drawBehind { drawRect(akzent, size = androidx.compose.ui.geometry.Size(6.dp.toPx(), size.height)) } else Modifier)
-                .padding(start = if (hell) 16.dp else 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+                .padding(start = if (hell) 16.dp else 12.dp, end = 12.dp, top = if (teil == "inhalt") 0.dp else 12.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { umschalten() }
-            ) {
-                Box(
-                    Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(quellFarbe(neueste.chat)),
-                    contentAlignment = Alignment.Center
+            if (teil != "inhalt") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { if (teil == "kopf") einklappen(schluessel) else oeffnen() }
                 ) {
-                    Text(neueste.chat.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
-                    if (avatar.isNotBlank()) {
-                        AsyncImage(
-                            model = File(avatar), contentDescription = null, contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                    Box(
+                        Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(quellFarbe(neueste.chat)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(neueste.chat.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
+                        if (avatar.isNotBlank()) {
+                            AsyncImage(
+                                model = File(avatar), contentDescription = null, contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                neueste.chat, style = MaterialTheme.typography.titleMedium,
+                                fontWeight = if (hell) FontWeight.ExtraBold else FontWeight.Bold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (hell) Abzeichen("● $neu neu", akzent, MaterialTheme.colorScheme.onPrimary)
+                            // ↩ = direkt antworten möglich, 💬 = Antwort über den Messenger
+                            Text(if (Antworten.direkt.containsKey(schluessel)) "↩" else "💬", style = MaterialTheme.typography.labelLarge)
+                        }
                         Text(
-                            neueste.chat, style = MaterialTheme.typography.titleMedium,
-                            fontWeight = if (hell) FontWeight.ExtraBold else FontWeight.Bold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                            "${liste.size} Nachr. · ${fmt.format(Date(neueste.ts))}",
+                            style = MaterialTheme.typography.labelSmall
                         )
-                        if (hell) Abzeichen("● $neu neu", akzent, MaterialTheme.colorScheme.onPrimary)
-                        // ↩ = direkt antworten möglich, 💬 = Antwort über den Messenger
-                        Text(if (Antworten.direkt.containsKey(schluessel)) "↩" else "💬", style = MaterialTheme.typography.labelLarge)
+                        if (teil == "ganz") {
+                            Text(
+                                (if (neueste.sender != neueste.chat) neueste.sender + ": " else "") + neueste.text,
+                                style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                fontWeight = if (hell) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
                     }
-                    Text(
-                        "${neueste.app} · ${liste.size} Nachr. · ${fmt.format(Date(neueste.ts))}",
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                    if (!offen) {
-                        Text(
-                            (if (neueste.sender != neueste.chat) neueste.sender + ": " else "") + neueste.text,
-                            style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            fontWeight = if (hell) FontWeight.SemiBold else FontWeight.Normal
-                        )
-                    }
+                    Klappknopf(teil == "kopf")
                 }
-                Klappknopf(offen)
             }
             // Fotos auch im zugeklappten Zustand
-            if (!offen && fotos.isNotEmpty()) {
+            if (teil == "ganz" && fotos.isNotEmpty()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     fotos.take(4).forEach { m ->
                         AsyncImage(
@@ -12259,10 +12450,23 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat, neuKa
                     if (fotos.size > 4) Text("+${fotos.size - 4}", style = MaterialTheme.typography.labelLarge)
                 }
             }
-            if (offen) {
+            if (teil == "inhalt") {
                 val gruppe = liste.map { it.sender }.distinct().size > 1
+                val ersteNeue = neuSeit.minByOrNull { it.ts }?.id
                 liste.take(30).reversed().forEach { m ->
+                    // Trennlinie wie bei WhatsApp vor der ersten neuen Nachricht
+                    if (m.id == ersteNeue) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            HorizontalDivider(Modifier.weight(1f), color = akzent)
+                            Text(
+                                "  ${neuSeit.size} ungelesene Nachricht" + (if (neuSeit.size == 1) "" else "en") + "  ",
+                                style = MaterialTheme.typography.labelMedium, color = akzent
+                            )
+                            HorizontalDivider(Modifier.weight(1f), color = akzent)
+                        }
+                    }
                     val ich = m.sender == "Ich"
+                    val istNeu = neuSeit.any { it.id == m.id }
                     Column(
                         Modifier.fillMaxWidth(),
                         horizontalAlignment = if (ich) Alignment.End else Alignment.Start
@@ -12271,7 +12475,13 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat, neuKa
                             Modifier
                                 .fillMaxWidth(0.85f)
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(if (ich) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)
+                                .background(
+                                    when {
+                                        ich -> MaterialTheme.colorScheme.primaryContainer
+                                        istNeu -> akzent.copy(alpha = 0.22f).compositeOver(MaterialTheme.colorScheme.surfaceVariant)
+                                        else -> MaterialTheme.colorScheme.surfaceVariant
+                                    }
+                                )
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -12298,7 +12508,7 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat, neuKa
                     Text(
                         when {
                             laeuft -> warteText("Wird zusammengefasst …")
-                            neuKarte -> "Neue Nachrichten zusammenfassen"
+                            neuSeit.isNotEmpty() -> "Neue Nachrichten zusammenfassen (${neuSeit.size})"
                             else -> "Diesen Chat zusammenfassen"
                         }
                     )
@@ -12314,12 +12524,20 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat, neuKa
                     )
                     TextAktionen(e.text, "Chat: " + neueste.chat)
                 }
+                // Unten: einklappen (Liste springt so, dass der nächste Chat direkt darunter steht) oder weiter
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { einklappen(schluessel) }, modifier = Modifier.weight(1f)) { Text("▲ Einklappen") }
+                    Button(onClick = { naechster(schluessel) }, modifier = Modifier.weight(1f)) { Text("Nächster ungelesener ▶", maxLines = 1) }
+                }
             }
         }
     }
     val g = gross
     if (g != null) BildVollbild(File(g).toURI().toString(), neueste.chat) { gross = null }
 }
+
+/** Ein Eintrag der Chat-Liste: Messenger-Kopf, zugeklappter Chat, Kopfzeile oder Inhalt eines offenen Chats. */
+data class ChatEintrag(val key: String, val art: String, val app: String, val chat: Pair<String, List<Msg>>? = null)
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Updater.kt")"
