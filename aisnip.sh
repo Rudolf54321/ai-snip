@@ -3266,36 +3266,42 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
     var seite by rememberSaveable { mutableStateOf("tabs") }
     var tab by rememberSaveable { mutableStateOf(AssistentErgebnis.zielTab ?: "chats") }
     var artikelUrl by rememberSaveable { mutableStateOf("") }
-    val unterseiten = listOf("profile", "apps", "aussehen", "entwickler", "ueber", "hilfe")
+    // Verlauf der geöffneten Seiten: Zurück führt immer dorthin, woher man kam
+    var stapel by rememberSaveable { mutableStateOf(listOf<String>()) }
 
     LaunchedEffect(schnell) {
         if (schnell) {
             seite = "tabs"
+            stapel = emptyList()
             tab = "chats"
         }
     }
     LaunchedEffect(startTab) {
         if (startTab != null) {
             seite = "tabs"
+            stapel = emptyList()
             tab = startTab
             startTabErledigt()
         }
     }
 
-    BackHandler(enabled = seite != "tabs" || tab != "chats") {
-        when {
-            seite in unterseiten -> seite = "einstellungen"
-            seite != "tabs" -> seite = "tabs"
-            else -> tab = "chats"
+    val oeffne: (String) -> Unit = {
+        if (it != seite) {
+            stapel = stapel + seite
+            seite = it
         }
     }
-    val oeffne: (String) -> Unit = { seite = it }
     val zeigeArtikel: (String) -> Unit = {
         artikelUrl = it
-        seite = "artikel"
+        oeffne("artikel")
     }
-    val zurEinst = { seite = "einstellungen" }
-    val zurueck = { seite = "tabs" }
+    val zurueck: () -> Unit = {
+        seite = stapel.lastOrNull() ?: "tabs"
+        stapel = stapel.dropLast(1)
+    }
+    BackHandler(enabled = seite != "tabs" || tab != "chats") {
+        if (seite != "tabs") zurueck() else tab = "chats"
+    }
 
     // Scrollpositionen bleiben erhalten, solange die App läuft
     val chatsState = rememberLazyListState()
@@ -3311,12 +3317,12 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
     Box(Modifier.fillMaxSize().wischenErkennen()) {
         when (seite) {
             "einstellungen" -> EinstellungenScreen(onBack = zurueck, oeffne = oeffne, scroll = sc("einst"))
-            "profile" -> ProfileScreen(onBack = zurEinst, scroll = sc("profile"))
-            "apps" -> AppsScreen(onBack = zurEinst, scroll = sc("apps"))
-            "aussehen" -> AussehenScreen(onBack = zurEinst, scroll = sc("aussehen"))
-            "entwickler" -> EntwicklerScreen(onBack = zurEinst, scroll = sc("entwickler"))
-            "ueber" -> UeberScreen(onBack = zurEinst, scroll = sc("ueber"))
-            "hilfe" -> HilfeScreen(onBack = zurEinst, scroll = sc("hilfe"))
+            "profile" -> ProfileScreen(onBack = zurueck, scroll = sc("profile"))
+            "apps" -> AppsScreen(onBack = zurueck, scroll = sc("apps"))
+            "aussehen" -> AussehenScreen(onBack = zurueck, scroll = sc("aussehen"))
+            "entwickler" -> EntwicklerScreen(onBack = zurueck, scroll = sc("entwickler"))
+            "ueber" -> UeberScreen(onBack = zurueck, scroll = sc("ueber"))
+            "hilfe" -> HilfeScreen(onBack = zurueck, scroll = sc("hilfe"))
             "quellen" -> QuellenScreen(onBack = zurueck, scroll = sc("quellen"))
             "artikel" -> ArtikelAnsicht(url = artikelUrl, text = null, imFenster = false, onSchliessen = zurueck)
             else -> {
