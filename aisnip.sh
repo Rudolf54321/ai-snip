@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 2.5 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 2.6 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,22 +8,21 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
-## Neu in AI Snip 2.5
+## Neu in AI Snip 2.6
 
-- 🏷 **Themen-Filter:** zweite Leiste unter Alle/Regionen – Politik, Wirtschaft, Sport, Soziales, Wissen & Technik, Kultur, Panorama, Gesundheit (mit Anzahl, Mehrfachauswahl, je Reiter). Einordnung über Rubrik → Adresse → KI. Unter ⚙ sortieren, ausblenden, eigene Themen.
-- 📰 **Gleiche Meldung = eine Karte:** „3 Quellen · vergleichen“ zeigt alle Berichte und vergleicht sie per KI.
-- ☀️ **Morgen-Briefing:** Top 5 aus Feed & Region plus Chats zur gewählten Uhrzeit – auch zum Vorlesen.
-- 🔍 **Suche** in Feed, Gemerkt und Verlauf.
-- 📴 **Offline lesen:** Gemerkte Artikel werden mit Text gespeichert.
-- 🧩 **Widget:** Schlagzeilen zu deinen Stichwörtern + ungelesene Chats.
-- 🖼 **Ersatzbilder:** Seiten, die Bilder sperren (z. B. BILD), liefern ihr Foto über den unsichtbaren Browser. Schalter „Ersatzbilder nur im WLAN“ (aus).
-- ⟳ **Ladeanzeige** schmal und halbtransparent direkt unter der Uhr.
-- 🛟 **Absturzbericht** zum Kopieren beim nächsten Start und **wöchentliche Sicherung** in Downloads (ohne API-Keys).
+- 🗂 **Keine doppelten Chats mehr:** WhatsApp-Gruppen mit „(9 Nachrichten)“ im Namen werden zu einer Karte zusammengeführt – auch die vorhandenen.
+- 🚫 **System-Meldungen ausgefiltert** („Überprüfe auf neue Nachrichten“, „WhatsApp Web ist aktiv“ …).
+- ✓ **Aufklappen = gelesen:** Chat wird blass, rutscht nach unten, die Android-Benachrichtigung verschwindet.
+- 🧹 **Gelesene Chats löschen:** Sofort, nach 24 h (Standard), 3 Tagen oder Nie – Einstellungen → Speicher.
+- 👁 **Optional auch im Messenger gelesen** (blaue Haken) – pro App unter Apps & Chats.
+- ⌨️ **Tastatur verdeckt das Antwortfeld nicht mehr.**
+- 🎨 **Kräftigere Akzente** – auch bei blassen Samsung-Farben gut erkennbar.
+- 🪄 **Titelleiste gleitet ohne Ruckeln weg** – die Karten bleiben ruhig stehen.
 AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-2.5
+2.6
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1503,6 +1502,11 @@ class App : Application() {
             standard?.uncaughtException(t, e)
         }
         Offline.nachholen()
+        // 2.6: doppelte „(9 Nachrichten)“-Chats zusammenführen, gelesene Chats aufräumen
+        Thread {
+            ChatPflege.bereinigen(this)
+            ChatPflege.aufraeumen(this)
+        }.start()
         Sicherung.planen(this)
         Briefing.planen(this)
     }
@@ -2823,6 +2827,169 @@ object ChatBilder {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Chats.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Chats.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.app.Notification
+import android.content.ContentValues
+import android.content.Context
+import androidx.core.app.NotificationCompat
+import java.io.File
+
+/** Chat-Namen vereinheitlichen und System-Meldungen der Messenger erkennen. */
+object ChatName {
+    private val I = RegexOption.IGNORE_CASE
+
+    // WhatsApp hängt bei Gruppen die Anzahl an: „Beilroder Fanclub (9 Nachrichten)“ → „Beilroder Fanclub“
+    private val ZAEHLER = listOf(
+        Regex("""\s*\(\s*\d+\s+(neue\s+|new\s+)?(nachrichten|nachricht|messages?|mensajes?|messaggi|messaggio|mensagens?|berichten|bericht|messages non lus)\s*\)\s*$""", I),
+        Regex("""\s*[:·–-]\s*\d+\s+(neue\s+|new\s+)?(nachrichten|nachricht|messages?)\s*$""", I)
+    )
+
+    fun normal(chat: String): String {
+        var c = chat.trim()
+        for (r in ZAEHLER) c = r.replace(c, "")
+        return c.trim().ifBlank { chat.trim() }
+    }
+
+    // Immer System-Meldung (ganze Zeile)
+    private val SYSTEM = listOf(
+        """überprüfe auf neue nachrichten""", """suche nach neuen nachrichten""", """nach neuen nachrichten suchen""",
+        """checking for new messages""", """nachrichten werden (gesucht|abgerufen|geladen|synchronisiert)""",
+        """whatsapp web (ist|is) (gerade |currently )?(aktiv|active)""", """\d+ neue nachrichten?( (aus|in|von) \d+ chats?)?""",
+        """\d+ nachrichten? (aus|in|von) \d+ chats?""", """\d+ (new )?messages? (from|in) \d+ chats?""",
+        """nachricht wird gesendet""", """medien werden (gesendet|hochgeladen)""", """sending (media|message)s?"""
+    ).map { Regex("^\\s*$it\\s*[.…!]*\\s*$", I) }
+
+    // Nur, wenn der „Chat“ die App selbst ist (z. B. Titel „WhatsApp“)
+    private val SYSTEM_APP = listOf(
+        "backup", "sicherung", "anruf", "call", "verbind", "connect", "aktualis", "update", "speicher", "storage", "verschlüssel"
+    )
+
+    fun istSystem(app: String, chat: String, text: String): Boolean {
+        val t = text.trim()
+        if (SYSTEM.any { it.matches(t) }) return true
+        if (chat.equals(app, true) || chat.isBlank()) {
+            val k = t.lowercase()
+            if (SYSTEM_APP.any { k.contains(it) }) return true
+        }
+        return false
+    }
+
+    /** Benachrichtigungs-Arten, die nie Chat-Nachrichten sind. */
+    private val KEINE_CHATS = setOf(
+        Notification.CATEGORY_SERVICE, Notification.CATEGORY_PROGRESS, Notification.CATEGORY_SYSTEM,
+        Notification.CATEGORY_STATUS, Notification.CATEGORY_TRANSPORT, Notification.CATEGORY_NAVIGATION,
+        Notification.CATEGORY_STOPWATCH, Notification.CATEGORY_WORKOUT, Notification.CATEGORY_LOCATION_SHARING
+    )
+
+    fun keinChat(n: Notification): Boolean = n.category in KEINE_CHATS
+}
+
+/** Pflege der Chat-Liste: Altlasten zusammenführen, gelesene Chats aufräumen, Benachrichtigungen mitnehmen. */
+object ChatPflege {
+
+    /** Einmal pro Version: „(9 Nachrichten)“-Duplikate zusammenführen, System-Meldungen und doppelte Nachrichten entfernen. */
+    fun bereinigen(ctx: Context) {
+        if (Einst.chatsBereinigt == BuildConfig.VERSION_NAME) return
+        try {
+            val db = Db.get(ctx).writableDatabase
+            val umbenannt = mutableListOf<Pair<String, String>>()   // alter → neuer Gelesen-Schlüssel
+            db.beginTransaction()
+            try {
+                val paare = mutableListOf<Triple<String, String, String>>()
+                db.rawQuery("SELECT DISTINCT pkg, app, chat FROM msg", null).use { c ->
+                    while (c.moveToNext()) paare += Triple(c.getString(0), c.getString(1), c.getString(2))
+                }
+                for ((pkg, app, chat) in paare) {
+                    val n = ChatName.normal(chat)
+                    if (n != chat) {
+                        db.update("msg", ContentValues().apply { put("chat", n) }, "pkg = ? AND chat = ?", arrayOf(pkg, chat))
+                        umbenannt += "$app · $chat" to "$app · $n"
+                    }
+                }
+                val weg = mutableListOf<Long>()
+                db.rawQuery("SELECT id, app, chat, text FROM msg", null).use { c ->
+                    while (c.moveToNext()) {
+                        if (ChatName.istSystem(c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "")) weg += c.getLong(0)
+                    }
+                }
+                weg.chunked(200).forEach { teil -> db.execSQL("DELETE FROM msg WHERE id IN (${teil.joinToString(",")})") }
+                // Doppelte (gleicher Chat, Absender, Text, Zeit) – die Nachricht mit Foto bleibt
+                db.execSQL(
+                    "DELETE FROM msg WHERE EXISTS (SELECT 1 FROM msg o WHERE o.pkg = msg.pkg AND o.chat = msg.chat " +
+                        "AND o.sender = msg.sender AND o.text = msg.text AND o.ts = msg.ts AND o.id != msg.id AND " +
+                        "((IFNULL(o.bild, '') != '' AND IFNULL(msg.bild, '') = '') OR " +
+                        "((IFNULL(o.bild, '') != '') = (IFNULL(msg.bild, '') != '') AND o.id < msg.id)))"
+                )
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            umbenannt.forEach { (alt, neu) -> Gelesen.umbenennen(ctx, alt, neu) }
+            Einst.chatsBereinigt = BuildConfig.VERSION_NAME
+            if (umbenannt.isNotEmpty()) Live.rev++
+        } catch (e: Exception) {
+            DevLog.log("E130", "Chats bereinigen fehlgeschlagen", e)
+        }
+    }
+
+    /** Gelesene Chats nach der eingestellten Zeit löschen (Profilbilder bleiben, offene Chats nie). */
+    fun aufraeumen(ctx: Context) {
+        val std = Einst.gelesenLoeschen
+        if (std < 0) return
+        try {
+            val grenze = System.currentTimeMillis() - std * 3_600_000L
+            val db = Db.get(ctx)
+            var geloescht = false
+            db.nachrichten().groupBy { Gelesen.schluessel(it) }.forEach { (k, l) ->
+                if (ChatZustand.offen[k] == true) return@forEach
+                val gelesen = l.none { Gelesen.istNeu(ctx, it) }
+                if (gelesen && l.maxOf { it.ts } <= grenze) {
+                    db.chatLoeschen(l[0].app, l[0].chat).forEach { File(it).delete() }
+                    geloescht = true
+                }
+            }
+            if (geloescht) {
+                ChatBilder.aufraeumen(ctx)
+                Live.rev++
+            }
+        } catch (e: Exception) {
+            DevLog.log("E131", "Gelesene Chats aufräumen fehlgeschlagen", e)
+        }
+    }
+
+    fun syncAn(pkg: String): Boolean = pkg in Einst.gelesenSync.split("|")
+
+    fun setzeSync(pkg: String, an: Boolean) {
+        val l = Einst.gelesenSync.split("|").filter { it.isNotBlank() }.toMutableSet()
+        if (an) l += pkg else l -= pkg
+        Einst.gelesenSync = l.joinToString("|")
+    }
+
+    /**
+     * Chat wurde aufgeklappt bzw. als gelesen markiert: Android-Benachrichtigung entfernen und –
+     * falls für die App eingeschaltet – auch im Messenger „als gelesen“ markieren.
+     * [chat] = null: alle Chats dieser App.
+     */
+    fun gelesen(ctx: Context, app: String, chat: String?, pkg: String?) {
+        if (pkg != null && syncAn(pkg)) {
+            if (chat != null) Antworten.alsGelesen(ctx, "$app · $chat")
+            else Antworten.gelesen.keys.filter { it.startsWith("$app · ") }.forEach { Antworten.alsGelesen(ctx, it) }
+        }
+        if (Einst.benachrichtigungWeg) Listener.wegwischen(app, chat)
+    }
+
+    /** Für eine Liste von Nachrichten (ein Chat oder mehrere) – je Chat einmal. */
+    fun gelesen(ctx: Context, liste: List<Msg>) {
+        liste.groupBy { it.app to it.chat }.keys.forEach { (app, chat) ->
+            gelesen(ctx, app, chat, liste.firstOrNull { it.app == app }?.pkg)
+        }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Db.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Db.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -3690,6 +3857,15 @@ object Einst {
     var feedWahl by StrP("feed_wahl", "")
     /** Google-Links nur im WLAN auflösen (Bilder & Zusammenfassung für Google-Artikel). */
     var googleNurWlan by BoolP("google_wlan", false)
+
+    // 2.6: Gelesene Chats
+    /** Stunden, nach denen gelesene Chats gelöscht werden: -1 = nie, 0 = sofort nach dem Zuklappen. */
+    var gelesenLoeschen by IntP("gelesen_loeschen", 24)
+    /** Beim Aufklappen die Android-Benachrichtigung des Chats entfernen. */
+    var benachrichtigungWeg by BoolP("benachrichtigung_weg", true)
+    /** Apps, in denen Aufklappen auch im Messenger „als gelesen“ markiert (Paketnamen, | getrennt). */
+    var gelesenSync by StrP("gelesen_sync", "")
+    var chatsBereinigt by StrP("chats_bereinigt", "")
 
     // 2.5: Themen-Filter
     var themenReihe by StrP("themen_reihe", "")
@@ -4801,6 +4977,14 @@ object Gelesen {
 
     fun anzahl(ctx: Context, liste: List<Msg>): Int = liste.count { istNeu(ctx, it) }
 
+    /** Chat wurde umbenannt (z. B. „(9 Nachrichten)“ entfernt): Gelesen-Marke übernehmen. */
+    fun umbenennen(ctx: Context, alt: String, neu: String) {
+        val sp = p(ctx)
+        val a = sp.getLong(alt, 0L)
+        if (a > sp.getLong(neu, 0L)) sp.edit().putLong(neu, a).remove(alt).apply() else sp.edit().remove(alt).apply()
+        rev++
+    }
+
     /** Markiert die Nachrichten (pro Chat bis zur neuesten) als gelesen. */
     fun markiere(ctx: Context, liste: List<Msg>) {
         if (liste.isEmpty()) return
@@ -5236,9 +5420,62 @@ import androidx.core.app.NotificationCompat
 
 class Listener : NotificationListenerService() {
 
+    companion object {
+        /** Laufender Dienst – zum Wegwischen von Benachrichtigungen. */
+        @Volatile
+        var instanz: Listener? = null
+
+        /**
+         * Entfernt die Android-Benachrichtigungen eines Chats ([chat] = null: alle der App).
+         * Bleibt von der App nichts übrig, verschwindet auch die Sammel-Benachrichtigung.
+         */
+        fun wegwischen(app: String, chat: String?) {
+            val l = instanz ?: return
+            try {
+                val alle = l.activeNotifications ?: return
+                val vonApp = alle.filter { l.label(it.packageName) == app }
+                if (vonApp.isEmpty()) return
+                val einzeln = vonApp.filter { (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0 }
+                val treffer = if (chat == null) vonApp else einzeln.filter { sbn ->
+                    val n = sbn.notification
+                    val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
+                    val titel = style?.conversationTitle?.toString() ?: n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+                    ChatName.normal(titel) == chat
+                }
+                treffer.forEach { l.cancelNotification(it.key) }
+                if (chat != null && treffer.isNotEmpty() && einzeln.all { it in treffer }) {
+                    vonApp.filter { it !in treffer }.forEach { l.cancelNotification(it.key) }
+                }
+            } catch (e: Exception) {
+                DevLog.log("E132", "Benachrichtigung nicht entfernt", e)
+            }
+        }
+    }
+
+    private val labels = mutableMapOf<String, String>()
+
+    fun label(pkg: String): String = labels.getOrPut(pkg) {
+        try {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+        } catch (_: Exception) {
+            pkg
+        }
+    }
+
+    override fun onListenerDisconnected() {
+        instanz = null
+        super.onListenerDisconnected()
+    }
+
+    override fun onDestroy() {
+        if (instanz === this) instanz = null
+        super.onDestroy()
+    }
+
     /** Nach einem Neustart/Update: Benachrichtigungen, die noch da sind, erneut lesen – so ist ↩ wieder möglich. */
     override fun onListenerConnected() {
         super.onListenerConnected()
+        instanz = this
         try {
             activeNotifications?.forEach {
                 try {
@@ -5264,13 +5501,11 @@ class Listener : NotificationListenerService() {
         if (pkg == packageName || sbn.isOngoing) return
         val n = sbn.notification
         if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        // System-Meldungen (Synchronisieren, Hochladen, Anrufe …) sind keine Chats
+        if (ChatName.keinChat(n)) return
 
         val db = Db.get(this)
-        val label = try {
-            packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
-        } catch (_: Exception) {
-            pkg
-        }
+        val label = label(pkg)
         db.appGesehen(pkg, label, pkg in Bekannt.MESSENGER)
         if (!db.appEnabled(pkg)) return
 
@@ -5282,11 +5517,12 @@ class Listener : NotificationListenerService() {
         val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
         var letzterChat: String? = null
         if (style != null && style.messages.isNotEmpty()) {
-            val chat = style.conversationTitle?.toString() ?: titel ?: label
+            val chat = ChatName.normal(style.conversationTitle?.toString() ?: titel ?: label)
             if ("$pkg|$chat" in excl) return
             letzterChat = chat
             for (m in style.messages) {
                 val text = m.text?.toString() ?: (if (m.dataUri != null) "📷 Foto" else continue)
+                if (ChatName.istSystem(label, chat, text)) continue
                 val sender = m.person?.name?.toString() ?: "Ich"
                 val schluessel = "$pkg|$chat|$sender|$text|${m.timestamp}"
                 val bild = ChatBilder.ausUri(this, m.dataUri, m.dataMimeType, "b_" + sha(schluessel).take(16)) ?: ""
@@ -5295,11 +5531,12 @@ class Listener : NotificationListenerService() {
                 if (db.insertMsg(msg, schluessel)) neu = true
             }
         } else {
-            val chat = titel ?: return
+            val chat = ChatName.normal(titel ?: return)
             if ("$pkg|$chat" in excl) return
-            letzterChat = chat
             val text = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT)
                 ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString() ?: return
+            if (ChatName.istSystem(label, chat, text)) return
+            letzterChat = chat
             val avatar = ChatBilder.avatarAusIcon(this, n.getLargeIcon(), "$pkg|$chat")
             val msg = Msg(pkg = pkg, app = label, chat = chat, sender = chat, text = text, ts = sbn.postTime, avatar = avatar)
             if (db.insertMsg(msg, "$pkg|$chat|$text|${sbn.postTime / 600_000}")) neu = true
@@ -5348,6 +5585,7 @@ class Listener : NotificationListenerService() {
         if (neu) {
             db.loescheAelter(System.currentTimeMillis() - Einst.loeschTage * 86_400_000L)
             ChatBilder.aufraeumen(this)
+            ChatPflege.aufraeumen(this)
             Live.rev++
             SnipWidget.auffrischen(this)
         }
@@ -5436,6 +5674,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.ime
 
 class MainActivity : FragmentActivity() {
 
@@ -5702,9 +5943,11 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                         else -> StartScreen(schnell, schnellErledigt, oeffne, chatsState)
                     }
                 }
+                // Tastatur offen: Inhalt endet über der Tastatur, die Reiter-Leiste macht Platz
+                val tastaturOffen = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(LocalDensity.current) > 0
                 if (istBreit()) {
                     // Querformat: schmale Leiste rechts, nur Symbole – mehr Platz für den Inhalt
-                    Row(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxSize().imePadding()) {
                         Box(
                             Modifier
                                 .weight(1f)
@@ -5714,9 +5957,9 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                         SchmaleLeiste(reiter, tab, antippen, oeffne, zaehler)
                     }
                 } else {
-                    Column(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize().imePadding()) {
                         Box(Modifier.weight(1f)) { inhalt() }
-                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)) {
+                        if (!tastaturOffen) NavigationBar(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)) {
                             reiter.forEach { (k, name, icon) ->
                                 NavigationBarItem(
                                     selected = tab == k,
@@ -8013,6 +8256,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import java.io.File
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.imePadding
 
 val AKZENTE = listOf(
     0xFF6750A4, 0xFF1E88E5, 0xFF00897B, 0xFF43A047, 0xFFF4511E, 0xFFE53935, 0xFFD81B60, 0xFF546E7A
@@ -8070,7 +8316,8 @@ fun abgestimmt(akzent: Color, dunkel: Boolean): ColorScheme {
     val h3 = h - 60f
     return if (dunkel) {
         darkColorScheme(
-            primary = ausHsl(h, s * 0.55f, 0.66f), onPrimary = ausHsl(h, 0.35f, 0.12f),
+            // Kräftiger Akzent: hebt sich auch bei blassen Systemfarben (z. B. Samsung) klar von den Karten ab
+            primary = ausHsl(h, (s * 0.8f).coerceIn(0.5f, 0.9f), 0.68f), onPrimary = ausHsl(h, 0.35f, 0.10f),
             primaryContainer = ausHsl(h, s * 0.45f, 0.21f), onPrimaryContainer = ausHsl(h, 0.45f, 0.88f),
             secondary = ausHsl(h2, s * 0.45f, 0.66f), onSecondary = ausHsl(h2, 0.35f, 0.12f),
             secondaryContainer = ausHsl(h2, s * 0.40f, 0.19f), onSecondaryContainer = ausHsl(h2, 0.40f, 0.88f),
@@ -8270,6 +8517,7 @@ fun Seite(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(pad)
+                .imePadding()
                 .verticalScroll(scroll)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -8389,14 +8637,11 @@ fun TabGeruest(
         snackbarHost = { if (hinweis != null) androidx.compose.material3.SnackbarHost(hinweis) },
         containerColor = Color.Transparent,
         contentColor = textFarbe(),
-        contentWindowInsets = WindowInsets.statusBars,
-        topBar = {
-            androidx.compose.animation.AnimatedVisibility(
-                visible = leisteZeigen,
-                enter = androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn(),
-                exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut()
-            ) {
-            Column {
+        contentWindowInsets = WindowInsets.statusBars
+    ) { pad ->
+        LeisteUeberInhalt(
+            zeigen = leisteZeigen,
+            leiste = {
                 TopAppBar(
                     title = { Text(titel) },
                     colors = leisteFarben(),
@@ -8409,9 +8654,48 @@ fun TabGeruest(
                 )
                 UpdateLeiste()
             }
-            }
-        }
-    ) { pad -> inhalt(pad) }
+        ) { inhalt(pad) }
+    }
+}
+
+/** Platz, den die Titelleiste über der Liste braucht (ohne Statusleiste) – als contentPadding oben einrechnen. */
+val LocalLeisteFrei = androidx.compose.runtime.compositionLocalOf { 0.dp }
+
+/** Wie viel der Leiste gerade sichtbar ist (für schwebende Knöpfe unter der Leiste). */
+val LocalLeisteJetzt = androidx.compose.runtime.compositionLocalOf { 0.dp }
+
+/**
+ * Titelleiste liegt ÜBER der Liste und gleitet beim Scrollen nur nach oben weg.
+ * Die Liste darunter ändert dabei ihre Lage nicht – kein Ruckeln.
+ */
+@Composable
+fun LeisteUeberInhalt(
+    zeigen: Boolean,
+    leiste: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+    inhalt: @Composable () -> Unit
+) {
+    var hoehe by remember { mutableIntStateOf(0) }
+    val anteil by androidx.compose.animation.core.animateFloatAsState(
+        if (zeigen) 1f else 0f, androidx.compose.animation.core.tween(220), label = "leiste"
+    )
+    val dichte = LocalDensity.current
+    val status = WindowInsets.statusBars.getTop(dichte)
+    val frei = with(dichte) { (hoehe - status).coerceAtLeast(0).toDp() }
+    Box(Modifier.fillMaxSize()) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalLeisteFrei provides frei,
+            LocalLeisteJetzt provides frei * anteil
+        ) { inhalt() }
+        Column(
+            Modifier.fillMaxWidth()
+                .onSizeChanged { hoehe = it.height }
+                .graphicsLayer {
+                    translationY = -hoehe * (1f - anteil)
+                    alpha = anteil
+                },
+            content = leiste
+        )
+    }
 }
 
 /** Lesezeit, Vorlesen, Kopieren und Teilen für einen Text. Die Vorlese-Leiste erscheint unten angeheftet. */
@@ -8889,6 +9173,8 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiAntwort.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiAntwort.kt' <<'AISNIP_EOF'
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.mishkarockheart.aisnip
 
 import android.widget.Toast
@@ -8940,6 +9226,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.emoji2.emojipicker.EmojiPickerView
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.WindowInsets
 
 /**
  * Eingabefeld wie bei WhatsApp: 😊 links tauscht die Tastatur gegen alle Emojis (zuletzt benutzte oben,
@@ -8968,8 +9258,18 @@ fun AntwortFeld(
     val gedrueckt by quelle.collectIsPressedAsState()
     LaunchedEffect(gedrueckt) { if (gedrueckt) emojis = false }
     BackHandler(enabled = emojis) { emojis = false }
+    // Beim Tippen ins Feld: Feld samt Senden über die Tastatur schieben
+    val sichtbar = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    var hatFokus by remember { mutableStateOf(false) }
+    val tastaturHoehe = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)
+    LaunchedEffect(hatFokus, tastaturHoehe, emojis) {
+        if (hatFokus || emojis) {
+            kotlinx.coroutines.delay(150)
+            sichtbar.bringIntoView()
+        }
+    }
 
-    Column(modifier) {
+    Column(modifier.bringIntoViewRequester(sichtbar)) {
         OutlinedTextField(
             value = wert,
             onValueChange = {
@@ -8998,7 +9298,7 @@ fun AntwortFeld(
             },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { if (sendenAktiv) onSenden() }),
-            modifier = Modifier.fillMaxWidth().focusRequester(fokus)
+            modifier = Modifier.fillMaxWidth().focusRequester(fokus).onFocusChanged { hatFokus = it.isFocused }
         )
         if (emojis) {
             // Farben passend zum App-Akzent; Scrollen der Emoji-Liste innerhalb der scrollenden Seite
@@ -9943,6 +10243,13 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: Sc
                 if (n != null) Einst.loeschTage = n.coerceIn(1, 365)
             }
             Text("Gespeicherte Nachrichten: $anzahl", style = MaterialTheme.typography.bodySmall)
+            Text("Gelesene Chats löschen", style = MaterialTheme.typography.labelLarge)
+            Chips(
+                listOf("0" to "Sofort", "24" to "Nach 24 h", "72" to "Nach 3 Tagen", "-1" to "Nie"),
+                Einst.gelesenLoeschen.toString()
+            ) { Einst.gelesenLoeschen = it.toInt() }
+            Text("„Sofort“ = nach dem Zuklappen. Offene Chats und Profilbilder bleiben.", style = MaterialTheme.typography.bodySmall)
+            Schalter("Beim Öffnen die Android-Benachrichtigung entfernen", Einst.benachrichtigungWeg) { Einst.benachrichtigungWeg = it }
         }
 
         Karte("Sicherheit") {
@@ -10546,6 +10853,19 @@ fun AppsScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState()) 
                 }
             }
         }
+        // Aufklappen in AI Snip = auch im Messenger gelesen (blaue Haken)
+        if (messenger.isNotEmpty()) {
+            Karte("✓ Auch im Messenger als gelesen") {
+                Text(
+                    "Klappst du einen Chat in AI Snip auf, gilt er auch in der App als gelesen – der Absender sieht dann die Lesebestätigung (blaue Haken). " +
+                        "Klappt nur, solange die Benachrichtigung noch da ist.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                messenger.forEach { a ->
+                    Schalter(a.label, ChatPflege.syncAn(a.pkg)) { ChatPflege.setzeSync(a.pkg, it) }
+                }
+            }
+        }
         apps.forEach { a ->
             Karte {
                 Schalter(a.label, a.enabled) { db.setAppEnabled(a.pkg, it) }
@@ -10647,6 +10967,9 @@ fun AussehenScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState
 val FEHLERCODES = listOf(
     "E100" to "Zugriff auf Benachrichtigungen fehlt",
     "E110" to "Benachrichtigung konnte nicht gelesen werden",
+    "E130" to "Doppelte Chats zusammenführen fehlgeschlagen",
+    "E131" to "Gelesene Chats aufräumen fehlgeschlagen",
+    "E132" to "Android-Benachrichtigung konnte nicht entfernt werden",
     "E200" to "Kein API-Key hinterlegt",
     "E201" to "API-Key ungültig",
     "E202" to "Anfrage- oder Tageslimit / kein Guthaben – AI Snip wartet automatisch oder wechselt zum Ausweich-Anbieter",
@@ -11086,7 +11409,11 @@ val HILFE = listOf(
         "Der Zähler am Symbol „Chats“ zeigt, wie viele Nachrichten neu sind.",
         "Fotos aus Chats siehst du schon auf der zugeklappten Karte – antippen vergrößert sie.",
         "In einer Neu-Karte fasst „Neue Nachrichten zusammenfassen“ nur das Ungelesene zusammen, in der normalen Karte „Diesen Chat zusammenfassen“ den ganzen Chat. Die Zusammenfassung oben lässt sich mit dem Pfeil einklappen.",
-        "Welche Apps und Chats gesammelt werden, stellst du unter Einstellungen → Apps & Chats ein."
+        "Welche Apps und Chats gesammelt werden, stellst du unter Einstellungen → Apps & Chats ein.",
+        "Eine Karte pro Messenger, eine pro Chat. Aufklappen = gelesen: der Chat wird blass, rutscht nach unten, und seine Android-Benachrichtigung verschwindet (abschaltbar unter Einstellungen → Speicher).",
+        "Gelesene Chats löschen: Sofort, nach 24 h (Standard), nach 3 Tagen oder Nie – Einstellungen → Speicher. Offene Chats und Profilbilder bleiben.",
+        "Auch im Messenger als gelesen markieren (blaue Haken): Einstellungen → Apps & Chats, pro App. Standard aus.",
+        "Beim Tippen einer Antwort rückt das Feld über die Tastatur, die Reiter unten machen solange Platz."
     ),
     "Antworten aus AI Snip" to listOf(
         "Chat aufklappen → unten „Antwort …“ eintippen und senden. ↩ an der Karte = die Antwort geht direkt raus (über das Antwortfeld der Benachrichtigung, wie bei einer Smartwatch).",
@@ -11988,10 +12315,19 @@ fun NewsScreen(
         }
     ) { pad ->
         Box(Modifier.fillMaxSize()) {
+        val ziehen = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
+        val leisteJetzt = LocalLeisteJetzt.current
         PullToRefreshBox(
             isRefreshing = laedt,
             onRefresh = { neuLaden() },
-            modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding())
+            modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
+            state = ziehen,
+            indicator = {
+                androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
+                    state = ziehen, isRefreshing = laedt,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = leisteJetzt)
+                )
+            }
         ) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
             val kartenHoehe = maxHeight - 16.dp
@@ -12000,7 +12336,7 @@ fun NewsScreen(
                 columns = GridCells.Fixed(spalten),
                 modifier = Modifier.fillMaxSize(),
                 flingBehavior = if (quer) einrasten else ScrollableDefaults.flingBehavior(),
-                contentPadding = PaddingValues(start = rand, end = rand, top = 4.dp, bottom = if (quer) 8.dp else untenFrei()),
+                contentPadding = PaddingValues(start = rand, end = rand, top = 4.dp + LocalLeisteFrei.current, bottom = if (quer) 8.dp else untenFrei()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -12096,7 +12432,7 @@ fun NewsScreen(
             }
             }
             // Abo-Warteschlange
-            AboLeiste(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp))
+            AboLeiste(Modifier.align(Alignment.TopEnd).padding(top = 8.dp + leisteJetzt, end = 8.dp))
             if (neueOben > 0 && gridState.firstVisibleItemIndex > 0) {
                 val hoch: () -> Unit = {
                     neueOben = 0
@@ -12392,7 +12728,7 @@ fun GemerktScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = untenFrei()),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp + LocalLeisteFrei.current, bottom = untenFrei()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
@@ -12467,7 +12803,7 @@ fun VerlaufScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberL
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = untenFrei()),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp + LocalLeisteFrei.current, bottom = untenFrei()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (liste.isEmpty()) item {
@@ -13118,6 +13454,7 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.compose.ui.draw.alpha
 
 @Composable
 fun StartScreen(
@@ -13166,6 +13503,7 @@ fun StartScreen(
                 ergebnis = Ai.zusammenfassen(ctx, p, liste, kurz = true, gesamt = true)
                 Einst.chatZfOffen = true
                 Gelesen.markiere(ctx, liste)
+                ChatPflege.gelesen(ctx, liste)
             } catch (e: AiFehler) {
                 fehler = "${e.code}: ${e.message}"
                 DevLog.log(e.code, e.message ?: "")
@@ -13204,6 +13542,12 @@ fun StartScreen(
                 Live.rev++
             }
         }
+    }
+
+    // Gelesene Chats nach der eingestellten Zeit löschen (auch direkt nach dem Zuklappen bei „Sofort“)
+    val offeneChats = ChatZustand.offen.count { it.value }
+    LaunchedEffect(offeneChats, rev) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ChatPflege.aufraeumen(ctx) }
     }
 
     LaunchedEffect(schnell) {
@@ -13293,6 +13637,7 @@ fun StartScreen(
                     ChatZustand.setzeAppOffen(zApp, true)
                     ChatZustand.vorher[zChat.first] = Gelesen.bis(ctx, zChat.first)
                     Gelesen.markiere(ctx, zChat.second)
+                    ChatPflege.gelesen(ctx, zChat.second)
                     ChatZustand.offen[zChat.first] = true
                     ChatZustand.springen = "kopf:${zChat.first}"
                 }
@@ -13313,15 +13658,10 @@ fun StartScreen(
         snackbarHost = { SnackbarHost(hinweis) },
         containerColor = Color.Transparent,
         contentColor = textFarbe(),
-        contentWindowInsets = WindowInsets.statusBars,
-        topBar = {
-            // Titelleiste nur ganz oben – beim Scrollen blendet sie sich aus (ohne Abdunkeln)
-            androidx.compose.animation.AnimatedVisibility(
-                visible = ganzOben(listState),
-                enter = androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn(),
-                exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut()
-            ) {
-            androidx.compose.foundation.layout.Column {
+        contentWindowInsets = WindowInsets.statusBars
+    ) { pad ->
+        // Titelleiste nur ganz oben – sie liegt über der Liste und gleitet weg, ohne die Karten zu verschieben
+        LeisteUeberInhalt(zeigen = ganzOben(listState), leiste = {
                 TopAppBar(
                     title = { Text("AI Snip – Chats") },
                     colors = leisteFarben(),
@@ -13338,17 +13678,14 @@ fun StartScreen(
                     }
                 )
                 UpdateLeiste()
-            }
-            }
-        }
-    ) { pad ->
+        }) {
         // Inhalt endet unter der Statusleiste – die Uhrzeit liegt nie über dem Text
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
             contentPadding = PaddingValues(
                 start = 16.dp, end = 16.dp,
-                top = 4.dp,
+                top = 4.dp + LocalLeisteFrei.current,
                 bottom = pad.calculateBottomPadding() + untenFrei()
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -13492,7 +13829,10 @@ fun StartScreen(
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f)
                     )
-                    if (neuGesamt > 0) TextButton(onClick = { Gelesen.markiere(ctx, nachrichten) }) { Text("Alle als gelesen") }
+                    if (neuGesamt > 0) TextButton(onClick = {
+                        Gelesen.markiere(ctx, nachrichten)
+                        nachrichten.groupBy { it.app }.forEach { (app, l) -> ChatPflege.gelesen(ctx, app, null, l.first().pkg) }
+                    }) { Text("Alle als gelesen") }
                 }
             }
             if (nachrichten.isEmpty()) item(key = "leer") {
@@ -13542,6 +13882,7 @@ fun StartScreen(
                     }
                 }
             }
+        }
         }
     }
 
@@ -13646,21 +13987,21 @@ fun Klappknopf(offen: Boolean) {
         Modifier
             .size(38.dp)
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
+            .background(MaterialTheme.colorScheme.primary),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             if (offen) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
             contentDescription = if (offen) "Einklappen" else "Ausklappen",
-            tint = MaterialTheme.colorScheme.onPrimaryContainer
+            tint = MaterialTheme.colorScheme.onPrimary
         )
     }
 }
 
 /** Heller Hintergrund für Ungelesenes. */
 @Composable
-private fun hellFarbe() = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
-    .compositeOver(Color.White.copy(alpha = 0.16f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHighest))
+private fun hellFarbe() = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+    .compositeOver(Color.White.copy(alpha = 0.12f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHighest))
 
 /** Kopf einer Messenger-Gruppe (WhatsApp, Discord …): hell, solange darin ein Chat ungelesen ist. */
 @Composable
@@ -13672,6 +14013,7 @@ fun AppKopf(app: String, chats: List<Pair<String, List<Msg>>>, neu: Int) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (!hell && !offen) Modifier.alpha(0.7f) else Modifier)
             .then(if (hell) Modifier.border(2.dp, akzent, RoundedCornerShape(12.dp)) else Modifier),
         colors = if (hell) CardDefaults.cardColors(containerColor = hellFarbe()) else CardDefaults.cardColors()
     ) {
@@ -13699,7 +14041,10 @@ fun AppKopf(app: String, chats: List<Pair<String, List<Msg>>>, neu: Int) {
                 Spacer(Modifier.width(6.dp))
             }
             if (offen && hell) {
-                TextButton(onClick = { Gelesen.markiere(ctx, chats.flatMap { it.second }) }) { Text("Gelesen") }
+                TextButton(onClick = {
+                    Gelesen.markiere(ctx, chats.flatMap { it.second })
+                    ChatPflege.gelesen(ctx, app, null, chats.firstOrNull()?.second?.firstOrNull()?.pkg)
+                }) { Text("Gelesen") }
             }
             Klappknopf(offen)
         }
@@ -13737,6 +14082,7 @@ fun ChatKarte(
         // Aufklappen = gelesen; die alte Marke zeigt im Chat weiter, was neu war
         ChatZustand.vorher[schluessel] = Gelesen.bis(ctx, schluessel)
         Gelesen.markiere(ctx, liste)
+        ChatPflege.gelesen(ctx, liste)
         ChatZustand.offen[schluessel] = true
         ChatZustand.springen = "kopf:$schluessel"
     }
@@ -13771,6 +14117,8 @@ fun ChatKarte(
         shape = form,
         modifier = Modifier
             .fillMaxWidth()
+            // Gelesene Chats (zugeklappt) treten zurück
+            .then(if (teil == "ganz" && neu == 0) Modifier.alpha(0.6f) else Modifier)
             .then(if (hell) Modifier.border(2.dp, akzent, form) else Modifier),
         colors = if (hell) CardDefaults.cardColors(containerColor = hellFarbe()) else CardDefaults.cardColors()
     ) {
