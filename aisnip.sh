@@ -17,6 +17,7 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - 📰 **Feed:** kompaktere Karten – Tipp auf Foto oder Titel fasst zusammen, ♡ merkt, ⇥ öffnet im Browser.
 - 📰 **Neue Quelle:** Apollo News.
 - ⬆ **Updates:** Hinweis oben in allen Bereichen, direkt in der App installieren, „Was ist neu“.
+- 🌐 **Gesperrte Seiten (z. B. zeit.de):** werden automatisch über einen unsichtbaren Browser geladen – oder im neuen App-Browser (Cookies bestätigen, Abo-Login) und von dort zusammengefasst.
 - 🖼 **Als Karte teilen:** zeigt jetzt die ganze Zusammenfassung.
 - Zurück-Pfeil führt immer dorthin, woher du kamst. Senden-Knopf im Artikel-Chat sitzt jetzt im Eingabefeld.
 AISNIP_EOF
@@ -871,10 +872,17 @@ cat > 'app/src/main/java/com/mishkarockheart/aisnip/App.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
 
 import android.app.Application
+import android.content.Context
 
 class App : Application() {
+    companion object {
+        /** App-Kontext für Hilfsfunktionen ohne eigenen Kontext (z. B. den unsichtbaren Browser). */
+        lateinit var ctx: Context
+    }
+
     override fun onCreate() {
         super.onCreate()
+        ctx = applicationContext
         DevLog.init(this)
         Einst.init(this)
         if (Einst.alarmAn || Einst.eilAlarm) Alarm.planen(this)
@@ -958,8 +966,30 @@ object ArtikelLeser {
                 "Google-News-Links lassen sich nicht direkt laden. Öffne den Artikel im Browser und teile ihn von dort an AI Snip."
             )
         }
-        val (endUrl, html) = Net.get(url, "E450")
+        var ueberBrowser = false
+        val (endUrl, html) = try {
+            Net.get(url, "E450")
+        } catch (e: AiFehler) {
+            // Manche Seiten (z. B. zeit.de) blocken Programme, aber keine echten Browser → unsichtbarer Browser
+            if (e.code == "E450" && Regex("HTTP (401|403|429|503)").containsMatchIn(e.message ?: "")) {
+                ueberBrowser = true
+                WebLeser.html(url) ?: throw blockiert(e.message ?: "")
+            } else throw e
+        }
+        try {
+            ausHtml(endUrl, html)
+        } catch (e: AiFehler) {
+            if (ueberBrowser && e.code == "E452") throw blockiert("kein Artikeltext gefunden") else throw e
+        }
+    }
 
+    private fun blockiert(grund: String) = AiFehler(
+        "E454",
+        "Die Seite blockiert den direkten Abruf ($grund). Tipp: „🌐 Im App-Browser öffnen“, dort ggf. Cookies bestätigen und „✂ Zusammenfassen“ tippen."
+    )
+
+    /** Liest Titel, Text und Bild aus dem HTML einer Artikelseite. */
+    fun ausHtml(endUrl: String, html: String): ArtikelText {
         val titel = Regex("<meta[^>]+property=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)", OPT).find(html)?.groupValues?.get(1)
             ?: Regex("<title[^>]*>(.*?)</title>", OPT).find(html)?.groupValues?.get(1)
             ?: host(endUrl)
@@ -992,7 +1022,7 @@ object ArtikelLeser {
                 else "Kein Artikeltext gefunden. Tipp: Text im Browser markieren und „AI Snip“ wählen."
             )
         }
-        ArtikelText(ohneHtml(titel), host(endUrl), endUrl, text.take(20_000), paywall, ogBild(html, endUrl) ?: "")
+        return ArtikelText(ohneHtml(titel), host(endUrl), endUrl, text.take(20_000), paywall, ogBild(html, endUrl) ?: "")
     }
 }
 AISNIP_EOF
@@ -1733,6 +1763,227 @@ suspend fun teileBild(ctx: Context, b: Bitmap, text: String, png: Boolean = fals
         ctx.startActivity(Intent.createChooser(i, "Teilen").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
     } catch (e: Exception) {
         DevLog.log("E490", "Teilen des Bildes fehlgeschlagen", e)
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Browser.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Browser.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.webkit.CookieManager
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import kotlin.coroutines.resume
+
+/** Gemeinsame Einstellungen: echter Chrome-Kern, ohne „wv“-Kennung (manche Seiten sperren sonst). */
+@SuppressLint("SetJavaScriptEnabled")
+private fun WebView.einrichten(ctx: Context) {
+    settings.javaScriptEnabled = true
+    settings.domStorageEnabled = true
+    settings.loadWithOverviewMode = true
+    settings.useWideViewPort = true
+    settings.userAgentString = WebSettings.getDefaultUserAgent(ctx).replace("; wv", "")
+    CookieManager.getInstance().setAcceptCookie(true)
+    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+}
+
+private const val HTML_JS = "(function(){return document.documentElement.outerHTML;})()"
+
+/** Wandelt das Ergebnis von evaluateJavascript (JSON-Zeichenkette) in Text um. */
+private fun jsText(r: String?): String? = try {
+    if (r == null || r == "null") null else JSONArray("[$r]").getString(0)
+} catch (_: Exception) {
+    null
+}
+
+/** Unsichtbarer Browser: lädt Seiten, die einfache Abrufe blockieren (HTTP 403). */
+object WebLeser {
+    /** Gibt (Adresse, HTML) zurück oder null, wenn die Seite nicht lädt. */
+    suspend fun html(url: String, wartenMs: Long = 25_000): Pair<String, String>? = withContext(Dispatchers.Main) {
+        var wv: WebView? = null
+        try {
+            withTimeoutOrNull(wartenMs) {
+                suspendCancellableCoroutine<Pair<String, String>?> { fort ->
+                    val ctx = App.ctx
+                    val handler = Handler(Looper.getMainLooper())
+                    var fertig = false
+                    val w = WebView(ctx)
+                    wv = w
+                    w.einrichten(ctx)
+                    val holen = Runnable {
+                        if (fertig) return@Runnable
+                        w.evaluateJavascript(HTML_JS) { r ->
+                            if (fertig) return@evaluateJavascript
+                            fertig = true
+                            val html = jsText(r)
+                            fort.resume(if (html.isNullOrBlank()) null else (w.url ?: url) to html)
+                        }
+                    }
+                    w.webViewClient = object : WebViewClient() {
+                        override fun onPageStarted(view: WebView?, u: String?, favicon: Bitmap?) {
+                            handler.removeCallbacks(holen)
+                        }
+
+                        override fun onPageFinished(view: WebView?, u: String?) {
+                            // Kurz warten: Schutzseiten leiten oft per Skript weiter
+                            handler.removeCallbacks(holen)
+                            handler.postDelayed(holen, 2_500)
+                        }
+                    }
+                    fort.invokeOnCancellation {
+                        fertig = true
+                        handler.removeCallbacks(holen)
+                    }
+                    w.loadUrl(url)
+                }
+            }
+        } catch (e: Exception) {
+            DevLog.log("E454", "Unsichtbarer Browser fehlgeschlagen", e)
+            null
+        } finally {
+            wv?.let {
+                it.stopLoading()
+                it.destroy()
+            }
+            CookieManager.getInstance().flush()
+        }
+    }
+}
+
+/**
+ * Sichtbarer App-Browser: Seite ansehen, Cookie-Banner bestätigen oder anmelden,
+ * dann „✂ Zusammenfassen“ – der Text wird direkt aus der Seite gelesen.
+ * Die Bestätigung bleibt gespeichert, danach klappt auch der automatische Abruf.
+ */
+@Composable
+fun AppBrowser(url: String, onArtikel: (ArtikelText) -> Unit, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    var laedt by remember { mutableStateOf(true) }
+    var liest by remember { mutableStateOf(false) }
+    var meldung by remember { mutableStateOf<String?>(null) }
+    var adresse by remember { mutableStateOf(url) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webView?.let {
+                it.stopLoading()
+                it.destroy()
+            }
+            CookieManager.getInstance().flush()
+        }
+    }
+
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(end = 8.dp)) {
+                    IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Schließen") }
+                    Text(
+                        ArtikelLeser.host(adresse),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            val w = webView ?: return@Button
+                            liest = true
+                            meldung = null
+                            w.evaluateJavascript(HTML_JS) { r ->
+                                val html = jsText(r)
+                                val endUrl = w.url ?: adresse
+                                scope.launch {
+                                    try {
+                                        if (html.isNullOrBlank()) throw AiFehler("E454", "Seite noch nicht geladen")
+                                        val a = withContext(Dispatchers.Default) { ArtikelLeser.ausHtml(endUrl, html) }
+                                        onArtikel(a)
+                                    } catch (e: AiFehler) {
+                                        meldung = "${e.code}: ${e.message}"
+                                    } catch (e: Exception) {
+                                        meldung = "E454: ${e.javaClass.simpleName}"
+                                    } finally {
+                                        liest = false
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !liest
+                    ) { Text(if (liest) "Liest …" else "✂ Zusammenfassen") }
+                }
+                Text(
+                    meldung ?: "Cookie-Hinweis bestätigen oder anmelden, dann „✂ Zusammenfassen“ tippen.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (meldung != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+                if (laedt) LinearProgressIndicator(Modifier.fillMaxWidth())
+                AndroidView(
+                    factory = { c ->
+                        WebView(c).apply {
+                            einrichten(c)
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageStarted(view: WebView?, u: String?, favicon: Bitmap?) {
+                                    laedt = true
+                                    if (u != null) adresse = u
+                                }
+
+                                override fun onPageFinished(view: WebView?, u: String?) {
+                                    laedt = false
+                                    if (u != null) adresse = u
+                                }
+                            }
+                            loadUrl(url)
+                            webView = this
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                )
+            }
+        }
     }
 }
 AISNIP_EOF
@@ -6374,6 +6625,7 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
     var ladeVersuch by remember { mutableStateOf(0) }
     var fassVersuch by remember { mutableStateOf(0) }
     var karte by remember { mutableStateOf(false) }
+    var browser by remember { mutableStateOf(false) }
 
     fun meldeFehler(e: Exception) {
         if (e is AiFehler) {
@@ -6479,6 +6731,20 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
                 FehlerKarte(f) {
                     if (artikel == null) ladeVersuch++ else fassVersuch++
                 }
+                // Seite blockt oder will Cookies/Anmeldung: im App-Browser öffnen und von dort zusammenfassen
+                if (url != null && (artikel == null || artikel?.paywall == true) && Regex("^E45[0-4]").containsMatchIn(f)) {
+                    androidx.compose.material3.Button(onClick = { browser = true }) { Text("🌐 Im App-Browser öffnen") }
+                }
+            }
+            if (url != null && artikel?.paywall == true && f == null) {
+                androidx.compose.material3.OutlinedButton(onClick = { browser = true }) { Text("🌐 Mit Abo im App-Browser lesen") }
+            }
+            if (browser && url != null) {
+                AppBrowser(url, onArtikel = {
+                    browser = false
+                    fehler = null
+                    artikel = it
+                }, onClose = { browser = false })
             }
 
             if (fasst) {
@@ -7492,6 +7758,7 @@ val FEHLERCODES = listOf(
     "E310" to "Profil-Import fehlgeschlagen",
     "E400" to "Keine Nachrichten / Artikel vorhanden",
     "E450" to "Artikel nicht ladbar",
+    "E454" to "Seite blockt den Abruf – im App-Browser öffnen",
     "E451" to "Bezahlschranke erkannt",
     "E452" to "Kein Artikeltext gefunden",
     "E453" to "Google-News-Link (im Browser öffnen und teilen)",
@@ -7738,6 +8005,7 @@ val HILFE = listOf(
     "Artikel aus anderen Apps" to listOf(
         "Im Browser oder Google-Feed einen Artikel öffnen → ⋮ → Teilen → AI Snip. Die Zusammenfassung erscheint als Fenster über dem Artikel.",
         "Bei Bezahlschranken: Text im Browser markieren → im Menü „AI Snip“ wählen.",
+        "Blockt eine Seite den Abruf (z. B. zeit.de, Fehler E454), versucht AI Snip es automatisch über einen unsichtbaren Browser. Klappt das nicht: „🌐 Im App-Browser öffnen“, Cookie-Hinweis bestätigen (oder mit Abo anmelden) und „✂ Zusammenfassen“ tippen. Die Bestätigung bleibt gespeichert.",
         "Länge wählbar: Kurz, Mittel oder Ausführlich. Unten kannst du Rückfragen zum Artikel stellen."
     ),
     "Fotos & Querformat" to listOf(
@@ -7838,7 +8106,7 @@ val HILFE = listOf(
         "E200 – Kein API-Key eingetragen. E201 – Key falsch oder ohne Berechtigung: neu kopieren und „Key prüfen“.",
         "E202 – Anfrage- oder Tageslimit erreicht. AI Snip wartet automatisch oder wechselt zum Ausweich-Anbieter.",
         "E203 – Anbieter überlastet, gleich nochmal versuchen. E206 – Modell nicht gefunden: „Verfügbare Modelle anzeigen“ und eins antippen.",
-        "E300 – Keine Internetverbindung. E462 – Seite hat keinen Feed: über Google News folgen.",
+        "E300 – Keine Internetverbindung. E454 – Seite blockt: „🌐 Im App-Browser öffnen“. E462 – Seite hat keinen Feed: über Google News folgen.",
         "Alle Codes stehen im Entwickler-Bereich."
     ),
     "Probleme melden" to listOf(
