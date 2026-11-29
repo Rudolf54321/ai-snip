@@ -4299,8 +4299,8 @@ fun Formatiert(
     text: String,
     id: String = textId(text),
     modifier: Modifier = Modifier,
-    nachUeberschrift: (@Composable (List<Int>) -> Unit)? = null,
-    abstand: Dp = 10.dp
+    abstand: Dp = 10.dp,
+    nachUeberschrift: (@Composable (List<Int>) -> Unit)? = null
 ) {
     val bloecke = remember(text) { Md.bloecke(text) }
     val gruppen = remember(bloecke) {
