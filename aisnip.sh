@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 1.7 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 1.8 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,20 +8,18 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
-## Neu in AI Snip 1.7
+## Neu in AI Snip 1.8
 
-- 📐 **Feed im Querformat:** News-Leiste verschwindet beim Scrollen und kommt ganz oben wieder. Schmale Navigation rechts (nur Symbole) – ✏️ ⟳ ⚙ wandern mit, wenn die Leiste weg ist. „↑ neu“ sitzt klein unten in der Mitte. Quelle und Uhrzeit in zwei Zeilen.
-- 📄 **Originaltext schöner:** Vorspann hervorgehoben, Zwischenüberschriften, mehr Abstand, Zitate kursiv, Link „Zum Original“.
-- 🔠 **Größerer Titel** in der Artikelansicht, **Foto fast randlos**.
-- ❓ **Hilfe:** ↑-Pfeil zurück zu den häufigen Fragen, neuer Abschnitt „Weitere Handy-Stimmen installieren“.
-- 🎙 **KI-Stimme:** Hinweis, dass zu viele Anfragen hintereinander E202 auslösen.
-- ⚡ **Feed lädt schneller:** alle Quellen gleichzeitig; eine langsame oder nicht erreichbare Seite hält die anderen nicht mehr auf.
-- 🐢 **Langsame Artikel:** Bei Zeitüberschreitung zweiter Versuch mit mehr Zeit, danach über den Browser-Kern.
+- 💬 **Ungelesen auf einen Blick:** Chats mit neuen Nachrichten sind hell mit Rand und zeigen „3 neu“. Aufklappen = gelesen. Zähler auch am Symbol „Chats“.
+- ✅ **„Alle als gelesen“** setzt alles auf einmal zurück.
+- 🖼 **Fotos** sind schon auf der zugeklappten Chat-Karte zu sehen.
+- ✂ **Zusammenfassungen nur aus Ungelesenem:** oben immer kurz, pro Chat nur das Neue. Danach gilt alles als gelesen. Nichts Neues? „Trotzdem alles zusammenfassen“.
+- 🔽 **Zusammenfassung oben einklappbar** – der Zustand bleibt gespeichert, die letzte Zusammenfassung bleibt sichtbar.
 AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.7
+1.8
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -247,7 +245,9 @@ object Ai {
     }
 
     /** Fasst alle (oder nur die übergebenen) Chat-Nachrichten zusammen – optional mit Bildern. */
-    suspend fun zusammenfassen(ctx: Context, profil: Profil, nur: List<Msg>? = null): Ergebnis = withContext(Dispatchers.IO) {
+    suspend fun zusammenfassen(
+        ctx: Context, profil: Profil, nur: List<Msg>? = null, kurz: Boolean = false, gesamt: Boolean = false
+    ): Ergebnis = withContext(Dispatchers.IO) {
         if (!listenerAktiv(ctx)) DevLog.log("E100", "Benachrichtigungs-Zugriff ist nicht aktiv")
         val msgs = nur?.sortedBy { it.ts }?.takeLast(Einst.maxNachrichten.coerceAtLeast(1)) ?: auswahl(ctx)
         if (msgs.isEmpty()) throw AiFehler("E400", "Keine Nachrichten im gewählten Zeitraum")
@@ -255,7 +255,8 @@ object Ai {
         val mitBildern = Einst.bilderAnKi
         val bildMsgs = if (mitBildern) msgs.filter { it.bild.isNotBlank() }.takeLast(4) else emptyList()
         val bilder = bildMsgs.mapNotNull { ChatBilder.fuerKi(it.bild) }
-        val system = profil.anweisung + "\n\n" + stilZeile() + "\nAntworte ausschließlich auf ${Einst.sprache}." +
+        val system = profil.anweisung + "\n\n" + stilZeile() + (if (kurz) "\n" + LAENGEN["kurz"] else "") +
+            "\nAntworte ausschließlich auf ${Einst.sprache}." +
             (if (bilder.isNotEmpty()) "\nDie angehängten Bilder gehören zu den mit [Foto n] markierten Nachrichten – beziehe sie ein." else "")
         val fmt = SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY)
         val user = "Fasse diese Nachrichten zusammen:\n\n" + msgs.joinToString("\n") { m ->
@@ -264,7 +265,7 @@ object Ai {
         }
 
         val cacheKey = sha("${Einst.anbieter}|${Einst.modell()}|$system|$mitBildern|" + msgs.joinToString(",") { it.id.toString() })
-        val cacheId = profil.id + if (nur != null) "_" + sha(msgs.first().chat).take(8) else ""
+        val cacheId = profil.id + if (nur != null && !gesamt) "_" + sha(msgs.first().chat).take(8) else ""
         val c = Einst.cache(cacheId)
         if (c != null && c.first == cacheKey) {
             return@withContext Ergebnis(c.second, 0, 0, 0.0, true, msgs.size)
@@ -272,7 +273,7 @@ object Ai {
 
         val r = anfrage(system, user, bilder)
         Einst.setCache(cacheId, cacheKey, r.text)
-        if (nur == null) Einst.letzteZusammenfassung = msgs.maxOf { it.ts }
+        if (nur == null || gesamt) Einst.letzteZusammenfassung = msgs.maxOf { it.ts }
         r.copy(anzahl = msgs.size)
     }
 
@@ -2780,6 +2781,7 @@ object Einst {
     var einrichtungFertig by BoolP("einrichtung", false)
     /** News-Überblick aus- oder eingeklappt – bleibt so, bis der Nutzer es ändert. */
     var ueberblickOffen by BoolP("ub_offen", true)
+    var chatZfOffen by BoolP("chat_zf_offen", true)
     /** Höchstens so viele Artikel pro Quelle und Tag im Feed (0 = unbegrenzt). */
     var vielschreiber by IntP("vielschreiber", 15)
     var ausweichAn by BoolP("ausweich", true)
@@ -3372,6 +3374,61 @@ object Feeds {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Gelesen.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Gelesen.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+
+/**
+ * Merkt sich pro Chat, bis zu welcher Nachricht er gesehen wurde.
+ * Ungelesen = neuer als diese Marke und nicht von „Ich“.
+ */
+object Gelesen {
+    var rev by mutableIntStateOf(0)
+
+    private fun p(ctx: Context) = ctx.applicationContext.getSharedPreferences("chatgelesen", Context.MODE_PRIVATE)
+
+    fun schluessel(m: Msg) = "${m.app} · ${m.chat}"
+
+    /** Beim ersten Start gilt alles Bisherige als gelesen – sonst wäre nach dem Update alles „neu“. */
+    private fun basis(ctx: Context): Long {
+        val sp = p(ctx)
+        var b = sp.getLong("_basis", 0L)
+        if (b == 0L) {
+            b = System.currentTimeMillis()
+            sp.edit().putLong("_basis", b).apply()
+        }
+        return b
+    }
+
+    fun bis(ctx: Context, key: String): Long {
+        rev
+        return maxOf(p(ctx).getLong(key, 0L), basis(ctx))
+    }
+
+    fun istNeu(ctx: Context, m: Msg): Boolean = m.sender != "Ich" && m.ts > bis(ctx, schluessel(m))
+
+    fun anzahl(ctx: Context, liste: List<Msg>): Int = liste.count { istNeu(ctx, it) }
+
+    /** Markiert die Nachrichten (pro Chat bis zur neuesten) als gelesen. */
+    fun markiere(ctx: Context, liste: List<Msg>) {
+        if (liste.isEmpty()) return
+        val sp = p(ctx)
+        val e = sp.edit()
+        liste.groupBy { schluessel(it) }.forEach { (k, l) ->
+            val ts = l.maxOf { it.ts }
+            if (ts > sp.getLong(k, 0L)) e.putLong(k, ts)
+        }
+        e.apply()
+        rev++
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/KiStimme.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/KiStimme.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -3745,6 +3802,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Surface
@@ -3982,6 +4040,10 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                     Triple("gemerkt", "Gemerkt", Icons.Default.Star),
                     Triple("verlauf", "Verlauf", Icons.Default.DateRange)
                 )
+                // Zähler ungelesener Chat-Nachrichten für das Symbol „Chats“
+                val appCtx = LocalContext.current
+                val neuChats = remember(Live.rev, Gelesen.rev) { Gelesen.anzahl(appCtx, Db.get(appCtx).nachrichten(limit = 300)) }
+                val zaehler = mapOf("chats" to neuChats)
                 val antippen: (String) -> Unit = { k ->
                     if (tab == k) {
                         scope.launch {
@@ -4013,7 +4075,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                                 .fillMaxHeight()
                                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
                         ) { inhalt() }
-                        SchmaleLeiste(reiter, tab, antippen, oeffne)
+                        SchmaleLeiste(reiter, tab, antippen, oeffne, zaehler)
                     }
                 } else {
                     Column(Modifier.fillMaxSize()) {
@@ -4023,7 +4085,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                                 NavigationBarItem(
                                     selected = tab == k,
                                     onClick = { antippen(k) },
-                                    icon = { Icon(icon, contentDescription = name) },
+                                    icon = { SymbolMitZaehler(icon, name, zaehler[k] ?: 0) },
                                     label = { Text(name) }
                                 )
                             }
@@ -4051,7 +4113,8 @@ fun SchmaleLeiste(
     reiter: List<Triple<String, String, ImageVector>>,
     aktiv: String,
     antippen: (String) -> Unit,
-    oeffne: (String) -> Unit
+    oeffne: (String) -> Unit,
+    zaehler: Map<String, Int> = emptyMap()
 ) {
     Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), modifier = Modifier.fillMaxHeight()) {
         Column(
@@ -4071,8 +4134,8 @@ fun SchmaleLeiste(
                         .size(44.dp)
                         .background(if (gewaehlt) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, CircleShape)
                 ) {
-                    Icon(
-                        icon, contentDescription = name,
+                    SymbolMitZaehler(
+                        icon, name, zaehler[k] ?: 0,
                         tint = if (gewaehlt) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
                     )
                 }
@@ -4085,6 +4148,19 @@ fun SchmaleLeiste(
                 IconButton(onClick = { oeffne("einstellungen") }) { Icon(Icons.Default.Settings, contentDescription = "Einstellungen") }
             }
         }
+    }
+}
+
+/** Symbol mit rotem Zähler (z. B. ungelesene Chat-Nachrichten). */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun SymbolMitZaehler(icon: ImageVector, name: String, anzahl: Int, tint: Color = androidx.compose.material3.LocalContentColor.current) {
+    if (anzahl > 0) {
+        androidx.compose.material3.BadgedBox(badge = {
+            androidx.compose.material3.Badge { Text(if (anzahl > 99) "99+" else anzahl.toString()) }
+        }) { Icon(icon, contentDescription = "$name ($anzahl neu)", tint = tint) }
+    } else {
+        Icon(icon, contentDescription = name, tint = tint)
     }
 }
 AISNIP_EOF
@@ -8221,7 +8297,12 @@ val HILFE = listOf(
     ),
     "Reiter „Chats“" to listOf(
         "Hier sammelt AI Snip neue Nachrichten aus WhatsApp, SMS, Telegram usw. – nur ab der Installation und nur auf deinem Handy.",
-        "Zeitraum wählen (Letzte X, Heute, Seit letztem Mal) und „Zusammenfassen“ tippen.",
+        "Zeitraum wählen (Letzte X, Heute, Seit letztem Mal) und „Zusammenfassen“ tippen. Zusammengefasst werden nur ungelesene Nachrichten – immer kurz. Danach gelten sie als gelesen.",
+        "Gibt es nichts Neues, erscheint „Keine neuen Nachrichten“ – mit „Trotzdem alles zusammenfassen“ geht es dann doch.",
+        "Ungelesene Chats sind hell mit Rand und zeigen „3 neu“. Aufklappen = gelesen, dann wieder normal dunkel. „Alle als gelesen“ setzt alles auf einmal zurück.",
+        "Der Zähler am Symbol „Chats“ zeigt, wie viele Nachrichten neu sind.",
+        "Fotos aus Chats siehst du schon auf der zugeklappten Karte – antippen vergrößert sie.",
+        "„Neues in diesem Chat zusammenfassen“ nimmt nur, was beim Aufklappen noch ungelesen war. Die Zusammenfassung oben lässt sich mit dem Pfeil einklappen.",
         "Welche Apps und Chats gesammelt werden, stellst du unter Einstellungen → Apps & Chats ein."
     ),
     "Profile" to listOf(
@@ -9592,6 +9673,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -9617,21 +9700,36 @@ fun StartScreen(
     val aktiv = remember(rev) { listenerAktiv(ctx) }
     val nachrichten = remember(rev) { Db.get(ctx).nachrichten(limit = 300) }
     var laeuft by remember { mutableStateOf(false) }
-    var ergebnis by remember { mutableStateOf<Ergebnis?>(null) }
+    // Letzte Gesamt-Zusammenfassung bleibt sichtbar (aus dem Speicher)
+    var ergebnis by remember {
+        mutableStateOf(Einst.standard()?.let { Einst.cache(it.id) }?.let { Ergebnis(it.second, 0, 0, 0.0, true, 0) })
+    }
     var fehler by remember { mutableStateOf<String?>(null) }
+    var keineNeuen by remember { mutableStateOf(false) }
+    val neuGesamt = Gelesen.anzahl(ctx, nachrichten)
     var auswahl by remember { mutableStateOf(false) }
     var letztes by remember { mutableStateOf<Profil?>(null) }
     val fmt = remember { SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY) }
 
 
-    fun starte(p: Profil) {
+    /** Fasst nur Ungelesenes zusammen (immer kurz). [alles] = trotzdem den ganzen Zeitraum. */
+    fun starte(p: Profil, alles: Boolean = false) {
         letztes = p
         scope.launch {
             laeuft = true
             fehler = null
-            ergebnis = null
+            keineNeuen = false
             try {
-                ergebnis = Ai.zusammenfassen(ctx, p)
+                val basis = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Ai.auswahl(ctx) }
+                val liste = if (alles) basis else basis.filter { Gelesen.istNeu(ctx, it) }
+                if (liste.isEmpty()) {
+                    if (alles) throw AiFehler("E400", "Keine Nachrichten im gewählten Zeitraum")
+                    keineNeuen = true
+                    return@launch
+                }
+                ergebnis = Ai.zusammenfassen(ctx, p, liste, kurz = true, gesamt = true)
+                Einst.chatZfOffen = true
+                Gelesen.markiere(ctx, liste)
             } catch (e: AiFehler) {
                 fehler = "${e.code}: ${e.message}"
                 DevLog.log(e.code, e.message ?: "")
@@ -9739,8 +9837,18 @@ fun StartScreen(
                             Spacer(Modifier.width(8.dp))
                             Text(warteText("Wird zusammengefasst …"))
                         } else {
-                            Text("Zusammenfassen")
+                            Text(if (neuGesamt > 0) "$neuGesamt neue zusammenfassen" else "Zusammenfassen")
                         }
+                    }
+                    Text("Fasst nur ungelesene Nachrichten zusammen – immer kurz.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
+            if (keineNeuen) item {
+                Karte("Keine neuen Nachrichten") {
+                    Text("Alles ist schon gelesen bzw. zusammengefasst.")
+                    OutlinedButton(onClick = { (letztes ?: Einst.standard())?.let { starte(it, alles = true) } }, enabled = !laeuft) {
+                        Text("Trotzdem alles zusammenfassen")
                     }
                 }
             }
@@ -9768,23 +9876,52 @@ fun StartScreen(
 
             val e = ergebnis
             if (e != null) item {
-                Karte("Zusammenfassung") {
-                    Formatiert(e.text)
-                    Text(
-                        if (e.ausCache) "${e.anzahl} Nachrichten · aus Cache (kostenlos)"
-                        else "${e.anzahl} Nachrichten · ${e.tokensIn + e.tokensOut} Tokens · ca. ${"%.4f".format(e.kosten)} $" + e.herkunft,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    TextAktionen(e.text)
+                // Einklappbar wie die anderen Karten – der Zustand bleibt gespeichert
+                val offen = Einst.chatZfOffen
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { Einst.chatZfOffen = !offen }
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(if (e.anzahl == 0) "Letzte Zusammenfassung" else "Zusammenfassung", style = MaterialTheme.typography.titleMedium)
+                                if (!offen) {
+                                    Text(
+                                        vorschauZeile(e.text),
+                                        style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Klappknopf(offen)
+                        }
+                        if (offen) {
+                            Formatiert(e.text)
+                            Text(
+                                when {
+                                    e.anzahl == 0 -> "Aus dem Speicher (kostenlos)"
+                                    e.ausCache -> "${e.anzahl} Nachrichten · aus Cache (kostenlos)"
+                                    else -> "${e.anzahl} Nachrichten · ${e.tokensIn + e.tokensOut} Tokens · ca. ${"%.4f".format(e.kosten)} $" + e.herkunft
+                                },
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            TextAktionen(e.text)
+                        }
+                    }
                 }
             }
 
             item {
-                Text(
-                    "Gesammelte Nachrichten (${nachrichten.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                    Text(
+                        "Gesammelte Nachrichten (${nachrichten.size})" + if (neuGesamt > 0) " · $neuGesamt neu" else "",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (neuGesamt > 0) {
+                        TextButton(onClick = { Gelesen.markiere(ctx, nachrichten) }) { Text("Alle als gelesen") }
+                    }
+                }
             }
             if (nachrichten.isEmpty()) item {
                 Karte { Text("Noch keine Nachrichten. Sie erscheinen, sobald neue Benachrichtigungen eintreffen.") }
@@ -9867,12 +10004,37 @@ fun SperrScreen(onZurueck: () -> Unit = {}, onEntsperren: () -> Unit) {
     }
 }
 
-/** Merkt sich, welche Chat-Karten aufgeklappt sind (solange die App läuft). */
+/** Merkt sich, welche Chat-Karten aufgeklappt sind und was beim Öffnen noch ungelesen war (solange die App läuft). */
 object ChatZustand {
     val offen = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+    /** Gelesen-Marke vor dem Aufklappen – damit „Diesen Chat zusammenfassen“ trotzdem nur das Neue nimmt. */
+    val vorher = mutableMapOf<String, Long>()
 }
 
-/** Einklappbare Chat-Karte mit Profilbild, Sprechblasen, Fotos und eigener Zusammenfassung. */
+/** Erste aussagekräftige Zeile einer Zusammenfassung (für den eingeklappten Zustand). */
+fun vorschauZeile(text: String): String =
+    text.lines().map { it.replace(Regex("[#*>]"), "").trim() }
+        .firstOrNull { it.isNotBlank() && !it.equals("Auf einen Blick", ignoreCase = true) } ?: ""
+
+/** Runder Auf-/Zuklapp-Knopf. */
+@Composable
+fun Klappknopf(offen: Boolean) {
+    Box(
+        Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primaryContainer),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            if (offen) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+            contentDescription = if (offen) "Einklappen" else "Ausklappen",
+            tint = MaterialTheme.colorScheme.onPrimaryContainer
+        )
+    }
+}
+
+/** Einklappbare Chat-Karte: ungelesen hell, Fotos auch zugeklappt sichtbar, Zusammenfassung nur des Neuen. */
 @Composable
 fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat) {
     val ctx = LocalContext.current
@@ -9880,18 +10042,40 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat) {
     val offen = ChatZustand.offen[schluessel] == true
     val neueste = liste.first()
     val avatar = liste.firstOrNull { it.avatar.isNotBlank() && it.sender != "Ich" }?.avatar ?: ""
+    val neu = Gelesen.anzahl(ctx, liste)
+    val fotos = liste.filter { it.bild.isNotBlank() && File(it.bild).exists() }
     var ergebnis by remember(schluessel) { mutableStateOf<Ergebnis?>(null) }
     var laeuft by remember(schluessel) { mutableStateOf(false) }
     var fehler by remember(schluessel) { mutableStateOf<String?>(null) }
+    var nichtsNeues by remember(schluessel) { mutableStateOf(false) }
     var gross by remember { mutableStateOf<String?>(null) }
 
-    fun zusammenfassen() {
+    fun umschalten() {
+        if (!offen) {
+            // Beim Aufklappen gilt der Chat als gesehen – die alte Marke merken wir uns für die Zusammenfassung
+            if (!ChatZustand.vorher.containsKey(schluessel)) ChatZustand.vorher[schluessel] = Gelesen.bis(ctx, schluessel)
+            Gelesen.markiere(ctx, liste)
+        }
+        ChatZustand.offen[schluessel] = !offen
+    }
+
+    fun zusammenfassen(alles: Boolean) {
         val p = Einst.standard() ?: return
+        val marke = ChatZustand.vorher[schluessel] ?: Gelesen.bis(ctx, schluessel)
+        val auswahl = if (alles) liste else liste.filter { it.ts > marke && it.sender != "Ich" }
+        if (auswahl.isEmpty()) {
+            nichtsNeues = true
+            return
+        }
+        nichtsNeues = false
         scope.launch {
             laeuft = true
             fehler = null
             try {
-                ergebnis = Ai.zusammenfassen(ctx, p, liste)
+                ergebnis = Ai.zusammenfassen(ctx, p, auswahl)
+                // Ab jetzt ist alles bis hierher „zusammengefasst“
+                ChatZustand.vorher[schluessel] = liste.maxOf { it.ts }
+                Gelesen.markiere(ctx, liste)
             } catch (e: Exception) {
                 fehler = if (e is AiFehler) "${e.code}: ${e.message}" else "E999: ${e.javaClass.simpleName}"
                 DevLog.log(if (e is AiFehler) e.code else "E999", "Chat-Zusammenfassung", e)
@@ -9901,13 +10085,23 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat) {
         }
     }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    // Ungelesen: heller mit Akzent-Rand, gelesen: normal dunkel
+    val hell = neu > 0
+    val akzent = MaterialTheme.colorScheme.primary
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (hell) Modifier.border(1.5.dp, akzent.copy(alpha = 0.7f), RoundedCornerShape(12.dp)) else Modifier),
+        colors = if (hell) CardDefaults.cardColors(
+            containerColor = akzent.copy(alpha = 0.22f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHighest)
+        ) else CardDefaults.cardColors()
+    ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { ChatZustand.offen[schluessel] = !offen }
+                    .clickable { umschalten() }
             ) {
                 Box(
                     Modifier
@@ -9926,7 +10120,14 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat) {
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(neueste.chat, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            neueste.chat, style = MaterialTheme.typography.titleSmall,
+                            fontWeight = if (hell) FontWeight.ExtraBold else FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (hell) Abzeichen("$neu neu", akzent, MaterialTheme.colorScheme.onPrimary)
+                    }
                     Text(
                         "${neueste.app} · ${liste.size} Nachr. · ${fmt.format(Date(neueste.ts))}",
                         style = MaterialTheme.typography.labelSmall
@@ -9934,22 +10135,26 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat) {
                     if (!offen) {
                         Text(
                             (if (neueste.sender != neueste.chat) neueste.sender + ": " else "") + neueste.text,
-                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis
+                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            fontWeight = if (hell) FontWeight.SemiBold else FontWeight.Normal
                         )
                     }
                 }
-                Box(
-                    Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        if (offen) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                        contentDescription = if (offen) "Einklappen" else "Ausklappen",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+                Klappknopf(offen)
+            }
+            // Fotos auch im zugeklappten Zustand
+            if (!offen && fotos.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    fotos.take(4).forEach { m ->
+                        AsyncImage(
+                            model = File(m.bild), contentDescription = "Foto", contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { gross = m.bild }
+                        )
+                    }
+                    if (fotos.size > 4) Text("+${fotos.size - 4}", style = MaterialTheme.typography.labelLarge)
                 }
             }
             if (offen) {
@@ -9986,8 +10191,12 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat) {
                         }
                     }
                 }
-                Button(onClick = { zusammenfassen() }, enabled = !laeuft, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (laeuft) "Wird zusammengefasst …" else "Diesen Chat zusammenfassen")
+                Button(onClick = { zusammenfassen(false) }, enabled = !laeuft, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (laeuft) warteText("Wird zusammengefasst …") else "Neues in diesem Chat zusammenfassen")
+                }
+                if (nichtsNeues) {
+                    Text("Keine neuen Nachrichten in diesem Chat.", style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = { zusammenfassen(true) }, enabled = !laeuft) { Text("Trotzdem alles zusammenfassen") }
                 }
                 val f = fehler
                 if (f != null) Text(f, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
