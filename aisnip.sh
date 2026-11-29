@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 2.4 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 2.5 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,17 +8,22 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
-## Neu in AI Snip 2.4
+## Neu in AI Snip 2.5
 
-- 🗂 **Chats in drei Ebenen:** Messenger-Gruppen (WhatsApp, Discord, Telegram …) → Chats → Nachrichten. Ungelesen bleibt hell – der Chat, bis du ihn öffnest, die Gruppe, bis alle Chats darin gelesen sind.
-- ── **„3 ungelesene Nachrichten“-Linie** im Chat wie bei WhatsApp, neue Nachrichten leicht hervorgehoben.
-- 📌 **Mitlaufende Kopfzeile:** ▲ klappt jederzeit zu. Unten „▲ Einklappen“ und „Nächster ungelesener ▶“.
-- 👉 **Ganze Messenger-Gruppe wegwischen** (mit „Rückgängig“), „Gelesen“ pro Gruppe.
+- 🏷 **Themen-Filter:** zweite Leiste unter Alle/Regionen – Politik, Wirtschaft, Sport, Soziales, Wissen & Technik, Kultur, Panorama, Gesundheit (mit Anzahl, Mehrfachauswahl, je Reiter). Einordnung über Rubrik → Adresse → KI. Unter ⚙ sortieren, ausblenden, eigene Themen.
+- 📰 **Gleiche Meldung = eine Karte:** „3 Quellen · vergleichen“ zeigt alle Berichte und vergleicht sie per KI.
+- ☀️ **Morgen-Briefing:** Top 5 aus Feed & Region plus Chats zur gewählten Uhrzeit – auch zum Vorlesen.
+- 🔍 **Suche** in Feed, Gemerkt und Verlauf.
+- 📴 **Offline lesen:** Gemerkte Artikel werden mit Text gespeichert.
+- 🧩 **Widget:** Schlagzeilen zu deinen Stichwörtern + ungelesene Chats.
+- 🖼 **Ersatzbilder:** Seiten, die Bilder sperren (z. B. BILD), liefern ihr Foto über den unsichtbaren Browser. Schalter „Ersatzbilder nur im WLAN“ (aus).
+- ⟳ **Ladeanzeige** schmal und halbtransparent direkt unter der Uhr.
+- 🛟 **Absturzbericht** zum Kopieren beim nächsten Start und **wöchentliche Sicherung** in Downloads (ohne API-Keys).
 AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-2.4
+2.5
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -192,6 +197,18 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
         <receiver
             android:name=".AlarmAktion"
             android:exported="false" />
+
+        <receiver
+            android:name=".SnipWidget"
+            android:exported="false"
+            android:label="AI Snip Stichwörter">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/snip_widget" />
+        </receiver>
 
         <service
             android:name=".VorleseService"
@@ -606,6 +623,48 @@ object Ai {
         )
         return r.text.lines().map { it.trim().trim('-', '•', '*', '"', '„', '“').replace(Regex("^\\d+[.)]\\s*"), "").trim() }
             .filter { it.isNotBlank() }.take(3)
+    }
+
+    /** Ordnet nummerierte Schlagzeilen je einem Thema zu. Rückgabe: Index → Thema. */
+    fun themenEinordnen(titel: List<String>, themen: List<String>): Map<Int, String> {
+        val r = anfrage(
+            "Ordne jede nummerierte Schlagzeile genau einem dieser Themen zu: ${themen.joinToString(", ")}. " +
+                "Passt keines, nimm „${Themen.SONST}“. Antworte NUR mit Zeilen im Format „Nummer: Thema“, ohne weiteren Text.",
+            titel.mapIndexed { i, t -> "${i + 1}. $t" }.joinToString("\n")
+        )
+        val out = mutableMapOf<Int, String>()
+        val muster = Regex("^\\D*?(\\d+)\\s*[.):\\]]*\\s*[:\\-–]?\\s*(.+)$")
+        for (z in r.text.lines()) {
+            val m = muster.find(z.trim()) ?: continue
+            val i = (m.groupValues[1].toIntOrNull() ?: continue) - 1
+            val t = m.groupValues[2].trim().trim('*', '"', '„', '“', '.', ' ')
+            val treffer = themen.firstOrNull { it.equals(t, true) }
+                ?: themen.firstOrNull { t.contains(it, true) || (t.length >= 4 && it.contains(t, true)) }
+                ?: Themen.SONST
+            if (i in titel.indices) out[i] = treffer
+        }
+        return out
+    }
+
+    /** Vergleicht mehrere Berichte zur selben Meldung. */
+    suspend fun vergleichen(berichte: List<Pair<String, String>>): Ergebnis = withContext(Dispatchers.IO) {
+        anfrage(
+            "Mehrere Medien berichten über dieselbe Meldung. Vergleiche die Berichte knapp: " +
+                "'## Worüber alle berichten' (2–3 Sätze), '## Unterschiede' (je Quelle: was betont, weggelassen oder anders bewertet wird), " +
+                "'## Einordnung' (Tonfall/Wertung je Quelle in einem Satz). Nenne die Quellen fett. Keine Erfindungen." + sprachZeile(),
+            berichte.joinToString("\n\n") { (q, t) -> "### $q\n${t.take(5000)}" }
+        )
+    }
+
+    /** Morgen-Briefing aus Schlagzeilen, Regionen und ungelesenen Chats. */
+    suspend fun briefing(schlagzeilen: String, chats: String): Ergebnis = withContext(Dispatchers.IO) {
+        anfrage(
+            "Erstelle ein kurzes Morgen-Briefing zum Vorlesen. Beginne mit '## Top 5' – die 5 wichtigsten Themen aus den Schlagzeilen, " +
+                "je ein Satz mit Quelle in Klammern (gleiche Themen zusammenfassen, Regionales mit 📍 kennzeichnen). " +
+                "Dann '## Deine Chats' – in 1–3 Sätzen, wer was geschrieben hat (nur wenn Chats vorhanden, sonst weglassen). " +
+                "Keine Einleitung, kein Fazit." + sprachZeile(),
+            "Schlagzeilen:\n$schlagzeilen\n\nUngelesene Chats:\n${chats.ifBlank { "(keine)" }}"
+        )
     }
 
     /** Beantwortet eine Frage zur App anhand des Hilfetexts. */
@@ -1440,8 +1499,12 @@ class App : Application() {
         val standard = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             DevLog.log("E900", "Absturz in Thread ${t.name}", e)
+            Absturz.speichern(this, t, e)
             standard?.uncaughtException(t, e)
         }
+        Offline.nachholen()
+        Sicherung.planen(this)
+        Briefing.planen(this)
     }
 }
 AISNIP_EOF
@@ -1461,7 +1524,9 @@ data class ArtikelText(
     val url: String,
     val text: String,
     val paywall: Boolean,
-    val bild: String = ""
+    val bild: String = "",
+    /** Aus der Offline-Kopie (gemerkter Artikel), weil die Seite gerade nicht lädt. */
+    val offline: Boolean = false
 )
 
 object ArtikelLeser {
@@ -1510,7 +1575,14 @@ object ArtikelLeser {
         .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#34;", "\"")
         .replace("&#39;", "'").replace("&apos;", "'").replace("&amp;", "&")
 
-    suspend fun lade(url: String): ArtikelText = withContext(Dispatchers.IO) {
+    /** Lädt den Artikel – klappt das nicht, wird die Offline-Kopie eines gemerkten Artikels genutzt. */
+    suspend fun lade(url: String): ArtikelText = try {
+        ladeOnline(url)
+    } catch (e: Exception) {
+        Offline.kopie(url) ?: throw e
+    }
+
+    suspend fun ladeOnline(url: String): ArtikelText = withContext(Dispatchers.IO) {
         if (host(url).contains("news.google.")) {
             throw AiFehler(
                 "E453",
@@ -1936,7 +2008,7 @@ import org.json.JSONObject
 /** Sichern & Wiederherstellen – ohne API-Keys, Nachrichten und Kosten. */
 object Backup {
     private val OHNE = setOf(
-        "k_oa", "k_ge", "ausg", "ausg_monat", "letzte", "letzte_akt", "foto_rev", "zugestimmt", "artikel_init", "sperre"
+        "k_oa", "k_ge", "ausg", "ausg_monat", "letzte", "letzte_akt", "foto_rev", "zugestimmt", "artikel_init", "sperre", "letzte_sicherung"
     )
 
     fun export(ctx: Context): String {
@@ -2402,6 +2474,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import kotlin.coroutines.resume
+import kotlinx.coroutines.sync.withLock
 
 /** Gemeinsame Einstellungen: echter Chrome-Kern, ohne „wv“-Kennung (manche Seiten sperren sonst). */
 @SuppressLint("SetJavaScriptEnabled")
@@ -2474,6 +2547,85 @@ object WebLeser {
                 it.destroy()
             }
             CookieManager.getInstance().flush()
+        }
+    }
+}
+
+/**
+ * Ersatzbilder: Manche Seiten (z. B. BILD) sperren einfache Abrufe. Dann liest ein unsichtbarer
+ * Browser nur das Vorschaubild (og:image) aus – ohne Bilder zu laden, immer nur eine Seite gleichzeitig.
+ */
+object BildErsatz {
+    private val einzeln = kotlinx.coroutines.sync.Mutex()
+    private val fehlschlaege = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private const val OG_JS = "(function(){var m=document.querySelector('meta[property=\"og:image\"],meta[name=\"og:image\"]," +
+        "meta[name=\"twitter:image\"],meta[property=\"twitter:image\"]');return m?(m.content||''):'';})()"
+
+    suspend fun og(url: String, host: String): String? {
+        // Seiten ohne Erfolg nach 3 Versuchen in dieser Sitzung nicht weiter belasten
+        if ((fehlschlaege[host] ?: 0) >= 3) return null
+        val r = einzeln.withLock { lesen(url) }
+        if (r.isNullOrBlank()) {
+            fehlschlaege[host] = (fehlschlaege[host] ?: 0) + 1
+            return null
+        }
+        fehlschlaege.remove(host)
+        return try {
+            java.net.URL(java.net.URL(url), r.replace("&amp;", "&")).toString()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun lesen(url: String): String? = withContext(Dispatchers.Main) {
+        var wv: WebView? = null
+        try {
+            withTimeoutOrNull(20_000) {
+                suspendCancellableCoroutine<String?> { fort ->
+                    val ctx = App.ctx
+                    val handler = Handler(Looper.getMainLooper())
+                    var fertig = false
+                    val w = WebView(ctx)
+                    wv = w
+                    w.einrichten(ctx)
+                    w.settings.blockNetworkImage = true
+                    var versuche = 0
+                    lateinit var holen: Runnable
+                    holen = Runnable {
+                        if (fertig) return@Runnable
+                        w.evaluateJavascript(OG_JS) { r ->
+                            if (fertig) return@evaluateJavascript
+                            val v = jsText(r)
+                            versuche++
+                            if (!v.isNullOrBlank() || versuche >= 4) {
+                                fertig = true
+                                fort.resume(v?.takeIf { it.isNotBlank() })
+                            } else {
+                                handler.postDelayed(holen, 1_500)
+                            }
+                        }
+                    }
+                    w.webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, u: String?) {
+                            handler.removeCallbacks(holen)
+                            handler.postDelayed(holen, 800)
+                        }
+                    }
+                    fort.invokeOnCancellation {
+                        fertig = true
+                        handler.removeCallbacks(holen)
+                    }
+                    w.loadUrl(url)
+                }
+            }
+        } catch (e: Exception) {
+            DevLog.log("E454", "Ersatzbild fehlgeschlagen", e)
+            null
+        } finally {
+            wv?.let {
+                it.stopLoading()
+                it.destroy()
+            }
         }
     }
 }
@@ -2702,7 +2854,7 @@ data class AppEintrag(val pkg: String, val label: String, val enabled: Boolean)
 
 data class VerlaufEintrag(val id: Long, val url: String, val titel: String, val quelle: String, val text: String, val ts: Long)
 
-data class Merk(val url: String, val titel: String, val quelle: String, val ts: Long, val bild: String = "")
+data class Merk(val url: String, val titel: String, val quelle: String, val ts: Long, val bild: String = "", val offline: Boolean = false)
 
 data class Quelle(val url: String, val name: String, val aktiv: Boolean, val fav: Boolean = false)
 
@@ -2721,7 +2873,11 @@ data class FeedArtikel(
     val region: String = "",
     val interesse: String = "",
     /** Bei Google-News-Artikeln: die aufgelöste echte Adresse (leer = noch nicht aufgelöst). */
-    val original: String = ""
+    val original: String = "",
+    /** Thema (Politik, Sport …); leer = noch nicht eingeordnet. */
+    val thema: String = "",
+    /** Gleiche Meldung aus anderen Quellen (nur zur Anzeige, nicht gespeichert). */
+    val weitere: List<FeedArtikel> = emptyList()
 ) {
     val istGoogle: Boolean get() = link.contains("news.google.")
     val anzeige: String get() = herkunft.ifBlank { quelle }
@@ -2751,7 +2907,7 @@ object Bekannt {
 fun sha(s: String): String =
     MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 7) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 8) {
 
     companion object {
         @Volatile
@@ -2810,6 +2966,19 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
             } catch (_: Exception) {
             }
         }
+        if (oldVersion < 8) {
+            // 2.5: Themen-Filter, Offline-Kopie gemerkter Artikel, Bilder erneut versuchen
+            for (sql in listOf(
+                "ALTER TABLE feed ADD COLUMN thema TEXT DEFAULT ''",
+                "ALTER TABLE merk ADD COLUMN text TEXT DEFAULT ''",
+                "UPDATE feed SET bild = '' WHERE bild = '-'"
+            )) {
+                try {
+                    db.execSQL(sql)
+                } catch (_: Exception) {
+                }
+            }
+        }
         if (oldVersion < 4) {
             // Alte Google-News-Einträge ohne echte Quelle aufräumen
             db.execSQL("DELETE FROM feed WHERE link LIKE '%news.google.%' AND (herkunft IS NULL OR herkunft = '')")
@@ -2818,9 +2987,9 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
 
     private fun tabellenV2(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS verlauf(id INTEGER PRIMARY KEY AUTOINCREMENT, schluessel TEXT UNIQUE, url TEXT, titel TEXT, quelle TEXT, text TEXT, ts INTEGER)")
-        db.execSQL("CREATE TABLE IF NOT EXISTS merk(url TEXT PRIMARY KEY, titel TEXT, quelle TEXT, ts INTEGER, bild TEXT DEFAULT '')")
+        db.execSQL("CREATE TABLE IF NOT EXISTS merk(url TEXT PRIMARY KEY, titel TEXT, quelle TEXT, ts INTEGER, bild TEXT DEFAULT '', text TEXT DEFAULT '')")
         db.execSQL("CREATE TABLE IF NOT EXISTS quellen(url TEXT PRIMARY KEY, name TEXT, aktiv INTEGER, fav INTEGER DEFAULT 0)")
-        db.execSQL("CREATE TABLE IF NOT EXISTS feed(link TEXT PRIMARY KEY, titel TEXT, quelle TEXT, beschreibung TEXT, ts INTEGER, gelesen INTEGER DEFAULT 0, bild TEXT DEFAULT '', herkunft TEXT DEFAULT '', herkunft_url TEXT DEFAULT '', video INTEGER DEFAULT 0, weg INTEGER DEFAULT 0, region TEXT DEFAULT '', interesse TEXT DEFAULT '', original TEXT DEFAULT '')")
+        db.execSQL("CREATE TABLE IF NOT EXISTS feed(link TEXT PRIMARY KEY, titel TEXT, quelle TEXT, beschreibung TEXT, ts INTEGER, gelesen INTEGER DEFAULT 0, bild TEXT DEFAULT '', herkunft TEXT DEFAULT '', herkunft_url TEXT DEFAULT '', video INTEGER DEFAULT 0, weg INTEGER DEFAULT 0, region TEXT DEFAULT '', interesse TEXT DEFAULT '', original TEXT DEFAULT '', thema TEXT DEFAULT '')")
     }
 
     fun insertMsg(m: Msg, schluessel: String): Boolean {
@@ -3008,8 +3177,26 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
             put("url", url); put("titel", titel); put("quelle", quelle); put("ts", System.currentTimeMillis())
             put("bild", bild)
         }
-        writableDatabase.insertWithOnConflict("merk", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        // Offline-Kopie nicht überschreiben, falls schon vorhanden
+        if (writableDatabase.insertWithOnConflict("merk", null, cv, SQLiteDatabase.CONFLICT_IGNORE) == -1L) {
+            writableDatabase.update("merk", cv, "url = ?", arrayOf(url))
+        }
         Live.rev++
+        Offline.sichern(url)
+    }
+
+    fun merkText(url: String): String =
+        readableDatabase.rawQuery("SELECT IFNULL(text, '') FROM merk WHERE url = ?", arrayOf(url)).use { if (it.moveToFirst()) it.getString(0) else "" }
+
+    fun setMerkText(url: String, text: String) {
+        writableDatabase.update("merk", ContentValues().apply { put("text", text) }, "url = ?", arrayOf(url))
+    }
+
+    /** Gemerkte Artikel ohne Offline-Kopie. */
+    fun merkOhneText(): List<String> {
+        val out = mutableListOf<String>()
+        readableDatabase.rawQuery("SELECT url FROM merk WHERE IFNULL(text, '') = ''", null).use { c -> while (c.moveToNext()) out += c.getString(0) }
+        return out
     }
 
     fun istGemerkt(url: String): Boolean =
@@ -3017,8 +3204,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
 
     fun merkliste(): List<Merk> {
         val out = mutableListOf<Merk>()
-        readableDatabase.rawQuery("SELECT url, titel, quelle, ts, bild FROM merk ORDER BY ts DESC", null).use { c ->
-            while (c.moveToNext()) out += Merk(c.getString(0), c.getString(1), c.getString(2), c.getLong(3), c.getString(4) ?: "")
+        readableDatabase.rawQuery("SELECT url, titel, quelle, ts, bild, IFNULL(text, '') NOT IN ('', '-') FROM merk ORDER BY ts DESC", null).use { c ->
+            while (c.moveToNext()) out += Merk(c.getString(0), c.getString(1), c.getString(2), c.getLong(3), c.getString(4) ?: "", c.getInt(5) == 1)
         }
         return out
     }
@@ -3071,7 +3258,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
             put("link", a.link); put("titel", a.titel); put("quelle", a.quelle)
             put("beschreibung", a.beschreibung); put("ts", a.ts); put("gelesen", 0); put("bild", a.bild)
             put("herkunft", a.herkunft); put("herkunft_url", a.herkunftUrl); put("video", if (a.video) 1 else 0)
-            put("region", a.region); put("interesse", a.interesse)
+            put("region", a.region); put("interesse", a.interesse); put("thema", a.thema)
         }
         return writableDatabase.insertWithOnConflict("feed", null, cv, SQLiteDatabase.CONFLICT_IGNORE) != -1L
     }
@@ -3082,18 +3269,37 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         val (wo, args) = if (region == null) "weg = 0" to arrayOf(limit.toString())
         else "weg = 0 AND IFNULL(region, '') = ?" to arrayOf(region, limit.toString())
         readableDatabase.rawQuery(
-            "SELECT link, titel, quelle, beschreibung, ts, gelesen, bild, herkunft, herkunft_url, video, region, interesse, original FROM feed WHERE $wo ORDER BY ts DESC LIMIT ?",
+            "SELECT link, titel, quelle, beschreibung, ts, gelesen, bild, herkunft, herkunft_url, video, region, interesse, original, thema FROM feed WHERE $wo ORDER BY ts DESC LIMIT ?",
             args
         ).use { c ->
             while (c.moveToNext()) {
                 out += FeedArtikel(
                     c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), c.getInt(5) == 1,
                     c.getString(6) ?: "", c.getString(7) ?: "", c.getString(8) ?: "", c.getInt(9) == 1,
-                    c.getString(10) ?: "", c.getString(11) ?: "", c.getString(12) ?: ""
+                    c.getString(10) ?: "", c.getString(11) ?: "", c.getString(12) ?: "", c.getString(13) ?: ""
                 )
             }
         }
         return out
+    }
+
+    /** Noch nicht eingeordnete Artikel (Link, Titel, Beschreibung) – neueste zuerst. */
+    fun ohneThema(limit: Int): List<Triple<String, String, String>> {
+        val out = mutableListOf<Triple<String, String, String>>()
+        readableDatabase.rawQuery(
+            "SELECT link, titel, IFNULL(beschreibung, '') FROM feed WHERE weg = 0 AND IFNULL(thema, '') = '' ORDER BY ts DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { c -> while (c.moveToNext()) out += Triple(c.getString(0), c.getString(1), c.getString(2)) }
+        return out
+    }
+
+    fun setThema(link: String, thema: String) {
+        writableDatabase.update("feed", ContentValues().apply { put("thema", thema) }, "link = ?", arrayOf(link))
+    }
+
+    /** Neues eigenes Thema: „Sonstiges“ noch einmal einordnen lassen. */
+    fun sonstigesNeu() {
+        writableDatabase.update("feed", ContentValues().apply { put("thema", "") }, "thema = ?", arrayOf(Themen.SONST))
     }
 
     /** Aufgelöste echte Adresse eines Google-News-Artikels speichern. */
@@ -3484,6 +3690,19 @@ object Einst {
     var feedWahl by StrP("feed_wahl", "")
     /** Google-Links nur im WLAN auflösen (Bilder & Zusammenfassung für Google-Artikel). */
     var googleNurWlan by BoolP("google_wlan", false)
+
+    // 2.5: Themen-Filter
+    var themenReihe by StrP("themen_reihe", "")
+    var themenAus by StrP("themen_aus", "")
+    var kiThemen by BoolP("ki_themen", true)
+
+    // 2.5: Morgen-Briefing
+    var briefingAn by BoolP("briefing_an", false)
+    var briefingZeit by StrP("briefing_zeit", "07:00")
+
+    // 2.5: Wöchentliche Sicherung der Einstellungen (ohne API-Keys)
+    var autoSicherung by BoolP("auto_sicherung", true)
+    var letzteSicherung by LongP("letzte_sicherung", 0L)
     /** Seiten ohne eigenen Feed: "google" = immer über Google folgen, "skip" = überspringen, "sammeln" = am Ende fragen. */
     var ohneFeed by StrP("ohne_feed", "google")
     /** Sende-Helfer je App (JSON: Paket → "aus" / "einfuegen" / "senden"). */
@@ -3594,6 +3813,366 @@ object Einst {
     fun loescheCaches() {
         val keys = p.all.keys.filter { it.startsWith("cache_") }
         put { keys.forEach { remove(it) } }
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Extras.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Extras.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.Manifest
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.MediaStore
+import android.widget.RemoteViews
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+// ======================= Absturz-Bericht =======================
+
+/** Merkt sich einen Absturz – beim nächsten Start bietet AI Snip „Bericht kopieren“ an. */
+object Absturz {
+    private fun datei(ctx: Context) = File(ctx.filesDir, "absturz.txt")
+
+    fun speichern(ctx: Context, t: Thread, e: Throwable) {
+        try {
+            val text = buildString {
+                appendLine("=== AI Snip Absturz ===")
+                appendLine("Zeit: " + SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.GERMANY).format(Date()))
+                appendLine("App ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
+                appendLine("Thread: ${t.name}")
+                appendLine(android.util.Log.getStackTraceString(e).take(12_000))
+            }
+            datei(ctx).writeText(text)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Bericht des letzten Absturzes (ohne API-Keys – es stehen nur Fehlerzeilen darin). */
+    fun bericht(ctx: Context): String? = try {
+        datei(ctx).takeIf { it.exists() }?.readText()?.takeIf { it.isNotBlank() }
+    } catch (_: Exception) {
+        null
+    }
+
+    fun vergessen(ctx: Context) {
+        try {
+            datei(ctx).delete()
+        } catch (_: Exception) {
+        }
+    }
+}
+
+// ======================= Wöchentliche Sicherung =======================
+
+/** Sichert die Einstellungen einmal pro Woche in „Downloads/AI Snip“ (ohne API-Keys, die letzten 4 bleiben). */
+object Sicherung {
+    private const val ARBEIT = "aisnip_sicherung"
+
+    fun planen(ctx: Context) {
+        try {
+            val wm = WorkManager.getInstance(ctx)
+            if (Einst.autoSicherung) {
+                val req = PeriodicWorkRequestBuilder<SicherungWorker>(7, TimeUnit.DAYS)
+                    .setInitialDelay(1, TimeUnit.HOURS)
+                    .build()
+                wm.enqueueUniquePeriodicWork(ARBEIT, ExistingPeriodicWorkPolicy.KEEP, req)
+            } else {
+                wm.cancelUniqueWork(ARBEIT)
+            }
+        } catch (e: Exception) {
+            DevLog.log("E496", "Sicherung konnte nicht geplant werden", e)
+        }
+    }
+
+    /** Schreibt eine Sicherung nach Downloads/AI Snip. Gibt den Dateinamen zurück. */
+    fun jetzt(ctx: Context): String {
+        val text = Backup.export(ctx)
+        val name = "AI-Snip-Sicherung-" + SimpleDateFormat("yyyy-MM-dd", Locale.GERMANY).format(Date()) + ".json"
+        val cr = ctx.contentResolver
+        val ordner = android.os.Environment.DIRECTORY_DOWNLOADS + "/AI Snip"
+        // Gleicher Tag: alte Datei ersetzen
+        alte(ctx).filter { it.second == name }.forEach {
+            try {
+                cr.delete(it.first, null, null)
+            } catch (_: Exception) {
+            }
+        }
+        val werte = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, ordner)
+        }
+        val uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, werte) ?: throw AiFehler("E496", "Sicherung konnte nicht angelegt werden")
+        cr.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+        // Nur die letzten 4 behalten
+        alte(ctx).drop(4).forEach {
+            try {
+                cr.delete(it.first, null, null)
+            } catch (_: Exception) {
+            }
+        }
+        Einst.letzteSicherung = System.currentTimeMillis()
+        return name
+    }
+
+    /** Eigene Sicherungen, neueste zuerst. */
+    private fun alte(ctx: Context): List<Pair<android.net.Uri, String>> {
+        val out = mutableListOf<Pair<android.net.Uri, String>>()
+        try {
+            ctx.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(android.provider.BaseColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
+                "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?", arrayOf("AI-Snip-Sicherung-%"),
+                "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    out += android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0)) to c.getString(1)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+}
+
+class SicherungWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result = try {
+        if (Einst.autoSicherung) Sicherung.jetzt(applicationContext)
+        Result.success()
+    } catch (e: Exception) {
+        DevLog.log("E496", "Wöchentliche Sicherung fehlgeschlagen", e)
+        Result.success()
+    }
+}
+
+// ======================= Morgen-Briefing =======================
+
+object Briefing {
+    private const val ARBEIT = "aisnip_briefing"
+    private const val KANAL = "briefing"
+
+    private fun datei(ctx: Context) = File(ctx.filesDir, "briefing.md")
+
+    fun text(ctx: Context): String = try {
+        datei(ctx).takeIf { it.exists() }?.readText() ?: ""
+    } catch (_: Exception) {
+        ""
+    }
+
+    fun zeit(ctx: Context): Long = datei(ctx).let { if (it.exists()) it.lastModified() else 0L }
+
+    /** Millisekunden bis zur nächsten eingestellten Uhrzeit. */
+    private fun bisZur(zeit: String): Long {
+        val (h, m) = zeit.split(":").let { (it.getOrNull(0)?.toIntOrNull() ?: 7) to (it.getOrNull(1)?.toIntOrNull() ?: 0) }
+        val jetzt = Calendar.getInstance()
+        val ziel = (jetzt.clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, h.coerceIn(0, 23)); set(Calendar.MINUTE, m.coerceIn(0, 59))
+            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }
+        if (!ziel.after(jetzt)) ziel.add(Calendar.DAY_OF_MONTH, 1)
+        return ziel.timeInMillis - jetzt.timeInMillis
+    }
+
+    /** [neu] = Uhrzeit geändert: Plan neu anlegen. */
+    fun planen(ctx: Context, neu: Boolean = false) {
+        try {
+            val wm = WorkManager.getInstance(ctx)
+            if (Einst.briefingAn) {
+                val req = PeriodicWorkRequestBuilder<BriefingWorker>(24, TimeUnit.HOURS)
+                    .setInitialDelay(bisZur(Einst.briefingZeit), TimeUnit.MILLISECONDS)
+                    .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                    .build()
+                wm.enqueueUniquePeriodicWork(
+                    ARBEIT,
+                    if (neu) ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE else ExistingPeriodicWorkPolicy.KEEP,
+                    req
+                )
+            } else {
+                wm.cancelUniqueWork(ARBEIT)
+            }
+        } catch (e: Exception) {
+            DevLog.log("E813", "Morgen-Briefing konnte nicht geplant werden", e)
+        }
+    }
+
+    /** Sofort im Hintergrund erstellen (Knopf „Jetzt erstellen“). */
+    fun sofort(ctx: Context) {
+        WorkManager.getInstance(ctx).enqueue(
+            OneTimeWorkRequestBuilder<BriefingWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .build()
+        )
+    }
+
+    /** Erstellt das Briefing aus Feed, Regionen und ungelesenen Chats. */
+    suspend fun erstellen(ctx: Context): String {
+        try {
+            Feeds.aktualisieren(ctx)
+        } catch (e: Exception) {
+            DevLog.log("E813", "Briefing: Feed nicht aktualisiert", e)
+        }
+        val db = Db.get(ctx)
+        val tag = System.currentTimeMillis() - 20 * 3_600_000L
+        val zeilen = mutableListOf<String>()
+        Feeds.liste(ctx, "").filter { it.ts > tag }.take(40).forEach {
+            zeilen += "- ${it.titel} (${it.anzeige}${if (it.weitere.isNotEmpty()) ", ${it.weitere.size + 1} Quellen" else ""})"
+        }
+        Regionen.alle().forEach { r ->
+            db.feed(60, r.id).filter { it.ts > tag }.take(8).forEach { zeilen += "- 📍 ${r.name}: ${it.titel} (${it.anzeige})" }
+        }
+        if (zeilen.isEmpty()) throw AiFehler("E400", "Keine aktuellen Schlagzeilen für das Briefing")
+        val neu = db.nachrichten(seit = System.currentTimeMillis() - 24 * 3_600_000L, limit = 500).filter { Gelesen.istNeu(ctx, it) }
+        val chats = neu.groupBy { "${it.app} · ${it.chat}" }.entries.take(15).joinToString("\n") { (k, l) ->
+            "$k: " + l.takeLast(3).joinToString(" | ") { m -> "${m.sender}: ${m.text.take(120)}" }
+        }
+        val r = Ai.briefing(zeilen.joinToString("\n"), chats)
+        val titel = "Morgen-Briefing " + SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date())
+        datei(ctx).writeText(r.text)
+        db.verlaufSpeichere(sha("br|" + System.currentTimeMillis()), "", titel, "${zeilen.size} Schlagzeilen · ${neu.size} Chat-Nachrichten", r.text)
+        return r.text
+    }
+
+    fun melden(ctx: Context, text: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        val nm = NotificationManagerCompat.from(ctx)
+        nm.createNotificationChannel(
+            NotificationChannelCompat.Builder(KANAL, NotificationManagerCompat.IMPORTANCE_DEFAULT).setName("Morgen-Briefing").build()
+        )
+        fun oeffnen(nr: Int, vorlesen: Boolean): PendingIntent {
+            val i = Intent(ctx, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra("seite", "briefing")
+                .putExtra("vorlesen", vorlesen)
+            return PendingIntent.getActivity(ctx, nr, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
+        val klar = Md.klartext(text)
+        try {
+            nm.notify(
+                1500,
+                NotificationCompat.Builder(ctx, KANAL)
+                    .setSmallIcon(R.drawable.ic_tile)
+                    .setContentTitle("☀️ Dein Morgen-Briefing")
+                    .setContentText(klar.lines().firstOrNull { it.isNotBlank() && !it.startsWith("Top") } ?: klar.take(80))
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(klar.take(900)))
+                    .setContentIntent(oeffnen(1501, false))
+                    .addAction(0, "🔊 Vorlesen", oeffnen(1502, true))
+                    .setAutoCancel(true)
+                    .build()
+            )
+        } catch (e: SecurityException) {
+            DevLog.log("E810", "Benachrichtigung nicht erlaubt", e)
+        }
+    }
+}
+
+class BriefingWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result = try {
+        val t = Briefing.erstellen(applicationContext)
+        Briefing.melden(applicationContext, t)
+        Result.success()
+    } catch (e: Exception) {
+        DevLog.log("E813", "Morgen-Briefing fehlgeschlagen", e)
+        if (runAttemptCount < 2) Result.retry() else Result.success()
+    }
+}
+
+// ======================= Startbildschirm-Widget =======================
+
+/** Widget: neueste Schlagzeilen zu deinen Stichwörtern und ungelesene Chats. Antippen öffnet die Zusammenfassung. */
+class SnipWidget : AppWidgetProvider() {
+    override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
+        zeichnen(ctx, mgr, ids)
+    }
+
+    companion object {
+        private val ZEILEN = intArrayOf(R.id.w_t1, R.id.w_t2, R.id.w_t3, R.id.w_t4, R.id.w_t5)
+
+        private val bereich = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+        private var auftrag: kotlinx.coroutines.Job? = null
+
+        /** Im Hintergrund neu zeichnen – mehrere Aufrufe kurz hintereinander zählen als einer. */
+        fun auffrischen(ctx: Context) {
+            val app = ctx.applicationContext
+            auftrag?.cancel()
+            auftrag = bereich.launch {
+                kotlinx.coroutines.delay(800)
+                try {
+                    val mgr = AppWidgetManager.getInstance(app)
+                    val ids = mgr.getAppWidgetIds(ComponentName(app, SnipWidget::class.java))
+                    if (ids.isNotEmpty()) zeichnen(app, mgr, ids)
+                } catch (e: Exception) {
+                    DevLog.log("E820", "Widget nicht aktualisiert", e)
+                }
+            }
+        }
+
+        private fun zeichnen(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
+            val db = Db.get(ctx)
+            val woerter = Feeds.woerter(Einst.alarmWoerter)
+            val treffer = if (woerter.isEmpty()) emptyList() else db.feed(400).filter { Feeds.istAlarm(it) }.take(ZEILEN.size)
+            val neuChats = try {
+                Gelesen.anzahl(ctx, db.nachrichten(limit = 300))
+            } catch (_: Exception) {
+                0
+            }
+            val v = RemoteViews(ctx.packageName, R.layout.widget)
+            v.setTextViewText(R.id.w_chats, if (neuChats > 0) "💬 $neuChats ungelesen" else "💬 keine neuen Chats")
+            v.setOnClickPendingIntent(R.id.w_chats, oeffnen(ctx, 4000, "tab", "chats"))
+            v.setOnClickPendingIntent(R.id.w_kopf, oeffnen(ctx, 4001, "tab", "news"))
+            val leer = when {
+                woerter.isEmpty() -> "Keine Stichwörter eingetragen – in AI Snip unter News → ✏️ → Stichwort-Alarm."
+                treffer.isEmpty() -> "Noch keine Treffer für: " + woerter.take(5).joinToString(", ")
+                else -> ""
+            }
+            v.setTextViewText(R.id.w_leer, leer)
+            v.setViewVisibility(R.id.w_leer, if (leer.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE)
+            ZEILEN.forEachIndexed { i, id ->
+                val a = treffer.getOrNull(i)
+                if (a == null) {
+                    v.setViewVisibility(id, android.view.View.GONE)
+                } else {
+                    v.setViewVisibility(id, android.view.View.VISIBLE)
+                    v.setTextViewText(id, "• ${a.titel}  ·  ${a.anzeige}")
+                    v.setOnClickPendingIntent(id, oeffnen(ctx, 4100 + i, "artikel", a.original.ifBlank { a.link }))
+                }
+            }
+            for (w in ids) mgr.updateAppWidget(w, v)
+        }
+
+        private fun oeffnen(ctx: Context, nr: Int, schluessel: String, wert: String): PendingIntent {
+            val i = Intent(ctx, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra(schluessel, wert)
+            return PendingIntent.getActivity(ctx, nr, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
     }
 }
 AISNIP_EOF
@@ -3831,6 +4410,9 @@ object Feeds {
         db.feedAlteLoeschen(System.currentTimeMillis() - Einst.loeschTage * 86_400_000L)
         Einst.letzteAktualisierung = System.currentTimeMillis()
         Live.rev++
+        // Themen im Hintergrund einordnen (Rubrik → Adresse → KI), Widget auffrischen
+        Themen.imHintergrund(ctx)
+        SnipWidget.auffrischen(ctx)
         neu
     }
 
@@ -3850,7 +4432,8 @@ object Feeds {
             out += FeedArtikel(
                 link = loc, titel = ArtikelLeser.ohneHtml(titel), quelle = quelle, beschreibung = "",
                 ts = datum(datum, jetzt - i * 60_000L), bild = if (bild.startsWith("http")) bild else "",
-                video = istVideo(loc, "")
+                video = istVideo(loc, ""),
+                thema = Themen.ausQuelle(feld(b, "news:keywords") ?: "", loc)
             )
         }
         return out
@@ -3943,12 +4526,59 @@ object Feeds {
         val alle = roh.filter { a ->
             (region != null || passt(a)) && (!Einst.nurUngelesen || !a.gelesen) &&
                 !(region == null && a.istGoogle && a.herkunftUrl.isNotBlank() && domain(a.herkunftUrl) in abo)
-        }.let { begrenzen(it) }
+        }.let { buendeln(begrenzen(it)) }
         val tag = System.currentTimeMillis() - 86_400_000L
         val eil = alle.filter { istEil(it) }.sortedByDescending { it.ts }
         val favNeu = alle.filter { it !in eil && it.quelle in fav && !it.gelesen && it.ts > tag }
         val rest = alle.filter { it !in eil && it !in favNeu }
         return eil + mischen(favNeu) + mischen(rest)
+    }
+
+    private val FUELL = setOf(
+        "dass", "nach", "nicht", "eine", "einen", "einem", "einer", "über", "ueber", "sich", "sind", "wird", "werden", "wurde",
+        "auch", "noch", "mehr", "jetzt", "heute", "gegen", "unter", "dieser", "diese", "dieses", "beim", "aber", "oder", "wenn",
+        "weil", "schon", "will", "soll", "kann", "muss", "haben", "hatte", "zwei", "drei", "ganz", "neue", "neuer", "neues",
+        "live", "ticker", "news", "video", "fotos", "bilder"
+    )
+
+    private fun stamm(titel: String): Set<String> =
+        titel.lowercase().split(Regex("[^\\p{L}\\p{N}]+"))
+            .filter { it.length >= 4 && it !in FUELL }
+            .map { it.take(6) }
+            .toSet()
+
+    /** Gleiche Meldung aus mehreren Quellen (ähnlicher Titel, höchstens 36 Stunden auseinander) zu einer Karte bündeln. */
+    private fun buendeln(liste: List<FeedArtikel>): List<FeedArtikel> {
+        val w = liste.map { stamm(it.titel) }
+        val genutzt = BooleanArray(liste.size)
+        val out = ArrayList<FeedArtikel>(liste.size)
+        for (i in liste.indices) {
+            if (genutzt[i]) continue
+            genutzt[i] = true
+            val gruppe = mutableListOf(liste[i])
+            if (w[i].size >= 3) {
+                for (j in i + 1 until liste.size) {
+                    if (genutzt[j] || w[j].size < 3) continue
+                    val b = liste[j]
+                    if (kotlin.math.abs(b.ts - liste[i].ts) > 36 * 3_600_000L) continue
+                    if (gruppe.any { it.anzeige == b.anzeige }) continue
+                    val schnitt = w[i].count { it in w[j] }
+                    val jaccard = schnitt.toDouble() / (w[i].size + w[j].size - schnitt)
+                    if ((schnitt >= 3 && jaccard >= 0.4) || (schnitt >= 2 && jaccard >= 0.6)) {
+                        genutzt[j] = true
+                        gruppe += b
+                    }
+                }
+            }
+            if (gruppe.size == 1) {
+                out += liste[i]
+            } else {
+                // Karte zeigt am liebsten einen eigenen Feed mit Bild
+                val haupt = gruppe.firstOrNull { !it.istGoogle && it.bild.startsWith("http") } ?: gruppe.firstOrNull { !it.istGoogle } ?: gruppe[0]
+                out += haupt.copy(weitere = gruppe.filter { it !== haupt })
+            }
+        }
+        return out
     }
 
     /** Gibt (Kanal-Titel, Artikel) zurück. */
@@ -3972,6 +4602,7 @@ object Feeds {
         var herkunft = StringBuilder()
         var herkunftUrl = ""
         var istVideoEintrag = false
+        var kat = StringBuilder()
         val jetzt = System.currentTimeMillis()
         var ereignis = p.eventType
         while (ereignis != XmlPullParser.END_DOCUMENT) {
@@ -3986,6 +4617,9 @@ object Feeds {
                         herkunft = StringBuilder()
                         herkunftUrl = ""
                         istVideoEintrag = false
+                        kat = StringBuilder()
+                    } else if (imEintrag && tag == "category") {
+                        p.getAttributeValue(null, "term")?.let { kat.append(it).append(' ') }
                     } else if (imEintrag && tag == "source") {
                         herkunftUrl = p.getAttributeValue(null, "url") ?: ""
                     } else if (imEintrag && (tag == "enclosure" || tag == "media:content" || tag == "media:thumbnail")) {
@@ -4016,6 +4650,7 @@ object Feeds {
                             }
                             "content:encoded" -> if (roh.length < 20_000) roh.append(t)
                             "source" -> herkunft.append(t)
+                            "category", "dc:subject" -> if (kat.length < 300) kat.append(t).append(' ')
                             "pubdate", "published", "updated", "dc:date" -> datum.append(t)
                         }
                     } else if (tag == "title" && kanal == null && t.isNotBlank()) {
@@ -4050,7 +4685,8 @@ object Feeds {
                                 bild = if (bild.startsWith("http")) bild else "",
                                 herkunft = hk,
                                 herkunftUrl = herkunftUrl,
-                                video = istVideoEintrag || istVideo(l, "")
+                                video = istVideoEintrag || istVideo(l, ""),
+                                thema = Themen.ausQuelle(ArtikelLeser.ohneHtml(kat.toString()), l)
                             )
                         }
                     }
@@ -4065,12 +4701,21 @@ object Feeds {
     private val sperre = kotlinx.coroutines.sync.Semaphore(3)
 
     /** Lädt das Vorschaubild eines Artikels nach (nur der Seitenkopf wird geladen). */
-    suspend fun ogBild(link: String): String? = sperre.withPermit {
-        withContext(Dispatchers.IO) {
-            if (ArtikelLeser.host(link).contains("news.google.")) return@withContext null
-            val html = Net.kopf(link) ?: return@withContext null
-            ArtikelLeser.ogBild(html, link)
+    suspend fun ogBild(link: String): String? {
+        val host = ArtikelLeser.host(link).removePrefix("www.")
+        if (host.contains("news.google.")) return null
+        var leer = false
+        if (host !in Net.gesperrt) {
+            val r = sperre.withPermit {
+                withContext(Dispatchers.IO) { Net.kopf(link)?.let { ArtikelLeser.ogBild(it, link) ?: "" } }
+            }
+            if (!r.isNullOrEmpty()) return r
+            leer = r != null
+            if (!leer && host !in Net.gesperrt) return null
         }
+        // Seite sperrt den Abruf oder liefert eine Schutzseite: über den unsichtbaren Browser
+        if (Einst.googleNurWlan && !imWlan(App.ctx)) return null
+        return BildErsatz.og(link, host)
     }
 
     private val FORMATE = listOf(
@@ -4167,6 +4812,7 @@ object Gelesen {
         }
         e.apply()
         rev++
+        SnipWidget.auffrischen(ctx)
     }
 }
 AISNIP_EOF
@@ -4217,12 +4863,6 @@ object GoogleAufloeser {
 
     fun original(link: String): String? = ziele[link]?.original?.takeIf { it.isNotBlank() }
 
-    private fun wlan(ctx: Context): Boolean {
-        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-    }
-
     /** Karte ist sichtbar: Link in die Warteschlange (doppelte werden ignoriert). */
     fun anstossen(ctx: Context, link: String) {
         if (ziele.containsKey(link) || !inArbeit.add(link)) return
@@ -4245,7 +4885,7 @@ object GoogleAufloeser {
     }
 
     private suspend fun bearbeiten(ctx: Context, link: String) {
-        if (Einst.googleNurWlan && !wlan(ctx)) return
+        if (Einst.googleNurWlan && !imWlan(ctx)) return
         val ziel = schnell(link) ?: ueberBrowser(link) ?: return
         if (ziel.contains("google.", ignoreCase = true)) return
         val db = Db.get(ctx)
@@ -4709,6 +5349,7 @@ class Listener : NotificationListenerService() {
             db.loescheAelter(System.currentTimeMillis() - Einst.loeschTage * 86_400_000L)
             ChatBilder.aufraeumen(this)
             Live.rev++
+            SnipWidget.auffrischen(this)
         }
     }
 }
@@ -4811,6 +5452,8 @@ class MainActivity : FragmentActivity() {
         schnell = intent?.getBooleanExtra("schnell", false) == true
         startTab = intent?.getStringExtra("tab")
         Start.artikel = intent?.getStringExtra("artikel")
+        Start.seite = intent?.getStringExtra("seite")
+        Start.vorlesen = intent?.getBooleanExtra("vorlesen", false) == true
         setContent {
             AiSnipTheme {
                 // Die App bleibt unter dem Sperrbildschirm erhalten – nach dem Entsperren ist man an derselben Stelle
@@ -4829,6 +5472,10 @@ class MainActivity : FragmentActivity() {
         if (intent.getBooleanExtra("schnell", false)) schnell = true
         intent.getStringExtra("tab")?.let { startTab = it }
         intent.getStringExtra("artikel")?.let { Start.artikel = it }
+        intent.getStringExtra("seite")?.let {
+            Start.vorlesen = intent.getBooleanExtra("vorlesen", false)
+            Start.seite = it
+        }
     }
 
     /** Home-Taste während ein Video läuft: als kleines Fenster weiterspielen (Bild-in-Bild). */
@@ -4961,6 +5608,34 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
             Start.artikel = null
         }
     }
+    val startSeite = Start.seite
+    LaunchedEffect(startSeite) {
+        if (startSeite != null) {
+            oeffne(startSeite)
+            Start.seite = null
+        }
+    }
+    // Nach einem Absturz: Bericht zum Kopieren anbieten
+    var absturz by remember { mutableStateOf(Absturz.bericht(startKontext)) }
+    val ab = absturz
+    if (ab != null) {
+        val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { Absturz.vergessen(startKontext); absturz = null },
+            title = { Text("AI Snip wurde unerwartet beendet") },
+            text = { Text("Kopiere den Bericht und schick ihn an den Entwickler – so lässt sich der Fehler beheben. Er enthält keine API-Keys und keine Nachrichten.") },
+            confirmButton = {
+                androidx.compose.material3.Button(onClick = {
+                    clip.setText(androidx.compose.ui.text.AnnotatedString(ab + "\n\n" + DevLog.bericht(startKontext)))
+                    Absturz.vergessen(startKontext)
+                    absturz = null
+                }) { Text("Bericht kopieren") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { Absturz.vergessen(startKontext); absturz = null }) { Text("Ignorieren") }
+            }
+        )
+    }
     val zurueck: () -> Unit = {
         seite = stapel.lastOrNull() ?: "tabs"
         stapel = stapel.dropLast(1)
@@ -4992,6 +5667,8 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
             "quellen" -> QuellenScreen(onBack = zurueck, scroll = sc("quellen"))
             "artikel" -> ArtikelAnsicht(url = artikelUrl, text = null, imFenster = false, onSchliessen = zurueck)
             "video" -> VideoAnsicht(seite = artikelUrl, onBack = zurueck)
+            "suche" -> SucheScreen(onBack = zurueck, zeigeArtikel = zeigeArtikel)
+            "briefing" -> BriefingScreen(onBack = zurueck, scroll = sc("briefing"))
             else -> {
                 val reiter = listOf(
                     Triple("chats", "Chats", Icons.Default.Email),
@@ -5126,6 +5803,9 @@ fun SymbolMitZaehler(icon: ImageVector, name: String, anzahl: Int, tint: Color =
 /** Ziel, mit dem die App geöffnet wurde (z. B. Artikel aus einer Benachrichtigung). */
 object Start {
     var artikel by mutableStateOf<String?>(null)
+    /** Seite aus einer Benachrichtigung (z. B. „briefing“) und ob gleich vorgelesen wird. */
+    var seite by mutableStateOf<String?>(null)
+    var vorlesen = false
 }
 AISNIP_EOF
 
@@ -5540,6 +6220,11 @@ object Net {
         c.setRequestProperty("Cache-Control", "no-cache")
     }
 
+    private val SPERRE = setOf(401, 403, 429, 503)
+
+    /** Seiten, die einfache Abrufe sperren (403/401/429/503) – Bilder kommen dann über den unsichtbaren Browser. */
+    val gesperrt: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     /** Lädt nur den Anfang einer Seite (für Vorschaubilder). */
     fun kopf(url: String, maxBytes: Int = 80_000): String? {
         var adresse = url
@@ -5559,6 +6244,9 @@ object Net {
                     val ziel = c.getHeaderField("Location") ?: return null
                     adresse = URL(URL(adresse), ziel).toString()
                     return@repeat
+                }
+                if (status in SPERRE) {
+                    URL(adresse).host?.let { gesperrt.add(it.removePrefix("www.")) }
                 }
                 if (status !in 200..299) return null
                 val puffer = ByteArray(maxBytes)
@@ -5590,6 +6278,84 @@ object Net {
             Charsets.UTF_8
         }
     }
+}
+
+/** Läuft das Gerät gerade im WLAN (oder per Kabel)? */
+fun imWlan(ctx: android.content.Context): Boolean {
+    val cm = ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+    val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+    return caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Offline.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Offline.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import org.json.JSONObject
+
+/** Offline-Lesen: Gemerkte Artikel werden samt Text gespeichert und sind ohne Netz lesbar. */
+object Offline {
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sperre = Semaphore(2)
+
+    fun sichern(url: String) {
+        if (!url.startsWith("http") || url.contains("news.google.")) return
+        bereich.launch {
+            sperre.withPermit {
+                try {
+                    val db = Db.get(App.ctx)
+                    if (db.merkText(url).isNotEmpty()) return@withPermit
+                    val a = ArtikelLeser.ladeOnline(url)
+                    if (a.text.isBlank()) return@withPermit
+                    val j = JSONObject()
+                        .put("titel", a.titel).put("quelle", a.quelle).put("url", a.url)
+                        .put("text", a.text).put("paywall", a.paywall).put("bild", a.bild)
+                    db.setMerkText(url, j.toString())
+                } catch (e: Exception) {
+                    DevLog.log("E455", "Offline-Kopie nicht möglich: ${e.message}")
+                    // Seite liefert keinen Text (nicht nur kein Netz): nicht bei jedem Start erneut versuchen
+                    if (e is AiFehler && e.code !in setOf("E300", "E301")) {
+                        try {
+                            Db.get(App.ctx).setMerkText(url, "-")
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Fehlende Kopien nachholen (z. B. nach dem Update auf 2.5). */
+    fun nachholen() {
+        bereich.launch {
+            try {
+                Db.get(App.ctx).merkOhneText().take(30).forEach { sichern(it) }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun kopie(url: String): ArtikelText? = try {
+        val roh = Db.get(App.ctx).merkText(url)
+        if (roh.isBlank() || roh == "-") null else {
+            val j = JSONObject(roh)
+            ArtikelText(
+                j.optString("titel"), j.optString("quelle"), j.optString("url", url), j.optString("text"),
+                j.optBoolean("paywall"), j.optString("bild"), offline = true
+            )
+        }
+    } catch (_: Exception) {
+        null
+    }
+
 }
 AISNIP_EOF
 
@@ -7882,6 +8648,187 @@ fun ganzOben(state: androidx.compose.foundation.lazy.LazyListState): Boolean {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Themen.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Themen.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Themen-Filter: Jeder Artikel bekommt ein Thema – zuerst aus der Rubrik der Seite (RSS „category“),
+ * dann aus der Adresse (/sport/, /politik/ …), zuletzt per KI (50 Titel pro Anfrage, gespeichert).
+ */
+object Themen {
+    const val SONST = "Sonstiges"
+    val STANDARD = listOf("Politik", "Wirtschaft", "Sport", "Soziales", "Wissen & Technik", "Kultur", "Panorama", "Gesundheit")
+
+    // Reihenfolge der Prüfung: genauere Themen zuerst (z. B. „Umwelt“ vor „Politik“)
+    private val WOERTER: List<Pair<String, List<String>>> = listOf(
+        "Gesundheit" to listOf("gesundheit", "medizin", "ernaehrung", "ernährung", "fitness", "health", "krankheit", "pflege", "corona", "ratgeber/gesundheit"),
+        "Sport" to listOf("sport", "fussball", "fußball", "bundesliga", "formel", "tennis", "olympia", "handball", "motorsport", "basketball", "eishockey", "football"),
+        "Wirtschaft" to listOf("wirtschaft", "finanzen", "boerse", "börse", "geld", "unternehmen", "business", "economy", "verbraucher", "immobilien", "konjunktur", "money", "markt"),
+        "Wissen & Technik" to listOf("wissen", "wissenschaft", "technik", "technologie", "digital", "tech", "netzwelt", "computer", "internet", "forschung", "science", "umwelt", "klima", "auto", "mobilitaet", "mobilität", "raumfahrt", "games"),
+        "Kultur" to listOf("kultur", "kino", "film", "musik", "buch", "buecher", "bücher", "literatur", "theater", "kunst", "medien", "fernsehen", "unterhaltung", "feuilleton", "serie", "streaming"),
+        "Soziales" to listOf("gesellschaft", "soziales", "sozial", "familie", "bildung", "schule", "leben", "karriere", "rente", "arbeit", "migration", "religion", "kirche"),
+        "Politik" to listOf("politik", "inland", "ausland", "bundestag", "wahl", "europa", "international", "politics", "world", "regierung", "krieg", "nahost", "ukraine", "usa", "meinung", "kommentar"),
+        "Panorama" to listOf("panorama", "vermischtes", "regional", "lokal", "unglueck", "unglück", "kriminal", "polizei", "blaulicht", "promi", "stars", "people", "leute", "aus-aller-welt", "aus aller welt", "news/welt", "wetter", "reisen")
+    )
+
+    private val SYMBOLE = mapOf(
+        "Politik" to "🏛", "Wirtschaft" to "💶", "Sport" to "⚽", "Soziales" to "🤝", "Wissen & Technik" to "🔬",
+        "Kultur" to "🎭", "Panorama" to "🌍", "Gesundheit" to "🩺", SONST to "📰"
+    )
+
+    fun symbol(t: String): String = SYMBOLE[t] ?: "🏷"
+
+    /** Alle Themen in deiner Reihenfolge (auch eigene, auch ausgeblendete). */
+    fun reihe(): List<String> {
+        val r = Einst.themenReihe.split("|").map { it.trim() }.filter { it.isNotEmpty() && it != SONST }
+        return if (r.isEmpty()) STANDARD else r
+    }
+
+    fun ausgeblendet(): Set<String> = Einst.themenAus.split("|").filter { it.isNotBlank() }.toSet()
+
+    /** Themen für die Chip-Leiste: sichtbare in deiner Reihenfolge, „Sonstiges“ am Ende. */
+    fun sichtbar(): List<String> = reihe().filter { it !in ausgeblendet() } + SONST
+
+    fun eigene(): List<String> = reihe().filter { it !in STANDARD }
+
+    fun speichern(reihe: List<String>, aus: Set<String> = ausgeblendet()) {
+        Einst.themenReihe = reihe.distinct().joinToString("|")
+        Einst.themenAus = aus.filter { it in reihe }.joinToString("|")
+    }
+
+    fun verschieben(t: String, richtung: Int) {
+        val r = reihe().toMutableList()
+        val i = r.indexOf(t)
+        val j = i + richtung
+        if (i < 0 || j !in r.indices) return
+        r[i] = r[j].also { r[j] = r[i] }
+        speichern(r)
+    }
+
+    fun umschalten(t: String) {
+        val aus = ausgeblendet()
+        speichern(reihe(), if (t in aus) aus - t else aus + t)
+    }
+
+    fun hinzufuegen(ctx: Context, t: String) {
+        val name = t.trim().replace("|", "")
+        if (name.isEmpty() || name.equals(SONST, true) || reihe().any { it.equals(name, true) }) return
+        speichern(reihe() + name)
+        // Bisher „Sonstiges“ noch einmal einordnen – vielleicht passt das neue Thema
+        Db.get(ctx).sonstigesNeu()
+        imHintergrund(ctx)
+        Live.rev++
+    }
+
+    fun entfernen(t: String) {
+        if (t in STANDARD) return
+        speichern(reihe() - t)
+    }
+
+    /** Thema aus Rubrik und Adresse – leer, wenn nichts passt (dann entscheidet die KI). */
+    fun ausQuelle(kategorie: String, link: String): String {
+        val k = kategorie.lowercase().trim()
+        if (k.isNotEmpty()) suche(k, false)?.let { return it }
+        val pfad = try {
+            val segs = android.net.Uri.parse(link).pathSegments.orEmpty()
+            // Letztes Stück ist meist der Artikelname – nur Rubrik-Teile davor
+            segs.dropLast(1).take(3).filter { it.length in 2..30 && !it.any(Char::isDigit) }.joinToString("/").lowercase()
+        } catch (_: Exception) {
+            ""
+        }
+        if (pfad.isNotEmpty()) suche(pfad, true)?.let { return it }
+        return ""
+    }
+
+    private fun suche(text: String, pfad: Boolean): String? {
+        for (e in eigene()) if (text.contains(e.lowercase())) return e
+        val teile = if (pfad) text.split('/', '-', '_') else emptyList()
+        for ((thema, woerter) in WOERTER) {
+            val treffer = if (pfad) woerter.any { w -> teile.any { it == w || (w.length >= 5 && it.startsWith(w)) } || text.contains(w) && w.contains('/') }
+            else woerter.any { text.contains(it) }
+            if (treffer) return thema
+        }
+        return null
+    }
+
+    /** Anzeige-Thema: eigene Themen im Titel haben Vorrang, sonst das gespeicherte. */
+    fun von(a: FeedArtikel): String {
+        val eigene = eigene()
+        if (eigene.isNotEmpty()) {
+            val t = (a.titel + " " + a.beschreibung).lowercase()
+            eigene.firstOrNull { t.contains(it.lowercase()) }?.let { return it }
+        }
+        val t = a.thema
+        return if (t.isBlank() || t !in reihe()) SONST else t
+    }
+
+    // ---------- Auswahl je Feed-Tab (Alle bzw. jede Region) ----------
+    fun wahl(tab: String = Einst.feedWahl): Set<String> =
+        Einst.beobachten().let { (Einst.p.getString("themen_wahl_$tab", "") ?: "").split("|").filter { it.isNotBlank() }.toSet() }
+
+    fun setzeWahl(tab: String, w: Set<String>) = Einst.put { putString("themen_wahl_$tab", w.joinToString("|")) }
+
+    // ---------- Hintergrund-Einordnung ----------
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val laeuft = AtomicBoolean(false)
+
+    fun imHintergrund(ctx: Context) {
+        if (!laeuft.compareAndSet(false, true)) return
+        val app = ctx.applicationContext
+        bereich.launch {
+            try {
+                einordnen(app)
+            } catch (e: Exception) {
+                DevLog.log("E471", "Themen-Einordnung fehlgeschlagen", e)
+            } finally {
+                laeuft.set(false)
+            }
+        }
+    }
+
+    private fun einordnen(ctx: Context) {
+        val db = Db.get(ctx)
+        var offen = db.ohneThema(300)
+        if (offen.isEmpty()) return
+        // 1. Ältere Artikel über die Adresse einordnen (kostenlos)
+        var geaendert = false
+        val rest = mutableListOf<Triple<String, String, String>>()
+        for (o in offen) {
+            val t = ausQuelle("", o.first)
+            if (t.isNotEmpty()) {
+                db.setThema(o.first, t)
+                geaendert = true
+            } else {
+                rest += o
+            }
+        }
+        if (geaendert) Live.rev++
+        offen = rest.take(150)
+        // 2. Rest per KI – nur mit Schalter und hinterlegtem Key
+        if (offen.isEmpty() || !Einst.kiThemen || !Einst.bereit(Einst.anbieter)) return
+        val themen = reihe()
+        for (block in offen.chunked(50)) {
+            val zuordnung = try {
+                Ai.themenEinordnen(block.map { it.second }, themen)
+            } catch (e: Exception) {
+                DevLog.log("E471", "KI-Themen: ${e.message}")
+                return
+            }
+            block.forEachIndexed { i, o -> db.setThema(o.first, zuordnung[i] ?: SONST) }
+            Live.rev++
+        }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Ueberblick.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Ueberblick.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -8463,6 +9410,7 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
             }
             Text(a.titel, style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp, lineHeight = 28.sp), fontWeight = FontWeight.Bold)
             if (a.quelle.isNotEmpty()) Text(a.quelle, style = MaterialTheme.typography.bodySmall)
+            if (a.offline) Text("📴 Offline-Kopie – die Seite ist gerade nicht erreichbar", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
             if (a.paywall) {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
                     Text(
@@ -8901,6 +9849,12 @@ import java.io.File
 import android.content.Intent
 import androidx.core.content.FileProvider
 import java.util.UUID
+import android.Manifest
+import android.os.Build
+import androidx.core.content.ContextCompat
+import android.content.pm.PackageManager
+import androidx.compose.material3.FilterChip
+import android.widget.Toast
 
 @Composable
 fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: ScrollState = rememberScrollState()) {
@@ -8978,6 +9932,8 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: Sc
             Chips(listOf("immer" to "Immer", "wlan" to "Nur im WLAN", "aus" to "Aus"), Einst.bilder) { Einst.bilder = it }
             Text("„Nur im WLAN“ spart mobile Daten. Ohne Bild erscheint eine Themenkarte.", style = MaterialTheme.typography.bodySmall)
         }
+
+        BriefingKarte(oeffne)
 
         SicherungKarte()
 
@@ -9361,8 +10317,72 @@ fun SicherungKarte() {
             }) { Text("Senden") }
             OutlinedButton(onClick = { laden.launch(arrayOf("*/*")) }) { Text("Wiederherstellen") }
         }
+        Schalter("Jede Woche automatisch sichern", Einst.autoSicherung) {
+            Einst.autoSicherung = it
+            Sicherung.planen(ctx)
+        }
+        Text(
+            "Ablage: Downloads/AI Snip (die letzten 4, ohne API-Keys)" +
+                if (Einst.letzteSicherung > 0) " · zuletzt " + java.text.SimpleDateFormat("dd.MM. HH:mm", java.util.Locale.GERMANY).format(java.util.Date(Einst.letzteSicherung)) else "",
+            style = MaterialTheme.typography.bodySmall
+        )
+        TextButton(onClick = {
+            meldung = try {
+                "Gespeichert: Downloads/AI Snip/" + Sicherung.jetzt(ctx)
+            } catch (e: Exception) {
+                DevLog.log("E496", "Sicherung fehlgeschlagen", e)
+                "E496: Sicherung fehlgeschlagen"
+            }
+        }) { Text("Jetzt in Downloads sichern") }
         val m = meldung
         if (m != null) Text(m, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** Morgen-Briefing: Uhrzeit wählen, Top 5 aus Feed & Region plus Chats als Benachrichtigung. */
+@Composable
+fun BriefingKarte(oeffne: (String) -> Unit) {
+    val ctx = LocalContext.current
+    var zeit by remember { mutableStateOf(Einst.briefingZeit) }
+    val erlaubnis = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    Karte("☀️ Morgen-Briefing") {
+        Text(
+            "Zur gewählten Uhrzeit: die 5 wichtigsten Themen aus Feed und Regionen plus was in deinen Chats passiert ist – als Benachrichtigung, auch zum Vorlesen.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Schalter("Briefing jeden Morgen", Einst.briefingAn) {
+            Einst.briefingAn = it
+            if (it && Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) erlaubnis.launch(Manifest.permission.POST_NOTIFICATIONS)
+            Briefing.planen(ctx, neu = true)
+        }
+        Umbruch(6.dp) {
+            listOf("06:00", "06:30", "07:00", "07:30", "08:00", "09:00").forEach { z ->
+                FilterChip(selected = zeit == z, onClick = {
+                    zeit = z
+                    Einst.briefingZeit = z
+                    Briefing.planen(ctx, neu = true)
+                }, label = { Text(z) })
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = zeit, onValueChange = { zeit = it.filter { c -> c.isDigit() || c == ':' }.take(5) },
+                label = { Text("Eigene Uhrzeit (HH:MM)") }, singleLine = true, modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = {
+                    Einst.briefingZeit = zeit
+                    Briefing.planen(ctx, neu = true)
+                    Toast.makeText(ctx, "Briefing um $zeit Uhr", Toast.LENGTH_SHORT).show()
+                },
+                enabled = Regex("^([01]?\\d|2[0-3]):[0-5]\\d$").matches(zeit) && zeit != Einst.briefingZeit
+            ) { Text("Setzen") }
+        }
+        Umbruch {
+            OutlinedButton(onClick = { oeffne("briefing") }) { Text("Briefing öffnen / jetzt erstellen") }
+        }
     }
 }
 
@@ -9660,6 +10680,9 @@ val FEHLERCODES = listOf(
     "E487" to "Kein abspielbares Video auf der Seite gefunden",
     "E488" to "Video-Wiedergabe / Bild-in-Bild fehlgeschlagen",
     "E495" to "Sichern / Wiederherstellen fehlgeschlagen",
+    "E496" to "Wöchentliche Sicherung in Downloads fehlgeschlagen",
+    "E455" to "Offline-Kopie eines gemerkten Artikels nicht möglich",
+    "E471" to "Themen-Einordnung (KI) fehlgeschlagen",
     "E500" to "Update-Prüfung fehlgeschlagen",
     "E501" to "Update-Download oder Installation fehlgeschlagen",
     "E600" to "Keine Displaysperre für App-Sperre",
@@ -9670,6 +10693,8 @@ val FEHLERCODES = listOf(
     "E810" to "Benachrichtigungen nicht erlaubt",
     "E811" to "Stichwort-Alarm nicht planbar",
     "E812" to "Stichwort-Prüfung fehlgeschlagen",
+    "E813" to "Morgen-Briefing fehlgeschlagen",
+    "E820" to "Widget konnte nicht aktualisiert werden",
     "E900" to "App-Absturz",
     "E999" to "Unbekannter Fehler"
 )
@@ -9783,6 +10808,189 @@ fun UeberScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState())
             },
             dismissButton = { TextButton(onClick = { loeschenOffen = false }) { Text("Abbrechen") } }
         )
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiExtras.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiExtras.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Ein Suchtreffer aus Feed, Merkliste oder Verlauf. */
+private data class Treffer(val art: String, val titel: String, val quelle: String, val ts: Long, val url: String, val text: String = "")
+
+/** Suche in Feed, Gemerkt und Verlauf (Titel, Kurztext, Zusammenfassungen). */
+@Composable
+fun SucheScreen(onBack: () -> Unit, zeigeArtikel: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val db = Db.get(ctx)
+    var frage by remember { mutableStateOf("") }
+    var bereich by remember { mutableStateOf("alle") }
+    var offen by remember { mutableStateOf<Treffer?>(null) }
+    var treffer by remember { mutableStateOf<List<Treffer>>(emptyList()) }
+    val fokus = remember { FocusRequester() }
+    val fmt = remember { SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY) }
+    LaunchedEffect(Unit) {
+        try {
+            fokus.requestFocus()
+        } catch (_: Exception) {
+        }
+    }
+    LaunchedEffect(frage, bereich, Live.rev) {
+        val f = frage.trim()
+        if (f.length < 2) {
+            treffer = emptyList()
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(250)
+        val woerter = f.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+        fun passt(vararg t: String): Boolean {
+            val s = t.joinToString(" ").lowercase()
+            return woerter.all { s.contains(it) }
+        }
+        treffer = withContext(Dispatchers.IO) {
+            val out = mutableListOf<Treffer>()
+            if (bereich == "alle" || bereich == "feed") {
+                db.feed(1500).filter { passt(it.titel, it.beschreibung, it.anzeige) }.take(60).forEach {
+                    out += Treffer("📰 Feed", it.titel, it.anzeige, it.ts, it.original.ifBlank { it.link })
+                }
+            }
+            if (bereich == "alle" || bereich == "gemerkt") {
+                db.merkliste().filter { passt(it.titel, it.quelle) }.forEach {
+                    out += Treffer("★ Gemerkt", it.titel, it.quelle, it.ts, it.url)
+                }
+            }
+            if (bereich == "alle" || bereich == "verlauf") {
+                db.verlauf().filter { passt(it.titel, it.quelle, it.text) }.forEach {
+                    out += Treffer("🕘 Verlauf", it.titel, it.quelle, it.ts, it.url, it.text)
+                }
+            }
+            out.sortedByDescending { it.ts }.take(100)
+        }
+    }
+
+    Seite("Suchen", onBack) {
+        OutlinedTextField(
+            value = frage, onValueChange = { frage = it },
+            label = { Text("Suchbegriff, z. B. Rente Heizung") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().focusRequester(fokus)
+        )
+        Umbruch(6.dp) {
+            listOf("alle" to "Alles", "feed" to "Feed", "gemerkt" to "Gemerkt", "verlauf" to "Verlauf").forEach { (k, n) ->
+                FilterChip(selected = bereich == k, onClick = { bereich = k }, label = { Text(n) })
+            }
+        }
+        if (frage.trim().length >= 2) {
+            Text(
+                if (treffer.isEmpty()) "Keine Treffer" else "${treffer.size} Treffer",
+                style = MaterialTheme.typography.labelMedium
+            )
+        }
+        treffer.forEach { t ->
+            Karte {
+                Column(
+                    Modifier.fillMaxWidth().clickable {
+                        when {
+                            t.text.isNotBlank() -> offen = if (offen == t) null else t
+                            t.url.isNotBlank() -> zeigeArtikel(t.url)
+                        }
+                    },
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text("${t.art} · ${t.quelle} · ${fmt.format(Date(t.ts))}", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(t.titel, style = titelStil())
+                }
+                if (offen == t) {
+                    Formatiert(t.text)
+                    TextAktionen(t.text, t.titel)
+                    if (t.url.isNotBlank()) Button(onClick = { zeigeArtikel(t.url) }) { Text("Artikel öffnen") }
+                }
+            }
+        }
+    }
+}
+
+/** Das letzte Morgen-Briefing – mit Vorlesen und „Jetzt erstellen“. */
+@Composable
+fun BriefingScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState()) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf(Briefing.text(ctx)) }
+    var zeit by remember { mutableStateOf(Briefing.zeit(ctx)) }
+    var laeuft by remember { mutableStateOf(false) }
+    var fehler by remember { mutableStateOf<String?>(null) }
+    val id = textId(text)
+
+    fun erstellen() {
+        scope.launch {
+            laeuft = true
+            fehler = null
+            try {
+                text = Briefing.erstellen(ctx)
+                zeit = System.currentTimeMillis()
+            } catch (e: Exception) {
+                fehler = fehlerText(e)
+            } finally {
+                laeuft = false
+            }
+        }
+    }
+
+    // Aus der Benachrichtigung „🔊 Vorlesen“
+    LaunchedEffect(Unit) {
+        if (Start.vorlesen && text.isNotBlank()) {
+            Start.vorlesen = false
+            Sprecher.start(ctx, id, "Morgen-Briefing", Md.klartext(text))
+        }
+    }
+
+    Seite("☀️ Morgen-Briefing", onBack, scroll) {
+        if (text.isBlank()) {
+            Text("Noch kein Briefing erstellt. Die Uhrzeit stellst du unter Einstellungen → Morgen-Briefing ein.", style = MaterialTheme.typography.bodyMedium)
+        } else {
+            Text("Stand: " + SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date(zeit)) + " Uhr", style = MaterialTheme.typography.labelMedium)
+            Karte {
+                Formatiert(text)
+                TextAktionen(text, "Morgen-Briefing", id)
+            }
+        }
+        val f = fehler
+        if (f != null) FehlerKarte(f) { erstellen() }
+        Button(onClick = { erstellen() }, enabled = !laeuft, modifier = Modifier.fillMaxWidth()) {
+            Text(if (laeuft) warteText("Briefing wird erstellt …") else "↻ Jetzt erstellen")
+        }
     }
 }
 AISNIP_EOF
@@ -9903,7 +11111,7 @@ val HILFE = listOf(
         "Über ✏️ Quellen hinzufügen: einfach die Adresse eingeben (z. B. welt.de, epochtimes.de) oder einen Vorschlag antippen. Der Feed wird automatisch gefunden.",
         "Mit ⟳ aktualisieren – „⟳ 4/34 Quellen“ zeigt live den Fortschritt, danach kurz das Ergebnis und welche Seiten nicht erreichbar waren (antippen). Ein Tipp auf Foto oder Überschrift fasst den Artikel zusammen. Oben rechts an jeder Karte: ♡ = Merken, ⇥ = im Browser öffnen.",
         "Artikel nach rechts wischen = ausblenden (kommt auch beim Aktualisieren nicht wieder). Damit beim Scrollen nichts versehentlich verschwindet, zählt nur eine deutlich waagerechte Bewegung, und gelöscht wird erst ab halber Kartenbreite – die Karte bekommt dabei eine rote Umrandung. 5 Sekunden lang geht „Rückgängig“.",
-        "Google-News-Artikel löst AI Snip im Hintergrund zur echten Seite auf: Dann gibt es ein Vorschaubild und die Zusammenfassung direkt in der App. „Google-Bilder nur im WLAN“ findest du unter ✏️ Quellen.",
+        "Google-News-Artikel löst AI Snip im Hintergrund zur echten Seite auf: Dann gibt es ein Vorschaubild und die Zusammenfassung direkt in der App. Seiten, die Bilder sperren (z. B. BILD), liefern ihr Vorschaubild über den unsichtbaren Browser. „Ersatzbilder nur im WLAN“ findest du unter ✏️ Quellen.",
         "„+ … abonnieren“ kommt in eine Warteschlange: weiterscrollen, oben rechts zeigt „Abos: 2 in Arbeit“ den Stand (antippen für die Liste). Seiten ohne eigenen Feed werden standardmäßig über Google gefolgt – umstellbar unter ✏️ Quellen → „Seiten ohne eigenen Feed“.",
         "„Überblick über die Schlagzeilen“ fasst alle ungelesenen Meldungen günstig in einem Text zusammen.",
         "Filter: nur bestimmte Themen zeigen oder Themen ausblenden (Wörter mit Komma trennen).",
@@ -9914,7 +11122,11 @@ val HILFE = listOf(
         "▶ Video-Einträge (z. B. tagesschau-Sendungen) spielen direkt in AI Snip – siehe „Videos“.",
         "Neue Artikel verschieben deine Leseposition nicht – oben erscheint „↑ neue Artikel“. Ein Tipp auf den aktiven Reiter unten springt nach oben.",
         "Google News zeigt die echte Zeitung samt Logo. Mit „… abonnieren“ fügst du diese Zeitung direkt als Quelle hinzu – dann kommen ihre Artikel mit Foto, und doppelte Google-Einträge werden ausgeblendet.",
-        "Google-News-Artikel öffnen sich im Browser – dort über ⋮ → Teilen → AI Snip zusammenfassen."
+        "Google-News-Artikel öffnen sich im Browser – dort über ⋮ → Teilen → AI Snip zusammenfassen.",
+        "🏷 Themen-Leiste (unter Alle/Regionen): Politik, Wirtschaft, Sport … mit Anzahl – mehrere antippbar, gilt je Reiter. Blasse Themen haben gerade keine Artikel. Einordnung: Rubrik der Seite → Adresse → KI (50 Titel je Anfrage, einmalig).",
+        "Themen ausblenden, sortieren oder eigene anlegen (z. B. Bitcoin): ⚙ neben den Reitern → „🏷 Themen“. Dort auch der Schalter „KI-Einordnung“.",
+        "📰 „3 Quellen · vergleichen“: Gleiche Meldung aus mehreren Seiten wird zu einer Karte gebündelt. Antippen zeigt alle Berichte und „Berichte vergleichen“ (was jede Quelle betont oder weglässt).",
+        "🔍 Suche oben in News, Gemerkt und Verlauf: findet Schlagzeilen, gemerkte Artikel und alte Zusammenfassungen."
     ),
     "Artikel aus anderen Apps" to listOf(
         "Im Browser oder Google-Feed einen Artikel öffnen → ⋮ → Teilen → AI Snip. Die Zusammenfassung erscheint als Fenster über dem Artikel.",
@@ -9938,11 +11150,13 @@ val HILFE = listOf(
     ),
     "Sichern & Wiederherstellen" to listOf(
         "Einstellungen → Sichern & Wiederherstellen: Profile, Quellen, Filter und Einstellungen als Datei sichern oder direkt an Freunde senden.",
-        "„Wiederherstellen“ liest eine Sicherung ein. API-Keys werden nie gesichert – die trägt jeder selbst ein."
+        "„Wiederherstellen“ liest eine Sicherung ein. API-Keys werden nie gesichert – die trägt jeder selbst ein.",
+        "Automatisch: jede Woche eine Sicherung in Downloads/AI Snip (die letzten 4, ohne API-Keys). Abschaltbar in derselben Karte."
     ),
     "Reiter „Gemerkt“" to listOf(
         "Hier landen Artikel, die du mit „Merken“ gespeichert hast.",
-        "„Tagesüberblick erstellen“ liest bis zu 10 gemerkte Artikel und fasst sie nach Themen zusammen."
+        "„Tagesüberblick erstellen“ liest bis zu 10 gemerkte Artikel und fasst sie nach Themen zusammen.",
+        "📴 Gemerkte Artikel werden samt Text gespeichert – ohne Netz öffnet sich die Offline-Kopie („offline lesbar“)."
     ),
     "Reiter „Verlauf“" to listOf(
         "Die letzten 50 Artikel-Zusammenfassungen und Überblicke. Antippen zum Lesen, Vorlesen oder Teilen.",
@@ -10017,6 +11231,15 @@ val HILFE = listOf(
         "Jeder Treffer kommt als eigene Benachrichtigung: aufklappen zeigt Foto, Überschrift und Anfang des Artikels. Antippen oder „✂ Zusammenfassen“ öffnet direkt die Zusammenfassung, „♡ Merken“ speichert ihn für später.",
         "Mehrere Treffer werden gebündelt. Eilmeldungen erscheinen genauso, mit 🔴."
     ),
+    "Morgen-Briefing" to listOf(
+        "Einstellungen → ☀️ Morgen-Briefing: einschalten und Uhrzeit wählen.",
+        "Zur Uhrzeit kommt eine Benachrichtigung mit den Top 5 aus Feed und Regionen und was in deinen Chats los war. „🔊 Vorlesen“ liest es direkt vor.",
+        "„Briefing öffnen / jetzt erstellen“ zeigt das letzte Briefing oder erstellt sofort ein neues. Kostet eine kleine KI-Anfrage."
+    ),
+    "Widget" to listOf(
+        "Startbildschirm lange drücken → Widgets → AI Snip „Stichwörter“.",
+        "Zeigt die neuesten Schlagzeilen zu deinen Alarm-Stichwörtern (News → ✏️) und ungelesene Chats. Schlagzeile antippen = Zusammenfassung."
+    ),
     "Datenschutz" to listOf(
         "Alle gesammelten Nachrichten, Fotos und Profilbilder liegen nur auf deinem Handy – AI Snip hat keinen eigenen Server.",
         "Nur wenn du zusammenfassen lässt, gehen die Texte (und auf Wunsch Fotos) an den gewählten KI-Anbieter.",
@@ -10055,7 +11278,8 @@ val HILFE = listOf(
     ),
     "Probleme melden" to listOf(
         "Fehler zeigen einen Code (z. B. E201). Die Bedeutung steht im Entwickler-Bereich.",
-        "Einstellungen → Entwickler-Bereich → „Bericht kopieren“ und an den Entwickler schicken. Keys und Nachrichteninhalte sind nicht enthalten."
+        "Einstellungen → Entwickler-Bereich → „Bericht kopieren“ und an den Entwickler schicken. Keys und Nachrichteninhalte sind nicht enthalten.",
+        "Ist AI Snip abgestürzt, fragt die App beim nächsten Start: „Bericht kopieren“ – einfach an den Entwickler schicken."
     ),
     "Updates" to listOf(
         "Gibt es eine neue Version, erscheint oben in allen Bereichen die Leiste „⬆ Update verfügbar“.",
@@ -10079,7 +11303,10 @@ private val SCHNELLFRAGEN = listOf(
     "Wie lösche ich einen Chat samt Bildern?" to "Datenschutz",
     "Wie richte ich meinen Regional-Feed ein?" to "Regional-Feed",
     "Wie antworte ich aus AI Snip?" to "Antworten aus AI Snip",
-    "Wie sendet AI Snip automatisch?" to "Automatisch senden"
+    "Wie sendet AI Snip automatisch?" to "Automatisch senden",
+    "Wie filtere ich nach Themen?" to "Reiter „News“",
+    "Wie richte ich das Morgen-Briefing ein?" to "Morgen-Briefing",
+    "Wie bekomme ich das Widget?" to "Widget"
 )
 
 /** Gesamter Hilfetext – Grundlage für „KI fragen“. */
@@ -10392,6 +11619,8 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.filled.Search
 
 fun fehlerText(e: Exception): String =
     if (e is AiFehler) {
@@ -10486,6 +11715,8 @@ fun FeedKarte(
     val scope = rememberCoroutineScope()
     val db = Db.get(ctx)
     var gemerkt by remember(a.link) { mutableStateOf(false) }
+    var quellenOffen by remember(a.link) { mutableStateOf(false) }
+    if (quellenOffen) QuellenVergleich(a, zeigeArtikel) { quellenOffen = false }
     // Google-Artikel: im Hintergrund zur echten Seite auflösen (Bild + Zusammenfassung in der App)
     val ziel = GoogleAufloeser.ziele[a.link]
     val echt = a.original.ifBlank { ziel?.original ?: "" }
@@ -10520,6 +11751,8 @@ fun FeedKarte(
             if (eil) Abzeichen("EIL", Color(0xFFD32F2F))
             if (a.video) Abzeichen("▶ Video", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
             if (a.interesse.isNotBlank()) Abzeichen(Regionen.symbol(a.interesse) + " " + a.interesse, MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.onTertiary)
+            val thema = Themen.von(a)
+            if (thema != Themen.SONST) Abzeichen(Themen.symbol(thema) + if (quer) "" else " $thema", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
             QuellenLogo(a.logoLink)
             if (quer) {
                 // Schmale Spalte: Quelle und Zeit in zwei Zeilen
@@ -10572,6 +11805,13 @@ fun FeedKarte(
     }
     // Abonnieren über die Warteschlange im Hintergrund – man kann weiterscrollen
     val abonnieren: @Composable () -> Unit = {
+        if (a.weitere.isNotEmpty()) {
+            OutlinedButton(
+                onClick = { quellenOffen = true },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                modifier = Modifier.height(32.dp)
+            ) { Text("📰 ${a.weitere.size + 1} Quellen · vergleichen", style = MaterialTheme.typography.labelLarge) }
+        }
         if (a.istGoogle && a.herkunftUrl.isNotBlank() && !schonAbo) {
             val e = AboSchlange.stand(a.herkunftUrl)
             TextButton(
@@ -10643,7 +11883,9 @@ fun NewsScreen(
     var weggewischt by remember { mutableStateOf(setOf<String>()) }
     val hinweis = remember { androidx.compose.material3.SnackbarHostState() }
     val artikelAlle = remember(rev, wahl) { Feeds.liste(ctx, wahl) }
-    val artikel = artikelAlle.filter { it.link !in weggewischt }
+    val artikelVorThema = artikelAlle.filter { it.link !in weggewischt }
+    val themenWahl = Themen.wahl(wahl)
+    val artikel = if (themenWahl.isEmpty()) artikelVorThema else artikelVorThema.filter { Themen.von(it) in themenWahl }
     var optionenOffen by remember { mutableStateOf(false) }
     val favoriten = remember(rev) { Feeds.favoriten(ctx) }
     var neueOben by remember { mutableIntStateOf(0) }
@@ -10740,10 +11982,12 @@ fun NewsScreen(
         leisteZeigen = !leisteWeg,
         hinweis = hinweis,
         aktionen = {
+            IconButton(onClick = { oeffne("suche") }) { Icon(Icons.Default.Search, contentDescription = "Suchen") }
             IconButton(onClick = { oeffne("quellen") }) { Icon(Icons.Default.Edit, contentDescription = "Quellen") }
             IconButton(onClick = { neuLaden() }, enabled = !laedt) { Icon(Icons.Default.Refresh, contentDescription = "Aktualisieren") }
         }
     ) { pad ->
+        Box(Modifier.fillMaxSize()) {
         PullToRefreshBox(
             isRefreshing = laedt,
             onRefresh = { neuLaden() },
@@ -10766,11 +12010,15 @@ fun NewsScreen(
                     FeedWahlLeiste(optionenOffen) { optionenOffen = !optionenOffen }
                 }
                 if (optionenOffen) item(span = voll, key = "regionoptionen") {
-                    RegionOptionen(
-                        weitere = { oeffne("quellen") },
-                        geaendert = { neuLaden() }
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        RegionOptionen(
+                            weitere = { oeffne("quellen") },
+                            geaendert = { neuLaden() }
+                        )
+                    }
                 }
+                // Themen-Filter (je Tab eigene Auswahl)
+                item(span = voll, key = "themen") { ThemenLeiste(artikelVorThema) }
                 if (quellen.isEmpty() && wahl.isEmpty()) {
                     item(span = voll) {
                         Karte("Noch keine Quellen") {
@@ -10847,8 +12095,6 @@ fun NewsScreen(
                 }
             }
             }
-            // Live-Fortschritt „⟳ 4/34 Quellen“ und kurzes Ergebnis
-            FeedFortschritt(Modifier.align(Alignment.TopCenter).padding(top = 56.dp))
             // Abo-Warteschlange
             AboLeiste(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp))
             if (neueOben > 0 && gridState.firstVisibleItemIndex > 0) {
@@ -10867,6 +12113,9 @@ fun NewsScreen(
                     Button(onClick = hoch, modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)) { Text("↑ $neueOben neue Artikel") }
                 }
             }
+        }
+        // Live-Fortschritt: schmal, halbtransparent, direkt unter der Statusleiste
+        FeedFortschritt(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 2.dp))
         }
     }
 }
@@ -11077,9 +12326,9 @@ fun QuellenScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState(
                 listOf("google" to "Immer über Google folgen", "skip" to "Immer überspringen", "sammeln" to "Sammeln und am Ende fragen"),
                 Einst.ohneFeed
             ) { Einst.ohneFeed = it }
-            Schalter("Google-Bilder nur im WLAN", Einst.googleNurWlan) { Einst.googleNurWlan = it }
+            Schalter("Ersatzbilder nur im WLAN", Einst.googleNurWlan) { Einst.googleNurWlan = it }
             Text(
-                "Google-News-Artikel werden im Hintergrund zur echten Seite aufgelöst – für Vorschaubilder und die Zusammenfassung in der App.",
+                "Google-News-Artikel werden im Hintergrund zur echten Seite aufgelöst. Sperrt eine Seite den Bildabruf (z. B. BILD), holt ein unsichtbarer Browser das Vorschaubild. Mit dem Schalter passiert beides nur im WLAN.",
                 style = MaterialTheme.typography.bodySmall
             )
         }
@@ -11136,7 +12385,10 @@ fun GemerktScreen(
         }
     }
 
-    TabGeruest(titel = "Gemerkt", oeffneEinst = { oeffne("einstellungen") }, leisteZeigen = ganzOben(listState)) { pad ->
+    TabGeruest(
+        titel = "Gemerkt", oeffneEinst = { oeffne("einstellungen") }, leisteZeigen = ganzOben(listState),
+        aktionen = { IconButton(onClick = { oeffne("suche") }) { Icon(Icons.Default.Search, contentDescription = "Suchen") } }
+    ) { pad ->
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
@@ -11175,7 +12427,7 @@ fun GemerktScreen(
                 Karte {
                     ArtikelBild(m.bild, m.url, m.titel, m.quelle, hoehe = 150.dp, nachladen = false)
                     Text(m.titel, style = titelStil())
-                    Text(m.quelle, style = MaterialTheme.typography.bodySmall)
+                    Text(m.quelle + if (m.offline) " · 📴 offline lesbar" else "", style = MaterialTheme.typography.bodySmall)
                     Row {
                         TextButton(onClick = { zeigeArtikel(m.url) }) { Text("Zusammenfassen") }
                         TextButton(onClick = { oeffneUrl(ctx, m.url) }) { Text("Öffnen") }
@@ -11206,6 +12458,7 @@ fun VerlaufScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberL
         leisteZeigen = ganzOben(listState),
         oeffneEinst = { oeffne("einstellungen") },
         aktionen = {
+            IconButton(onClick = { oeffne("suche") }) { Icon(Icons.Default.Search, contentDescription = "Suchen") }
             if (liste.isNotEmpty()) {
                 IconButton(onClick = { leeren = true }) { Icon(Icons.Default.Delete, contentDescription = "Verlauf leeren") }
             }
@@ -11280,6 +12533,72 @@ fun VerlaufScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberL
         )
     }
 }
+
+/** Gleiche Meldung aus mehreren Quellen: Liste der Berichte und KI-Vergleich. */
+@Composable
+fun QuellenVergleich(a: FeedArtikel, zeigeArtikel: (String) -> Unit, schliessen: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val alle = listOf(a) + a.weitere
+    var ergebnis by remember { mutableStateOf<String?>(null) }
+    var laeuft by remember { mutableStateOf(false) }
+    var fehler by remember { mutableStateOf<String?>(null) }
+    fun adresse(x: FeedArtikel): String = if (x.istGoogle) (x.original.ifBlank { GoogleAufloeser.original(x.link) ?: "" }) else x.link
+    AlertDialog(
+        onDismissRequest = schliessen,
+        title = { Text("📰 ${alle.size} Quellen") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                alle.forEach { x ->
+                    Column(Modifier.fillMaxWidth().clickable {
+                        val u = adresse(x)
+                        schliessen()
+                        if (u.isNotBlank()) zeigeArtikel(u) else oeffneUrl(ctx, x.link)
+                    }) {
+                        Text(x.anzeige, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Text(x.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                HorizontalDivider()
+                val e = ergebnis
+                when {
+                    e != null -> Formatiert(e)
+                    laeuft -> Text(warteText("Berichte werden geladen und verglichen …"))
+                    fehler != null -> Text(fehler ?: "", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            if (ergebnis == null) {
+                Button(enabled = !laeuft, onClick = {
+                    scope.launch {
+                        laeuft = true
+                        fehler = null
+                        try {
+                            val texte = alle.mapNotNull { x ->
+                                val u = adresse(x)
+                                val t = if (u.isBlank()) null else try {
+                                    ArtikelLeser.lade(u).text
+                                } catch (_: Exception) {
+                                    null
+                                }
+                                x.anzeige to (t ?: (x.titel + "\n" + x.beschreibung))
+                            }
+                            val r = Ai.vergleichen(texte)
+                            ergebnis = r.text
+                            Db.get(ctx).verlaufSpeichere(sha("vg|" + a.link), a.link, "Vergleich: " + a.titel, "${alle.size} Quellen", r.text)
+                        } catch (ex: Exception) {
+                            fehler = fehlerText(ex)
+                        } finally {
+                            laeuft = false
+                        }
+                    }
+                }) { Text("Berichte vergleichen") }
+            }
+        },
+        dismissButton = { TextButton(onClick = schliessen) { Text("Schließen") } }
+    )
+}
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiRegion.kt")"
@@ -11334,6 +12653,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.draw.alpha
 
 /** Feed-Auswahl oben: Alle | 📍 Region … und rechts ⚙ für die Optionen. */
 @Composable
@@ -11492,6 +12817,7 @@ fun RegionOptionen(weitere: () -> Unit, geaendert: () -> Unit) {
         HorizontalDivider()
         TextButton(onClick = weitere) { Text("Weitere Feed-Einstellungen →") }
     }
+    ThemenOptionen()
 
     val lf = loeschFrage
     if (lf != null) {
@@ -11525,27 +12851,26 @@ fun FeedFortschritt(modifier: Modifier = Modifier) {
     }
     AnimatedVisibility(FeedStand.laeuft || ergebnisZeigen, modifier = modifier, enter = fadeIn(), exit = fadeOut()) {
         Surface(
-            color = MaterialTheme.colorScheme.secondaryContainer,
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f),
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            shape = RoundedCornerShape(16.dp),
-            shadowElevation = 4.dp
+            shape = RoundedCornerShape(12.dp)
         ) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp).width(230.dp)) {
+            Column(Modifier.width(IntrinsicSize.Max).padding(horizontal = 10.dp, vertical = 4.dp)) {
                 if (FeedStand.laeuft) {
-                    Text("⟳ ${FeedStand.fertig}/${FeedStand.gesamt} Quellen", style = MaterialTheme.typography.labelLarge)
-                    LinearProgressIndicator(
-                        progress = { if (FeedStand.gesamt > 0) FeedStand.fertig.toFloat() / FeedStand.gesamt else 0f },
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-                    )
+                    Text("⟳ ${FeedStand.fertig}/${FeedStand.gesamt}", style = MaterialTheme.typography.labelMedium)
+                    val anteil = if (FeedStand.gesamt > 0) FeedStand.fertig.toFloat() / FeedStand.gesamt else 0f
+                    Box(
+                        Modifier.fillMaxWidth().padding(top = 2.dp).height(3.dp)
+                            .background(MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.2f), RoundedCornerShape(2.dp))
+                    ) {
+                        Box(Modifier.fillMaxWidth(anteil).fillMaxHeight().background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp)))
+                    }
                 } else {
-                    Text(
-                        "✓ ${FeedStand.gesamt} Quellen · ${FeedStand.neu} neue Artikel",
-                        style = MaterialTheme.typography.labelLarge
-                    )
+                    Text("✓ ${FeedStand.neu} neu", style = MaterialTheme.typography.labelMedium)
                     if (FeedStand.fehler.isNotEmpty()) {
                         Text(
-                            "${FeedStand.fehler.size} nicht erreichbar – antippen",
-                            style = MaterialTheme.typography.labelMedium,
+                            "${FeedStand.fehler.size} Fehler ›",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.clickable { liste = true }
                         )
@@ -11630,6 +12955,75 @@ fun RegionAssistent() {
                 }
             }
             Text("Mehr Regionen und Einstellungen später im News-Reiter über ⚙.", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/** Zweite Chip-Reihe: Themen mit Zählern, Mehrfachauswahl. Themen ohne Artikel sind blass. */
+@Composable
+fun ThemenLeiste(artikel: List<FeedArtikel>) {
+    val tab = Einst.feedWahl
+    val wahl = Themen.wahl(tab)
+    val zaehler = remember(artikel, Einst.rev) { artikel.groupingBy { Themen.von(it) }.eachCount() }
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        FilterChip(selected = wahl.isEmpty(), onClick = { Themen.setzeWahl(tab, emptySet()) }, label = { Text("Alle Themen") })
+        Themen.sichtbar().forEach { t ->
+            val n = zaehler[t] ?: 0
+            val an = t in wahl
+            if (n == 0 && t == Themen.SONST && !an) return@forEach
+            FilterChip(
+                selected = an,
+                onClick = { Themen.setzeWahl(tab, if (an) wahl - t else wahl + t) },
+                label = { Text("${Themen.symbol(t)} $t $n") },
+                modifier = Modifier.alpha(if (n == 0 && !an) 0.4f else 1f)
+            )
+        }
+    }
+}
+
+/** Themen in den ⚙-Optionen: KI-Einordnung, Reihenfolge, ausblenden, eigene Themen. */
+@Composable
+fun ThemenOptionen() {
+    val ctx = LocalContext.current
+    var neu by remember { mutableStateOf("") }
+    val reihe = Themen.reihe()
+    val aus = Themen.ausgeblendet()
+    Karte("🏷 Themen") {
+        Text(
+            "Die Themen-Leiste filtert den Feed (mehrere wählbar). Eingeordnet wird nach Rubrik der Seite, dann Adresse, dann KI.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Schalter("KI-Einordnung (50 Titel je Anfrage)", Einst.kiThemen) {
+            Einst.kiThemen = it
+            if (it) Themen.imHintergrund(ctx)
+        }
+        reihe.forEachIndexed { i, t ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${Themen.symbol(t)} $t",
+                    modifier = Modifier.weight(1f).alpha(if (t in aus) 0.4f else 1f).clickable { Themen.umschalten(t) }
+                )
+                TextButton(onClick = { Themen.umschalten(t) }) { Text(if (t in aus) "Zeigen" else "Ausblenden") }
+                IconButton(onClick = { Themen.verschieben(t, -1) }, enabled = i > 0) {
+                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Nach oben")
+                }
+                IconButton(onClick = { Themen.verschieben(t, 1) }, enabled = i < reihe.lastIndex) {
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Nach unten")
+                }
+                if (t !in Themen.STANDARD) {
+                    IconButton(onClick = { Themen.entfernen(t) }) { Icon(Icons.Default.Delete, contentDescription = "Thema löschen") }
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = neu, onValueChange = { neu = it },
+                label = { Text("Eigenes Thema, z. B. Bitcoin") }, singleLine = true, modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = { Themen.hinzufuegen(ctx, neu); neu = "" }, enabled = neu.isNotBlank()) { Text("Dazu") }
         }
     }
 }
@@ -13371,6 +14765,60 @@ cat > 'app/src/main/res/drawable/ic_tile.xml' <<'AISNIP_EOF'
 </vector>
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/res/drawable/widget_hg.xml")"
+cat > 'app/src/main/res/drawable/widget_hg.xml' <<'AISNIP_EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#E6202124" />
+    <corners android:radius="20dp" />
+</shape>
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/res/layout/widget.xml")"
+cat > 'app/src/main/res/layout/widget.xml' <<'AISNIP_EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/w_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_hg"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <TextView
+        android:id="@+id/w_kopf"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="✂ AI Snip · Stichwörter"
+        android:textColor="#FFFFFFFF"
+        android:textSize="14sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/w_chats"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingTop="2dp"
+        android:paddingBottom="4dp"
+        android:textColor="#FF80CBC4"
+        android:textSize="13sp" />
+
+    <TextView
+        android:id="@+id/w_leer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingTop="6dp"
+        android:textColor="#CCFFFFFF"
+        android:textSize="13sp" />
+
+    <TextView android:id="@+id/w_t1" style="@style/WidgetZeile" />
+    <TextView android:id="@+id/w_t2" style="@style/WidgetZeile" />
+    <TextView android:id="@+id/w_t3" style="@style/WidgetZeile" />
+    <TextView android:id="@+id/w_t4" style="@style/WidgetZeile" />
+    <TextView android:id="@+id/w_t5" style="@style/WidgetZeile" />
+</LinearLayout>
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml")"
 cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml' <<'AISNIP_EOF'
 <?xml version="1.0" encoding="utf-8"?>
@@ -13387,6 +14835,7 @@ cat > 'app/src/main/res/values/strings.xml' <<'AISNIP_EOF'
 <resources>
     <string name="sendehelfer_name">AI Snip Sende-Helfer</string>
     <string name="sendehelfer_beschreibung">Setzt deine in AI Snip geschriebene Antwort im Messenger (WhatsApp, Discord, Telegram, Signal, SMS) ins Eingabefeld und drückt auf Wunsch Senden. Arbeitet nur direkt nachdem du in AI Snip auf Senden getippt hast und nur in den Apps, die du in AI Snip dafür freigegeben hast. Es werden keine Inhalte gespeichert oder weitergegeben.</string>
+    <string name="widget_beschreibung">Neueste Schlagzeilen zu deinen Stichwörtern und ungelesene Chats</string>
 </resources>
 AISNIP_EOF
 
@@ -13402,6 +14851,15 @@ cat > 'app/src/main/res/values/themes.xml' <<'AISNIP_EOF'
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:backgroundDimEnabled">false</item>
         <item name="android:windowAnimationStyle">@android:style/Animation.Translucent</item>
+    </style>
+    <style name="WidgetZeile">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:paddingTop">6dp</item>
+        <item name="android:maxLines">2</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:textColor">#FFFFFFFF</item>
+        <item name="android:textSize">13sp</item>
     </style>
 </resources>
 AISNIP_EOF
@@ -13426,6 +14884,23 @@ cat > 'app/src/main/res/xml/sendehelfer.xml' <<'AISNIP_EOF'
     android:description="@string/sendehelfer_beschreibung"
     android:notificationTimeout="100"
     android:packageNames="com.whatsapp,com.whatsapp.w4b,com.discord,org.telegram.messenger,org.thoughtcrime.securesms,com.google.android.apps.messaging,com.samsung.android.messaging" />
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/res/xml/snip_widget.xml")"
+cat > 'app/src/main/res/xml/snip_widget.xml' <<'AISNIP_EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_beschreibung"
+    android:initialLayout="@layout/widget"
+    android:minWidth="250dp"
+    android:minHeight="140dp"
+    android:minResizeWidth="180dp"
+    android:minResizeHeight="90dp"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellWidth="4"
+    android:targetCellHeight="3"
+    android:updatePeriodMillis="3600000"
+    android:widgetCategory="home_screen" />
 AISNIP_EOF
 
 mkdir -p "$(dirname "build.gradle.kts")"
