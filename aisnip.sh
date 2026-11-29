@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 1.8 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 1.9 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,18 +8,18 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
-## Neu in AI Snip 1.8
+## Neu in AI Snip 1.9
 
-- 💬 **Ungelesen auf einen Blick:** Chats mit neuen Nachrichten sind hell mit Rand und zeigen „3 neu“. Aufklappen = gelesen. Zähler auch am Symbol „Chats“.
-- ✅ **„Alle als gelesen“** setzt alles auf einmal zurück.
-- 🖼 **Fotos** sind schon auf der zugeklappten Chat-Karte zu sehen.
-- ✂ **Zusammenfassungen nur aus Ungelesenem:** oben immer kurz, pro Chat nur das Neue. Danach gilt alles als gelesen. Nichts Neues? „Trotzdem alles zusammenfassen“.
-- 🔽 **Zusammenfassung oben einklappbar** – der Zustand bleibt gespeichert, die letzte Zusammenfassung bleibt sichtbar.
+- 🔔 **Stichwort-Alarm & Eilmeldungen:** aufklappbar mit Foto, Überschrift und Anfang des Artikels. Antippen öffnet direkt die Zusammenfassung. Knöpfe „✂ Zusammenfassen“ und „♡ Merken“. Mehrere Treffer gebündelt.
+- 💬 **Bereich „● Neu“:** pro Chat eine helle Karte nur mit dem Ungelesenen (Balken links, Rand, „● 3 neu“). Nach dem Lesen wandert sie in die normale Karte.
+- 🗑 **Nach rechts wischen = Chat samt Bildern löschen** – 5 Sekunden lang mit „Rückgängig“. Erklärt in der Hilfe unter „Datenschutz“.
+- 🖼 **Mehrere Fotos** im Chat werden zuverlässig zugeordnet, doppelte nicht mehr angehängt.
+- 👆 **Foto-Vollbild:** Knöpfe blenden nach 2 Sekunden aus und kommen bei Berührung wieder.
 AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.8
+1.9
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -172,6 +172,10 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".AlarmAktion"
+            android:exported="false" />
 
         <service
             android:name=".VorleseService"
@@ -751,7 +755,29 @@ object Alarm {
         }
     }
 
-    fun melden(ctx: Context, treffer: List<FeedArtikel>) {
+    private const val GRUPPE = "aisnip_treffer"
+
+    /** Öffnet AI Snip direkt beim Artikel – die Zusammenfassung startet sofort. */
+    private fun artikelIntent(ctx: Context, a: FeedArtikel, nr: Int): PendingIntent {
+        val i = Intent(ctx, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra("artikel", a.link)
+        return PendingIntent.getActivity(ctx, nr, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
+    private fun merkIntent(ctx: Context, a: FeedArtikel, id: Int, nr: Int): PendingIntent {
+        val i = Intent(ctx, AlarmAktion::class.java)
+            .setAction("merken")
+            .putExtra("link", a.link).putExtra("titel", a.titel).putExtra("quelle", a.anzeige)
+            .putExtra("bild", if (a.bild.startsWith("http")) a.bild else "").putExtra("id", id)
+        return PendingIntent.getBroadcast(ctx, nr, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
+    /**
+     * Eine aufklappbare Benachrichtigung pro Treffer (Foto, Überschrift, Anfang des Artikels),
+     * mit „Zusammenfassen“ und „Merken“. Mehrere Treffer werden gebündelt.
+     */
+    suspend fun melden(ctx: Context, treffer: List<FeedArtikel>) {
         if (treffer.isEmpty()) return
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -762,34 +788,85 @@ object Alarm {
         val nm = NotificationManagerCompat.from(ctx)
         nm.createNotificationChannel(
             NotificationChannelCompat.Builder(KANAL, NotificationManagerCompat.IMPORTANCE_DEFAULT)
-                .setName("Stichwort-Alarm")
+                .setName("Stichwort-Alarm & Eilmeldungen")
                 .build()
         )
-        val i = Intent(ctx, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            .putExtra("tab", "news")
-        val pi = PendingIntent.getActivity(ctx, 2, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val stil = NotificationCompat.InboxStyle()
-        treffer.take(6).forEach { stil.addLine("${it.quelle}: ${it.titel}") }
-        val n = NotificationCompat.Builder(ctx, KANAL)
-            .setSmallIcon(R.drawable.ic_tile)
-            .setContentTitle(
-                when {
-                    treffer.any { Feeds.istEil(it) } -> "🔴 Eilmeldung"
-                    treffer.size == 1 -> "AI Snip: 1 neuer Treffer"
-                    else -> "AI Snip: ${treffer.size} neue Treffer"
-                }
-            )
-            .setContentText(treffer.first().titel)
-            .setStyle(stil)
-            .setContentIntent(pi)
-            .setAutoCancel(true)
-            .build()
+        val woerter = Feeds.woerter(Einst.alarmWoerter)
+        val liste = treffer.take(8)
         try {
-            nm.notify(1001, n)
+            liste.forEachIndexed { nr, a ->
+                val id = 2000 + (a.link.hashCode() and 0xFFFF)
+                val eil = Feeds.istEil(a)
+                val wort = woerter.firstOrNull { (a.titel + " " + a.beschreibung).contains(it, ignoreCase = true) }
+                val kopf = if (eil) "🔴 Eilmeldung · ${a.anzeige}" else "🔔 ${wort ?: "Treffer"} · ${a.anzeige}"
+                val anfang = ArtikelLeser.ohneHtml(a.beschreibung).take(300)
+                val bild = if (a.bild.startsWith("http")) ladeBitmap(ctx, a.bild) else null
+                val b = NotificationCompat.Builder(ctx, KANAL)
+                    .setSmallIcon(R.drawable.ic_tile)
+                    .setSubText(kopf)
+                    .setContentTitle(a.titel)
+                    .setContentText(anfang.ifBlank { "Antippen für die Zusammenfassung" })
+                    .setWhen(a.ts)
+                    .setShowWhen(true)
+                    .setContentIntent(artikelIntent(ctx, a, 3000 + nr))
+                    .addAction(0, "✂ Zusammenfassen", artikelIntent(ctx, a, 3100 + nr))
+                    .addAction(0, "♡ Merken", merkIntent(ctx, a, id, 3200 + nr))
+                    .setAutoCancel(true)
+                    .setGroup(GRUPPE)
+                if (eil) b.setPriority(NotificationCompat.PRIORITY_HIGH)
+                if (bild != null) {
+                    // Aufgeklappt: großes Foto, Überschrift und Anfang des Artikels
+                    b.setLargeIcon(bild)
+                    b.setStyle(
+                        NotificationCompat.BigPictureStyle()
+                            .bigPicture(bild)
+                            .bigLargeIcon(null as android.graphics.Bitmap?)
+                            .setBigContentTitle(a.titel)
+                            .setSummaryText(anfang.ifBlank { a.anzeige })
+                    )
+                } else {
+                    b.setStyle(NotificationCompat.BigTextStyle().setBigContentTitle(a.titel).bigText(anfang.ifBlank { a.anzeige }))
+                }
+                nm.notify(id, b.build())
+            }
+            // Zusammenfassende Gruppe, wenn mehrere Treffer gleichzeitig kommen
+            if (liste.size > 1) {
+                val stil = NotificationCompat.InboxStyle()
+                liste.forEach { stil.addLine("${it.anzeige}: ${it.titel}") }
+                val eil = liste.any { Feeds.istEil(it) }
+                val i = Intent(ctx, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    .putExtra("tab", "news")
+                val pi = PendingIntent.getActivity(ctx, 2, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                val titel = (if (eil) "🔴 " else "🔔 ") + "AI Snip: ${liste.size} neue Treffer"
+                nm.notify(
+                    1001,
+                    NotificationCompat.Builder(ctx, KANAL)
+                        .setSmallIcon(R.drawable.ic_tile)
+                        .setContentTitle(titel)
+                        .setContentText(liste.first().titel)
+                        .setStyle(stil.setBigContentTitle(titel))
+                        .setContentIntent(pi)
+                        .setAutoCancel(true)
+                        .setGroup(GRUPPE)
+                        .setGroupSummary(true)
+                        .build()
+                )
+            }
         } catch (e: SecurityException) {
             DevLog.log("E810", "Benachrichtigung nicht erlaubt", e)
         }
+    }
+}
+
+/** Knopf „Merken“ in der Benachrichtigung: speichert den Artikel, ohne die App zu öffnen. */
+class AlarmAktion : android.content.BroadcastReceiver() {
+    override fun onReceive(ctx: Context, i: Intent) {
+        if (i.action != "merken") return
+        val link = i.getStringExtra("link") ?: return
+        Db.get(ctx).merke(link, i.getStringExtra("titel") ?: link, i.getStringExtra("quelle") ?: "", i.getStringExtra("bild") ?: "")
+        NotificationManagerCompat.from(ctx).cancel(i.getIntExtra("id", 0))
+        android.widget.Toast.makeText(ctx, "Gemerkt ✓", android.widget.Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -1497,6 +1574,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -1657,6 +1735,14 @@ fun BildVollbild(url: String, titel: String, onClose: () -> Unit) {
     var zoom by remember { mutableFloatStateOf(1f) }
     var versatz by remember { mutableStateOf(Offset.Zero) }
     var meldung by remember { mutableStateOf<String?>(null) }
+    // Knöpfe oben: nach 2 Sekunden ausblenden, bei jeder Berührung wieder zeigen
+    var beruehrt by remember { mutableIntStateOf(0) }
+    var knoepfe by remember { mutableStateOf(true) }
+    LaunchedEffect(beruehrt) {
+        knoepfe = true
+        kotlinx.coroutines.delay(2_000)
+        knoepfe = false
+    }
     val zustand = rememberTransformableState { z, pan, _ ->
         zoom = (zoom * z).coerceIn(1f, 6f)
         versatz = if (zoom == 1f) Offset.Zero else versatz + pan
@@ -1665,7 +1751,21 @@ fun BildVollbild(url: String, titel: String, onClose: () -> Unit) {
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Press ||
+                                e.type == androidx.compose.ui.input.pointer.PointerEventType.Move
+                            ) beruehrt++
+                        }
+                    }
+                }
+        ) {
             AsyncImage(
                 model = url,
                 contentDescription = titel,
@@ -1685,6 +1785,11 @@ fun BildVollbild(url: String, titel: String, onClose: () -> Unit) {
                     .transformable(zustand)
                     .graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = versatz.x, translationY = versatz.y)
             )
+            androidx.compose.animation.AnimatedVisibility(
+                visible = knoepfe,
+                enter = androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.fadeOut()
+            ) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -1715,6 +1820,7 @@ fun BildVollbild(url: String, titel: String, onClose: () -> Unit) {
                 }
                 val m = meldung
                 if (m != null) Text(m, color = Color.White, style = MaterialTheme.typography.bodySmall)
+            }
             }
         }
     }
@@ -2246,6 +2352,56 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
 
     fun loescheAelter(ts: Long) {
         writableDatabase.delete("msg", "ts < ?", arrayOf(ts.toString()))
+    }
+
+    /**
+     * Ordnet ein Foto aus einer Benachrichtigung zu: an die jüngste Foto-Nachricht („📷 …“) ohne Bild.
+     * Rückgabe: "ok" = zugeordnet, "doppelt" = dieses Foto hängt schon an, "warten" = passende Nachricht fehlt noch.
+     * Mit [notfall] geht es wie früher an die jüngste Nachricht ohne Bild.
+     */
+    fun bildZuordnen(pkg: String, chat: String, pfad: String, notfall: Boolean): String {
+        val seit = (System.currentTimeMillis() - 30 * 60_000L).toString()
+        val inhalt = dateiHash(pfad)
+        readableDatabase.rawQuery(
+            "SELECT bild FROM msg WHERE pkg = ? AND chat = ? AND ts >= ? AND bild != '' AND bild != ?",
+            arrayOf(pkg, chat, seit, pfad)
+        ).use { c ->
+            while (c.moveToNext()) if (inhalt != null && dateiHash(c.getString(0)) == inhalt) return "doppelt"
+        }
+        var ziel: Long? = null
+        var juengsteOhne: Long? = null
+        readableDatabase.rawQuery(
+            "SELECT id, text FROM msg WHERE pkg = ? AND chat = ? AND ts >= ? AND (bild IS NULL OR bild = '') ORDER BY ts DESC LIMIT 15",
+            arrayOf(pkg, chat, seit)
+        ).use { c ->
+            while (c.moveToNext()) {
+                if (juengsteOhne == null) juengsteOhne = c.getLong(0)
+                val t = c.getString(1) ?: ""
+                if (ziel == null && Regex("📷|📸|🖼|\\b(Foto|Photo|Bild|Image)\\b", RegexOption.IGNORE_CASE).containsMatchIn(t)) ziel = c.getLong(0)
+            }
+        }
+        val id = ziel ?: (if (notfall) juengsteOhne else null) ?: return "warten"
+        writableDatabase.execSQL("UPDATE msg SET bild = ? WHERE id = ?", arrayOf<Any>(pfad, id))
+        return "ok"
+    }
+
+    private fun dateiHash(pfad: String): String? = try {
+        java.io.File(pfad).takeIf { it.exists() }?.readBytes()?.let { sha(String(it, Charsets.ISO_8859_1)) }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Löscht einen ganzen Chat. Gibt die Bilddateien zurück, die danach gelöscht werden sollen. */
+    fun chatLoeschen(app: String, chat: String): List<String> {
+        val dateien = mutableListOf<String>()
+        readableDatabase.rawQuery("SELECT bild, avatar FROM msg WHERE app = ? AND chat = ?", arrayOf(app, chat)).use { c ->
+            while (c.moveToNext()) {
+                c.getString(0)?.takeIf { it.isNotBlank() }?.let { dateien += it }
+                c.getString(1)?.takeIf { it.isNotBlank() }?.let { dateien += it }
+            }
+        }
+        writableDatabase.delete("msg", "app = ? AND chat = ?", arrayOf(app, chat))
+        return dateien.distinct()
     }
 
     /** Setzt das Bild der jüngsten Nachricht eines Chats (z. B. aus einer Bild-Benachrichtigung). */
@@ -3134,7 +3290,7 @@ object Feeds {
     fun istEil(a: FeedArtikel): Boolean =
         !a.gelesen && EIL.containsMatchIn(a.titel) && System.currentTimeMillis() - a.ts < 6 * 3_600_000L
 
-    private fun woerter(s: String) = s.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    fun woerter(s: String) = s.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
     fun passt(a: FeedArtikel): Boolean {
         val t = a.titel + " " + a.beschreibung
@@ -3755,12 +3911,34 @@ class Listener : NotificationListenerService() {
             if (db.insertMsg(msg, "$pkg|$chat|$text|${sbn.postTime / 600_000}")) neu = true
         }
 
-        // Großes Bild der Benachrichtigung (z. B. Fotovorschau) der jüngsten Nachricht zuordnen
+        // Großes Bild der Benachrichtigung (Fotovorschau) der passenden Foto-Nachricht zuordnen.
+        // Kommt das Foto vor seiner Nachricht, wartet es kurz (mehrere Fotos hintereinander).
         val lc = letzterChat
-        if (lc != null && (ex.containsKey(Notification.EXTRA_PICTURE) || ex.containsKey(Notification.EXTRA_PICTURE_ICON))) {
-            ChatBilder.ausExtras(this, ex, "p_" + sha("$pkg|$lc|${sbn.postTime}").take(16))?.let {
-                db.bildZuLetzter(pkg, lc, it)
-                neu = true
+        if (lc != null) {
+            val key = "$pkg|$lc"
+            if (ex.containsKey(Notification.EXTRA_PICTURE) || ex.containsKey(Notification.EXTRA_PICTURE_ICON)) {
+                ChatBilder.ausExtras(this, ex, "p_" + sha("$key|${sbn.postTime}").take(16))?.let {
+                    wartend.getOrPut(key) { mutableListOf() }.add(WartendesBild(it))
+                }
+            }
+            val liste = wartend[key]
+            if (liste != null) {
+                val iter = liste.iterator()
+                while (iter.hasNext()) {
+                    val w = iter.next()
+                    when (db.bildZuordnen(pkg, lc, w.pfad, notfall = w.versuche >= 2)) {
+                        "ok" -> {
+                            neu = true
+                            iter.remove()
+                        }
+                        "doppelt" -> {
+                            java.io.File(w.pfad).delete()
+                            iter.remove()
+                        }
+                        else -> w.versuche++
+                    }
+                }
+                if (liste.isEmpty()) wartend.remove(key)
             }
         }
 
@@ -3771,6 +3949,12 @@ class Listener : NotificationListenerService() {
         }
     }
 }
+
+/** Foto, dessen Nachricht noch nicht da ist. */
+class WartendesBild(val pfad: String, var versuche: Int = 0)
+
+/** Wartende Fotos pro Chat (solange der Dienst läuft). */
+private val wartend = mutableMapOf<String, MutableList<WartendesBild>>()
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/MainActivity.kt")"
@@ -3863,6 +4047,7 @@ class MainActivity : FragmentActivity() {
         vorschauSchuetzen()
         schnell = intent?.getBooleanExtra("schnell", false) == true
         startTab = intent?.getStringExtra("tab")
+        Start.artikel = intent?.getStringExtra("artikel")
         setContent {
             AiSnipTheme {
                 // Die App bleibt unter dem Sperrbildschirm erhalten – nach dem Entsperren ist man an derselben Stelle
@@ -3880,6 +4065,7 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra("schnell", false)) schnell = true
         intent.getStringExtra("tab")?.let { startTab = it }
+        intent.getStringExtra("artikel")?.let { Start.artikel = it }
     }
 
     /** Home-Taste während ein Video läuft: als kleines Fenster weiterspielen (Bild-in-Bild). */
@@ -4002,6 +4188,16 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
         oeffne("video")
     }
     LaunchedEffect(Unit) { UpdateStand.pruefen() }
+    // Aus einer Benachrichtigung (Stichwort-Alarm / Eilmeldung): direkt zum Artikel mit Zusammenfassung
+    val startArtikel = Start.artikel
+    val startKontext = LocalContext.current
+    LaunchedEffect(startArtikel) {
+        if (startArtikel != null) {
+            Db.get(startKontext).gelesen(startArtikel)
+            zeigeArtikel(startArtikel)
+            Start.artikel = null
+        }
+    }
     val zurueck: () -> Unit = {
         seite = stapel.lastOrNull() ?: "tabs"
         stapel = stapel.dropLast(1)
@@ -4162,6 +4358,11 @@ fun SymbolMitZaehler(icon: ImageVector, name: String, anzahl: Int, tint: Color =
     } else {
         Icon(icon, contentDescription = name, tint = tint)
     }
+}
+
+/** Ziel, mit dem die App geöffnet wurde (z. B. Artikel aus einer Benachrichtigung). */
+object Start {
+    var artikel by mutableStateOf<String?>(null)
 }
 AISNIP_EOF
 
@@ -8299,10 +8500,11 @@ val HILFE = listOf(
         "Hier sammelt AI Snip neue Nachrichten aus WhatsApp, SMS, Telegram usw. – nur ab der Installation und nur auf deinem Handy.",
         "Zeitraum wählen (Letzte X, Heute, Seit letztem Mal) und „Zusammenfassen“ tippen. Zusammengefasst werden nur ungelesene Nachrichten – immer kurz. Danach gelten sie als gelesen.",
         "Gibt es nichts Neues, erscheint „Keine neuen Nachrichten“ – mit „Trotzdem alles zusammenfassen“ geht es dann doch.",
-        "Ungelesene Chats sind hell mit Rand und zeigen „3 neu“. Aufklappen = gelesen, dann wieder normal dunkel. „Alle als gelesen“ setzt alles auf einmal zurück.",
+        "Oben im Bereich „● Neu“ steht pro Chat eine helle Karte nur mit den ungelesenen Nachrichten (Balken links, „● 3 neu“). Aufklappen = gelesen; beim Zuklappen wandert sie in die normale Karte des Chats. „Alle als gelesen“ setzt alles auf einmal zurück.",
+        "Chat nach rechts wischen = Chat samt Fotos und Profilbild löschen. 5 Sekunden lang kannst du das mit „Rückgängig“ zurücknehmen.",
         "Der Zähler am Symbol „Chats“ zeigt, wie viele Nachrichten neu sind.",
         "Fotos aus Chats siehst du schon auf der zugeklappten Karte – antippen vergrößert sie.",
-        "„Neues in diesem Chat zusammenfassen“ nimmt nur, was beim Aufklappen noch ungelesen war. Die Zusammenfassung oben lässt sich mit dem Pfeil einklappen.",
+        "In einer Neu-Karte fasst „Neue Nachrichten zusammenfassen“ nur das Ungelesene zusammen, in der normalen Karte „Diesen Chat zusammenfassen“ den ganzen Chat. Die Zusammenfassung oben lässt sich mit dem Pfeil einklappen.",
         "Welche Apps und Chats gesammelt werden, stellst du unter Einstellungen → Apps & Chats ein."
     ),
     "Profile" to listOf(
@@ -8412,8 +8614,17 @@ val HILFE = listOf(
         "Ein Tippen fasst die Chats sofort mit deinem Standard-Profil zusammen."
     ),
     "Stichwort-Alarm" to listOf(
-        "Unter News → ✏️ einschalten und Stichwörter eintragen (z. B. Rente, Heizung).",
-        "AI Snip prüft etwa stündlich und meldet neue passende Artikel. Das kostet keine KI-Gebühren."
+        "Unter News → ✏️ einschalten und Stichwörter eintragen (z. B. Rente, Heizung, Nvidia).",
+        "AI Snip prüft etwa stündlich und meldet neue passende Artikel. Das kostet keine KI-Gebühren.",
+        "Jeder Treffer kommt als eigene Benachrichtigung: aufklappen zeigt Foto, Überschrift und Anfang des Artikels. Antippen oder „✂ Zusammenfassen“ öffnet direkt die Zusammenfassung, „♡ Merken“ speichert ihn für später.",
+        "Mehrere Treffer werden gebündelt. Eilmeldungen erscheinen genauso, mit 🔴."
+    ),
+    "Datenschutz" to listOf(
+        "Alle gesammelten Nachrichten, Fotos und Profilbilder liegen nur auf deinem Handy – AI Snip hat keinen eigenen Server.",
+        "Nur wenn du zusammenfassen lässt, gehen die Texte (und auf Wunsch Fotos) an den gewählten KI-Anbieter.",
+        "Chat nach rechts wischen: Alle Nachrichten dieses Chats und alle dazu zwischengespeicherten Bilder (Fotos und Profilbild) werden sofort vom Handy gelöscht. Nach 5 Sekunden ist das endgültig – vorher geht „Rückgängig“.",
+        "Ältere Nachrichten und Bilder löscht AI Snip automatisch nach der eingestellten Anzahl Tage.",
+        "Einstellungen → Über → „Alle Daten löschen“ entfernt alles auf einmal. API-Keys landen nie in Sicherungen oder Fehlerberichten."
     ),
     "Kosten" to listOf(
         "Kostenlos nutzbar: Google Gemini, Groq und Cerebras – jeweils mit Tageslimit. OpenAI und Claude brauchen Guthaben.",
@@ -8463,7 +8674,8 @@ private val SCHNELLFRAGEN = listOf(
     "Was bedeutet ein Fehlercode?" to "Häufige Fehler",
     "Wie richte ich einen Ausweich-Anbieter ein?" to "Ausweich-Anbieter",
     "Wie bekomme ich eine schönere Stimme?" to "KI-Stimme",
-    "Wie installiere ich weitere Stimmen?" to "Weitere Handy-Stimmen installieren"
+    "Wie installiere ich weitere Stimmen?" to "Weitere Handy-Stimmen installieren",
+    "Wie lösche ich einen Chat samt Bildern?" to "Datenschutz"
 )
 
 /** Gesamter Hilfetext – Grundlage für „KI fragen“. */
@@ -9675,6 +9887,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -9706,6 +9927,9 @@ fun StartScreen(
     }
     var fehler by remember { mutableStateOf<String?>(null) }
     var keineNeuen by remember { mutableStateOf(false) }
+    /** Gewischte Chats, die nach 5 Sekunden endgültig gelöscht werden (bis dahin rückgängig machbar). */
+    var weg by remember { mutableStateOf(setOf<String>()) }
+    val hinweis = remember { SnackbarHostState() }
     val neuGesamt = Gelesen.anzahl(ctx, nachrichten)
     var auswahl by remember { mutableStateOf(false) }
     var letztes by remember { mutableStateOf<Profil?>(null) }
@@ -9751,6 +9975,7 @@ fun StartScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(hinweis) },
         containerColor = Color.Transparent,
         contentColor = textFarbe(),
         contentWindowInsets = WindowInsets.statusBars,
@@ -9911,24 +10136,64 @@ fun StartScreen(
                 }
             }
 
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                    Text(
-                        "Gesammelte Nachrichten (${nachrichten.size})" + if (neuGesamt > 0) " · $neuGesamt neu" else "",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (neuGesamt > 0) {
-                        TextButton(onClick = { Gelesen.markiere(ctx, nachrichten) }) { Text("Alle als gelesen") }
+            // Pro Chat: ungelesene Nachrichten als eigene „Neu“-Karte, der Rest in der normalen Karte.
+            // Eine aufgeklappte Neu-Karte bleibt stehen, bis sie wieder zugeklappt wird.
+            val neuTeil = mutableListOf<Pair<String, List<Msg>>>()
+            val altTeil = mutableListOf<Pair<String, List<Msg>>>()
+            nachrichten.groupBy { "${it.app} · ${it.chat}" }.forEach { (k, l) ->
+                if (k in weg) return@forEach
+                val marke = if (ChatZustand.offen["neu:$k"] == true) ChatZustand.vorher[k] ?: Gelesen.bis(ctx, k) else Gelesen.bis(ctx, k)
+                val n = l.filter { it.ts > marke && it.sender != "Ich" }
+                val a = l.filter { m -> n.none { it.id == m.id } }
+                if (n.isNotEmpty()) neuTeil += k to n
+                if (a.isNotEmpty()) altTeil += k to a
+            }
+            val loeschen: (String, List<Msg>) -> Unit = { k, l ->
+                weg = weg + k
+                val m = l.first()
+                scope.launch {
+                    val r = kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                        hinweis.showSnackbar("„${m.chat}“ gelöscht", actionLabel = "Rückgängig", duration = SnackbarDuration.Indefinite)
+                    }
+                    if (r == SnackbarResult.ActionPerformed) {
+                        weg = weg - k
+                    } else {
+                        // Endgültig: Nachrichten und alle zugehörigen Bilder vom Handy löschen
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            Db.get(ctx).chatLoeschen(m.app, m.chat).forEach { java.io.File(it).delete() }
+                        }
+                        ChatZustand.offen.remove(k)
+                        ChatZustand.offen.remove("neu:$k")
+                        ChatZustand.vorher.remove(k)
+                        weg = weg - k
+                        Live.rev++
                     }
                 }
             }
+
+            if (neuTeil.isNotEmpty()) item(key = "kopf_neu") {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                    Text(if (neuGesamt > 0) "● Neu ($neuGesamt)" else "● Neu", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { Gelesen.markiere(ctx, nachrichten) }) { Text("Alle als gelesen") }
+                }
+            }
+            neuTeil.forEach { (k, l) ->
+                item(key = "neu:$k") { WischLoeschen(onLoeschen = { loeschen(k, l) }) { ChatKarte(k, l, fmt, neuKarte = true) } }
+            }
+            item(key = "kopf_alt") {
+                Text(
+                    "Gesammelte Nachrichten (${nachrichten.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
             if (nachrichten.isEmpty()) item {
                 Karte { Text("Noch keine Nachrichten. Sie erscheinen, sobald neue Benachrichtigungen eintreffen.") }
+            } else item(key = "tipp_wisch") {
+                Text("Tipp: Chat nach rechts wischen = Chat samt Bildern löschen.", style = MaterialTheme.typography.bodySmall)
             }
-            val gruppen = nachrichten.groupBy { "${it.app} · ${it.chat}" }
-            gruppen.forEach { (titel, liste) ->
-                item(key = titel) { ChatKarte(titel, liste, fmt) }
+            altTeil.forEach { (k, l) ->
+                item(key = k) { WischLoeschen(onLoeschen = { loeschen(k, l) }) { ChatKarte(k, l, fmt) } }
             }
         }
     }
@@ -10036,45 +10301,41 @@ fun Klappknopf(offen: Boolean) {
 
 /** Einklappbare Chat-Karte: ungelesen hell, Fotos auch zugeklappt sichtbar, Zusammenfassung nur des Neuen. */
 @Composable
-fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat) {
+fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat, neuKarte: Boolean = false) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val offen = ChatZustand.offen[schluessel] == true
+    val zustandKey = if (neuKarte) "neu:$schluessel" else schluessel
+    val offen = ChatZustand.offen[zustandKey] == true
     val neueste = liste.first()
     val avatar = liste.firstOrNull { it.avatar.isNotBlank() && it.sender != "Ich" }?.avatar ?: ""
     val neu = Gelesen.anzahl(ctx, liste)
     val fotos = liste.filter { it.bild.isNotBlank() && File(it.bild).exists() }
-    var ergebnis by remember(schluessel) { mutableStateOf<Ergebnis?>(null) }
-    var laeuft by remember(schluessel) { mutableStateOf(false) }
-    var fehler by remember(schluessel) { mutableStateOf<String?>(null) }
-    var nichtsNeues by remember(schluessel) { mutableStateOf(false) }
+    var ergebnis by remember(zustandKey) { mutableStateOf<Ergebnis?>(null) }
+    var laeuft by remember(zustandKey) { mutableStateOf(false) }
+    var fehler by remember(zustandKey) { mutableStateOf<String?>(null) }
     var gross by remember { mutableStateOf<String?>(null) }
 
     fun umschalten() {
-        if (!offen) {
-            // Beim Aufklappen gilt der Chat als gesehen – die alte Marke merken wir uns für die Zusammenfassung
-            if (!ChatZustand.vorher.containsKey(schluessel)) ChatZustand.vorher[schluessel] = Gelesen.bis(ctx, schluessel)
-            Gelesen.markiere(ctx, liste)
+        if (neuKarte) {
+            if (!offen) {
+                // Aufklappen = gelesen. Die alte Marke hält die Neu-Karte sichtbar, bis sie wieder zugeklappt wird.
+                ChatZustand.vorher[schluessel] = Gelesen.bis(ctx, schluessel)
+                Gelesen.markiere(ctx, liste)
+            } else {
+                ChatZustand.vorher.remove(schluessel)
+            }
         }
-        ChatZustand.offen[schluessel] = !offen
+        ChatZustand.offen[zustandKey] = !offen
     }
 
-    fun zusammenfassen(alles: Boolean) {
+    /** Neu-Karte: nur die ungelesenen Nachrichten. Normale Karte: der ganze Chat. */
+    fun zusammenfassen() {
         val p = Einst.standard() ?: return
-        val marke = ChatZustand.vorher[schluessel] ?: Gelesen.bis(ctx, schluessel)
-        val auswahl = if (alles) liste else liste.filter { it.ts > marke && it.sender != "Ich" }
-        if (auswahl.isEmpty()) {
-            nichtsNeues = true
-            return
-        }
-        nichtsNeues = false
         scope.launch {
             laeuft = true
             fehler = null
             try {
-                ergebnis = Ai.zusammenfassen(ctx, p, auswahl)
-                // Ab jetzt ist alles bis hierher „zusammengefasst“
-                ChatZustand.vorher[schluessel] = liste.maxOf { it.ts }
+                ergebnis = Ai.zusammenfassen(ctx, p, liste)
                 Gelesen.markiere(ctx, liste)
             } catch (e: Exception) {
                 fehler = if (e is AiFehler) "${e.code}: ${e.message}" else "E999: ${e.javaClass.simpleName}"
@@ -10085,18 +10346,23 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat) {
         }
     }
 
-    // Ungelesen: heller mit Akzent-Rand, gelesen: normal dunkel
+    // Ungelesen: deutlich heller, farbiger Balken links und Rand – gelesen: normal dunkel
     val hell = neu > 0
     val akzent = MaterialTheme.colorScheme.primary
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (hell) Modifier.border(1.5.dp, akzent.copy(alpha = 0.7f), RoundedCornerShape(12.dp)) else Modifier),
+            .then(if (hell) Modifier.border(2.dp, akzent, RoundedCornerShape(12.dp)) else Modifier),
         colors = if (hell) CardDefaults.cardColors(
-            containerColor = akzent.copy(alpha = 0.22f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHighest)
+            containerColor = akzent.copy(alpha = 0.30f).compositeOver(Color.White.copy(alpha = 0.16f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHighest))
         ) else CardDefaults.cardColors()
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            Modifier
+                .then(if (hell) Modifier.drawBehind { drawRect(akzent, size = androidx.compose.ui.geometry.Size(6.dp.toPx(), size.height)) } else Modifier)
+                .padding(start = if (hell) 16.dp else 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -10126,7 +10392,7 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat) {
                             fontWeight = if (hell) FontWeight.ExtraBold else FontWeight.Bold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (hell) Abzeichen("$neu neu", akzent, MaterialTheme.colorScheme.onPrimary)
+                        if (hell) Abzeichen("● $neu neu", akzent, MaterialTheme.colorScheme.onPrimary)
                     }
                     Text(
                         "${neueste.app} · ${liste.size} Nachr. · ${fmt.format(Date(neueste.ts))}",
@@ -10191,12 +10457,14 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat) {
                         }
                     }
                 }
-                Button(onClick = { zusammenfassen(false) }, enabled = !laeuft, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (laeuft) warteText("Wird zusammengefasst …") else "Neues in diesem Chat zusammenfassen")
-                }
-                if (nichtsNeues) {
-                    Text("Keine neuen Nachrichten in diesem Chat.", style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton(onClick = { zusammenfassen(true) }, enabled = !laeuft) { Text("Trotzdem alles zusammenfassen") }
+                Button(onClick = { zusammenfassen() }, enabled = !laeuft, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        when {
+                            laeuft -> warteText("Wird zusammengefasst …")
+                            neuKarte -> "Neue Nachrichten zusammenfassen"
+                            else -> "Diesen Chat zusammenfassen"
+                        }
+                    )
                 }
                 val f = fehler
                 if (f != null) Text(f, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -10214,6 +10482,36 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat) {
     }
     val g = gross
     if (g != null) BildVollbild(File(g).toURI().toString(), neueste.chat) { gross = null }
+}
+
+/** Nach rechts wischen = löschen (mit roter Fläche dahinter). */
+@Composable
+fun WischLoeschen(onLoeschen: () -> Unit, inhalt: @Composable () -> Unit) {
+    val zustand = rememberSwipeToDismissBoxState(confirmValueChange = { wert ->
+        if (wert == SwipeToDismissBoxValue.StartToEnd) {
+            onLoeschen()
+            true
+        } else false
+    })
+    SwipeToDismissBox(
+        state = zustand,
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = false,
+        backgroundContent = {
+            Row(
+                Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFFC62828))
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Delete, contentDescription = null, tint = Color.White)
+                Spacer(Modifier.width(10.dp))
+                Text("Chat & Bilder löschen", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    ) { inhalt() }
 }
 AISNIP_EOF
 
