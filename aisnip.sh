@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 2.6 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 2.6.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,6 +8,10 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 2.6.1
+
+- 🛠 **Doppelte Chat-Karten behoben:** WhatsApp schreibt „(10 Nachrichten)“ mit unsichtbaren Sonderzeichen – die werden jetzt erkannt. Vorhandene Doppel werden beim Start zusammengeführt.
+
 ## Neu in AI Snip 2.6
 
 - 🗂 **Keine doppelten Chats mehr:** WhatsApp-Gruppen mit „(9 Nachrichten)“ im Namen werden zu einer Karte zusammengeführt – auch die vorhandenen.
@@ -22,7 +26,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-2.6
+2.6.1
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -2841,16 +2845,21 @@ import java.io.File
 object ChatName {
     private val I = RegexOption.IGNORE_CASE
 
-    // WhatsApp hängt bei Gruppen die Anzahl an: „Beilroder Fanclub (9 Nachrichten)“ → „Beilroder Fanclub“
+    // WhatsApp hängt bei Gruppen die Anzahl an: „Beilroder Fanclub (9 Nachrichten)“ → „Beilroder Fanclub“.
+    // Achtung: WhatsApp nutzt dabei unsichtbare Richtungszeichen und geschützte Leerzeichen.
+    private val UNSICHTBAR = Regex("[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]")
+    private val LEER = Regex("[\u00A0\u2007\u202F\u2009\u200A\\s]+")
     private val ZAEHLER = listOf(
-        Regex("""\s*\(\s*\d+\s+(neue\s+|new\s+)?(nachrichten|nachricht|messages?|mensajes?|messaggi|messaggio|mensagens?|berichten|bericht|messages non lus)\s*\)\s*$""", I),
+        // „(10 Nachrichten)“, „(3 neue Nachrichten)“, „(5 messages)“ – jede Sprache: Zahl + 1–2 Wörter in Klammern
+        Regex("""\s*\(\s*\d+\s+\p{L}+(\s+\p{L}+)?\s*\)\s*$"""),
         Regex("""\s*[:·–-]\s*\d+\s+(neue\s+|new\s+)?(nachrichten|nachricht|messages?)\s*$""", I)
     )
 
     fun normal(chat: String): String {
-        var c = chat.trim()
+        val sauber = LEER.replace(UNSICHTBAR.replace(chat, ""), " ").trim()
+        var c = sauber
         for (r in ZAEHLER) c = r.replace(c, "")
-        return c.trim().ifBlank { chat.trim() }
+        return c.trim().ifBlank { sauber }
     }
 
     // Immer System-Meldung (ganze Zeile)
