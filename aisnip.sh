@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 2.6.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 2.6.2 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,6 +8,10 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 2.6.2
+
+- 🛠 **Keine zweite Gruppe „com.whatsapp“ mehr:** Android verriet den App-Namen manchmal nicht – jetzt wird er zuverlässig ermittelt. Bereits getrennte Nachrichten werden beim Start wieder in den richtigen Chat einsortiert.
+
 ## Neu in AI Snip 2.6.1
 
 - 🛠 **Doppelte Chat-Karten behoben:** WhatsApp schreibt „(10 Nachrichten)“ mit unsichtbaren Sonderzeichen – die werden jetzt erkannt. Vorhandene Doppel werden beim Start zusammengeführt.
@@ -26,7 +30,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-2.6.1
+2.6.2
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -119,6 +123,20 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <!-- App-Namen (WhatsApp statt com.whatsapp) zuverlässig lesen -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+        <package android:name="org.telegram.messenger" />
+        <package android:name="org.thoughtcrime.securesms" />
+        <package android:name="ch.threema.app" />
+        <package android:name="com.facebook.orca" />
+        <package android:name="com.discord" />
+        <package android:name="com.google.android.apps.messaging" />
+        <package android:name="com.samsung.android.messaging" />
     </queries>
 
     <application
@@ -1509,6 +1527,7 @@ class App : Application() {
         // 2.6: doppelte „(9 Nachrichten)“-Chats zusammenführen, gelesene Chats aufräumen
         Thread {
             ChatPflege.bereinigen(this)
+            ChatPflege.reparieren(this)
             ChatPflege.aufraeumen(this)
         }.start()
         Sicherung.planen(this)
@@ -2896,6 +2915,22 @@ object ChatName {
     fun keinChat(n: Notification): Boolean = n.category in KEINE_CHATS
 }
 
+/** App-Namen zuverlässig ermitteln: Android → gespeicherter Name → feste Liste → Paketname. */
+object AppName {
+    fun von(ctx: Context, pkg: String): String {
+        try {
+            val n = ctx.packageManager.getApplicationLabel(ctx.packageManager.getApplicationInfo(pkg, 0)).toString()
+            if (n.isNotBlank() && n != pkg) return n
+        } catch (_: Exception) {
+        }
+        try {
+            Db.get(ctx).appName(pkg)?.let { return it }
+        } catch (_: Exception) {
+        }
+        return Bekannt.NAMEN[pkg] ?: pkg
+    }
+}
+
 /** Pflege der Chat-Liste: Altlasten zusammenführen, gelesene Chats aufräumen, Benachrichtigungen mitnehmen. */
 object ChatPflege {
 
@@ -2928,7 +2963,8 @@ object ChatPflege {
                 // Doppelte (gleicher Chat, Absender, Text, Zeit) – die Nachricht mit Foto bleibt
                 db.execSQL(
                     "DELETE FROM msg WHERE EXISTS (SELECT 1 FROM msg o WHERE o.pkg = msg.pkg AND o.chat = msg.chat " +
-                        "AND o.sender = msg.sender AND o.text = msg.text AND o.ts = msg.ts AND o.id != msg.id AND " +
+                        "AND o.sender = msg.sender AND o.text = msg.text " +
+                        "AND (IFNULL(o.bild, '') = '' OR IFNULL(msg.bild, '') = '' OR o.bild = msg.bild) AND o.ts = msg.ts AND o.id != msg.id AND " +
                         "((IFNULL(o.bild, '') != '' AND IFNULL(msg.bild, '') = '') OR " +
                         "((IFNULL(o.bild, '') != '') = (IFNULL(msg.bild, '') != '') AND o.id < msg.id)))"
                 )
@@ -2942,6 +2978,45 @@ object ChatPflege {
         } catch (e: Exception) {
             DevLog.log("E130", "Chats bereinigen fehlgeschlagen", e)
         }
+    }
+
+    /**
+     * Bei jedem Start: Nachrichten, die nur unter dem Paketnamen gespeichert wurden („com.whatsapp“),
+     * dem richtigen App-Namen zuordnen und doppelte Nachrichten entfernen.
+     */
+    fun reparieren(ctx: Context) {
+        try {
+            val db = Db.get(ctx).writableDatabase
+            val falsch = mutableListOf<String>()
+            db.rawQuery("SELECT DISTINCT pkg FROM msg WHERE app = pkg", null).use { c -> while (c.moveToNext()) falsch += c.getString(0) }
+            var geaendert = false
+            for (pkg in falsch) {
+                val name = AppName.von(ctx, pkg)
+                if (name == pkg) continue
+                val chats = mutableListOf<String>()
+                db.rawQuery("SELECT DISTINCT chat FROM msg WHERE pkg = ? AND app = ?", arrayOf(pkg, pkg)).use { c -> while (c.moveToNext()) chats += c.getString(0) }
+                db.update("msg", ContentValues().apply { put("app", name) }, "pkg = ? AND app = ?", arrayOf(pkg, pkg))
+                db.update("apps", ContentValues().apply { put("label", name) }, "pkg = ? AND label = pkg", arrayOf(pkg))
+                chats.forEach { Gelesen.umbenennen(ctx, "$pkg · $it", "$name · $it") }
+                geaendert = true
+            }
+            if (geaendert) {
+                doppelteEntfernen(db)
+                Live.rev++
+            }
+        } catch (e: Exception) {
+            DevLog.log("E130", "App-Namen reparieren fehlgeschlagen", e)
+        }
+    }
+
+    private fun doppelteEntfernen(db: android.database.sqlite.SQLiteDatabase) {
+        db.execSQL(
+            "DELETE FROM msg WHERE EXISTS (SELECT 1 FROM msg o WHERE o.pkg = msg.pkg AND o.chat = msg.chat " +
+                "AND o.sender = msg.sender AND o.text = msg.text " +
+                        "AND (IFNULL(o.bild, '') = '' OR IFNULL(msg.bild, '') = '' OR o.bild = msg.bild) AND ABS(o.ts - msg.ts) < 120000 AND o.id != msg.id AND " +
+                "((IFNULL(o.bild, '') != '' AND IFNULL(msg.bild, '') = '') OR " +
+                "((IFNULL(o.bild, '') != '') = (IFNULL(msg.bild, '') != '') AND o.id < msg.id)))"
+        )
     }
 
     /** Gelesene Chats nach der eingestellten Zeit löschen (Profilbilder bleiben, offene Chats nie). */
@@ -3077,6 +3152,14 @@ object Bekannt {
         "ch.threema.app",
         "com.facebook.orca",
         "com.discord"
+    )
+
+    /** Feste Namen, falls Android den App-Namen gerade nicht verrät. */
+    val NAMEN = mapOf(
+        "com.whatsapp" to "WhatsApp", "com.whatsapp.w4b" to "WhatsApp Business",
+        "org.telegram.messenger" to "Telegram", "org.thoughtcrime.securesms" to "Signal",
+        "ch.threema.app" to "Threema", "com.facebook.orca" to "Messenger", "com.discord" to "Discord",
+        "com.google.android.apps.messaging" to "Messages", "com.samsung.android.messaging" to "Nachrichten"
     )
 }
 
@@ -3521,8 +3604,16 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
             put("seen", System.currentTimeMillis())
         }
         val neu = writableDatabase.insertWithOnConflict("apps", null, cv, SQLiteDatabase.CONFLICT_IGNORE) != -1L
+        // Früher nur der Paketname bekannt („com.whatsapp“) – jetzt den echten Namen nachtragen
+        if (!neu && label != pkg) {
+            writableDatabase.update("apps", ContentValues().apply { put("label", label) }, "pkg = ? AND label = pkg", arrayOf(pkg))
+        }
         if (neu) Live.rev++
     }
+
+    /** Gespeicherter App-Name (nur wenn er nicht bloß der Paketname ist). */
+    fun appName(pkg: String): String? =
+        readableDatabase.rawQuery("SELECT label FROM apps WHERE pkg = ? AND label != pkg", arrayOf(pkg)).use { if (it.moveToFirst()) it.getString(0) else null }
 
     fun apps(): List<AppEintrag> {
         val out = mutableListOf<AppEintrag>()
@@ -5463,12 +5554,12 @@ class Listener : NotificationListenerService() {
 
     private val labels = mutableMapOf<String, String>()
 
-    fun label(pkg: String): String = labels.getOrPut(pkg) {
-        try {
-            packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
-        } catch (_: Exception) {
-            pkg
-        }
+    /** App-Name; nie dauerhaft der Paketname, sonst entstehen doppelte Gruppen („com.whatsapp“ neben „WhatsApp“). */
+    fun label(pkg: String): String {
+        labels[pkg]?.let { return it }
+        val n = AppName.von(this, pkg)
+        if (n != pkg) labels[pkg] = n
+        return n
     }
 
     override fun onListenerDisconnected() {
