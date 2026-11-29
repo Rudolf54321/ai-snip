@@ -15,6 +15,8 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - 🔠 **Größerer Titel** in der Artikelansicht, **Foto fast randlos**.
 - ❓ **Hilfe:** ↑-Pfeil zurück zu den häufigen Fragen, neuer Abschnitt „Weitere Handy-Stimmen installieren“.
 - 🎙 **KI-Stimme:** Hinweis, dass zu viele Anfragen hintereinander E202 auslösen.
+- ⚡ **Feed lädt schneller:** alle Quellen gleichzeitig; eine langsame oder nicht erreichbare Seite hält die anderen nicht mehr auf.
+- 🐢 **Langsame Artikel:** Bei Zeitüberschreitung zweiter Versuch mit mehr Zeit, danach über den Browser-Kern.
 AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
@@ -966,9 +968,11 @@ object ArtikelLeser {
             Net.get(url, "E450")
         } catch (e: AiFehler) {
             // Manche Seiten (z. B. zeit.de) blocken Programme, aber keine echten Browser → unsichtbarer Browser
-            if (e.code == "E450" && Regex("HTTP (401|403|429|503)").containsMatchIn(e.message ?: "")) {
+            val gesperrt = e.code == "E450" && Regex("HTTP (401|403|429|503)").containsMatchIn(e.message ?: "")
+            // Auch bei Zeitüberschreitung (z. B. anti-spiegel.ru) hilft oft der echte Browser-Kern
+            if (gesperrt || e.code == "E301") {
                 ueberBrowser = true
-                WebLeser.html(url) ?: throw blockiert(e.message ?: "")
+                WebLeser.html(url, if (e.code == "E301") 45_000 else 25_000) ?: throw blockiert(e.message ?: "")
             } else throw e
         }
         try {
@@ -2891,6 +2895,8 @@ package com.mishkarockheart.aisnip
 import android.content.Context
 import android.util.Xml
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
@@ -3070,15 +3076,25 @@ object Feeds {
     suspend fun aktualisieren(ctx: Context): List<FeedArtikel> = withContext(Dispatchers.IO) {
         val db = Db.get(ctx)
         val neu = mutableListOf<FeedArtikel>()
-        for (q in db.quellen().filter { it.aktiv }) {
-            try {
-                val (_, inhalt) = Net.get(q.url, "E460")
-                val artikel = if (istSitemap(inhalt)) parseSitemap(inhalt, q.name) else parse(inhalt, q.name).second
-                for (a in artikel) if (db.feedEinfuegen(a)) neu += a
-            } catch (e: Exception) {
-                DevLog.log("E460", "Feed „${q.name}“ nicht lesbar: ${e.message}")
-            }
+        // Alle Quellen gleichzeitig (höchstens 6) und mit kurzer Wartezeit:
+        // eine langsame oder tote Seite hält die anderen nicht auf
+        val gleichzeitig = kotlinx.coroutines.sync.Semaphore(6)
+        val ergebnisse = kotlinx.coroutines.coroutineScope {
+            db.quellen().filter { it.aktiv }.map { q ->
+                async {
+                    gleichzeitig.withPermit {
+                        try {
+                            val (_, inhalt) = Net.get(q.url, "E460", geduldig = false)
+                            if (istSitemap(inhalt)) parseSitemap(inhalt, q.name) else parse(inhalt, q.name).second
+                        } catch (e: Exception) {
+                            DevLog.log("E460", "Feed „${q.name}“ nicht lesbar: ${e.message}")
+                            emptyList()
+                        }
+                    }
+                }
+            }.awaitAll()
         }
+        for (artikel in ergebnisse) for (a in artikel) if (db.feedEinfuegen(a)) neu += a
         db.feedAlteLoeschen(System.currentTimeMillis() - Einst.loeschTage * 86_400_000L)
         Einst.letzteAktualisierung = System.currentTimeMillis()
         Live.rev++
@@ -4418,6 +4434,7 @@ mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Net.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Net.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
 
+import android.net.Uri
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -4427,8 +4444,16 @@ object Net {
     const val UA =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
-    /** Lädt eine Seite. Gibt (endgültige Adresse, Inhalt) zurück. */
-    fun get(url: String, fehlerCode: String): Pair<String, String> {
+    /** Lädt eine Seite. Gibt (endgültige Adresse, Inhalt) zurück. Langsame Seiten bekommen einen zweiten Versuch mit mehr Zeit. */
+    fun get(url: String, fehlerCode: String, geduldig: Boolean = true): Pair<String, String> = try {
+        if (geduldig) getEinmal(url, fehlerCode, 15_000, 30_000) else getEinmal(url, fehlerCode, 8_000, 15_000)
+    } catch (e: AiFehler) {
+        if (e.code != "E301" || !geduldig) throw e
+        DevLog.log("E301", "Zeitüberschreitung bei ${Uri.parse(url).host} – zweiter Versuch mit mehr Zeit")
+        getEinmal(url, fehlerCode, 30_000, 60_000)
+    }
+
+    private fun getEinmal(url: String, fehlerCode: String, verbinden: Int, lesen: Int): Pair<String, String> {
         var adresse = url
         repeat(6) {
             val c = try {
@@ -4438,8 +4463,8 @@ object Net {
             }
             try {
                 c.instanceFollowRedirects = false
-                c.connectTimeout = 15_000
-                c.readTimeout = 30_000
+                c.connectTimeout = verbinden
+                c.readTimeout = lesen
                 browserKopf(c)
                 val status = c.responseCode
                 if (status in 300..399) {
@@ -4452,6 +4477,8 @@ object Net {
                 return adresse to String(bytes, zeichensatz(c.contentType, bytes))
             } catch (e: AiFehler) {
                 throw e
+            } catch (e: java.net.SocketTimeoutException) {
+                throw AiFehler("E301", "Seite antwortet nicht rechtzeitig (Zeitüberschreitung)")
             } catch (e: IOException) {
                 throw AiFehler("E300", "Keine Verbindung (${e.javaClass.simpleName})")
             } finally {
@@ -7969,6 +7996,7 @@ val FEHLERCODES = listOf(
     "E300" to "Keine Internetverbindung",
     "E310" to "Profil-Import fehlgeschlagen",
     "E400" to "Keine Nachrichten / Artikel vorhanden",
+    "E301" to "Seite antwortet zu langsam (Zeitüberschreitung, zweiter Versuch mit mehr Zeit erfolgt automatisch)",
     "E450" to "Artikel nicht ladbar",
     "E454" to "Seite blockt den Abruf – im App-Browser öffnen",
     "E451" to "Bezahlschranke erkannt",
@@ -8329,7 +8357,7 @@ val HILFE = listOf(
         "E200 – Kein API-Key eingetragen. E201 – Key falsch oder ohne Berechtigung: neu kopieren und „Key prüfen“.",
         "E202 – Anfrage- oder Tageslimit erreicht. AI Snip wartet automatisch oder wechselt zum Ausweich-Anbieter.",
         "E203 – Anbieter überlastet, gleich nochmal versuchen. E206 – Modell nicht gefunden: „Verfügbare Modelle anzeigen“ und eins antippen.",
-        "E300 – Keine Internetverbindung. E454 – Seite blockt: „🌐 Im App-Browser öffnen“. E462 – Seite hat keinen Feed: über Google News folgen.",
+        "E300 – Keine Internetverbindung. E301 – Seite antwortet zu langsam: AI Snip versucht es automatisch nochmal mit mehr Zeit und dann über den Browser-Kern. E454 – Seite blockt: „🌐 Im App-Browser öffnen“. E462 – Seite hat keinen Feed: über Google News folgen.",
         "Alle Codes stehen im Entwickler-Bereich."
     ),
     "Probleme melden" to listOf(
