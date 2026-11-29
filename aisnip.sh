@@ -1,14 +1,29 @@
 #!/bin/bash
-# AI Snip 1.5 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 1.6 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
 mkdir -p aisnip
 cd aisnip
 
+mkdir -p "$(dirname "NEUES.md")"
+cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 1.6
+
+- 🎙 **KI-Stimme:** Vorlesen mit natürlicher Stimme über Gemini oder OpenAI – mit Stimmen- und Stilwahl. Audios werden gespeichert, ohne Key liest die Handy-Stimme.
+- 🎬 **Videos in der App:** gleiche Steuerung wie beim Vorlesen (±10 s, Regler, Tempo bis 2×), Ton im Hintergrund, Bild-in-Bild, Vollbild im Querformat. YouTube öffnet die YouTube-App.
+- ⏳ **Anfragelimit (E202):** sofortiger Wechsel zum Ausweich-Anbieter, sonst automatisches Warten mit Countdown.
+- ❓ **Hilfe:** Suche mit markierten Treffern, häufige Fragen als Sprungknöpfe und „🤖 KI fragen“.
+- 📰 **Feed:** kompaktere Karten – Tipp auf Foto oder Titel fasst zusammen, ♡ merkt, ⇥ öffnet im Browser.
+- 📰 **Neue Quelle:** Apollo News.
+- ⬆ **Updates:** Hinweis oben in allen Bereichen, direkt in der App installieren, „Was ist neu“.
+- 🖼 **Als Karte teilen:** zeigt jetzt die ganze Zusammenfassung.
+- Zurück-Pfeil führt immer dorthin, woher du kamst. Senden-Knopf im Artikel-Chat sitzt jetzt im Eingabefeld.
+AISNIP_EOF
+
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.5
+1.6
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -91,6 +106,7 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <queries>
         <intent>
@@ -111,6 +127,8 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation"
             android:exported="true"
             android:launchMode="singleTop"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -196,7 +214,8 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-class AiFehler(val code: String, msg: String) : Exception(msg)
+/** [warte]: empfohlene Wartezeit in Sekunden (0 = unbekannt, -1 = Tageslimit, Warten lohnt nicht). */
+class AiFehler(val code: String, msg: String, val warte: Int = 0) : Exception(msg)
 
 data class Ergebnis(
     val text: String,
@@ -277,6 +296,31 @@ object Ai {
      * Führt einen Aufruf beim gewählten Anbieter aus – bei Limit/Überlastung/Verbindungsfehler automatisch beim nächsten
      * Anbieter der Ausweich-Reihenfolge. Mit [nurWeb] nur Anbieter mit Websuche (Gemini, Claude).
      */
+    private val ausweichBereit = ThreadLocal<Boolean>()
+
+    /** Fehler für HTTP 429 – mit Wartezeit aus Retry-After oder der Fehlermeldung. */
+    fun limitFehler(retryAfter: String?, body: String): AiFehler {
+        val tag = Regex("per ?day|PerDay|daily", RegexOption.IGNORE_CASE).containsMatchIn(body)
+        if (tag) return AiFehler("E202", "Tageslimit des Anbieters erreicht (HTTP 429) – morgen wieder frei, oder einen Ausweich-Anbieter einrichten", -1)
+        val sek = retryAfter?.trim()?.toDoubleOrNull()
+            ?: Regex("\"retryDelay\"\\s*:\\s*\"(\\d+(?:\\.\\d+)?)s\"").find(body)?.groupValues?.get(1)?.toDoubleOrNull()
+            ?: Regex("try again in (\\d+(?:\\.\\d+)?)\\s*s", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.toDoubleOrNull()
+            ?: 0.0
+        return AiFehler("E202", "Anfragelimit erreicht oder kein Guthaben (HTTP 429)", kotlin.math.ceil(sek).toInt())
+    }
+
+    /** Wartet sichtbar (Countdown in [Live.warteSek]). */
+    private fun warten(sek: Int) {
+        try {
+            for (s in sek downTo 1) {
+                Live.warteSek = s
+                Thread.sleep(1000)
+            }
+        } finally {
+            Live.warteSek = 0
+        }
+    }
+
     private fun mitAusweich(nurWeb: Boolean = false, aufruf: (String) -> Ergebnis): Ergebnis {
         val erster = Einst.anbieter
         val kandidaten = if (Einst.ausweichAn || nurWeb) (listOf(erster) + Einst.reihenfolge()).distinct() else listOf(erster)
@@ -286,7 +330,9 @@ object Ai {
             else AiFehler("E200", "Kein API-Key für ${Anbieterliste.get(erster).name} hinterlegt (Einstellungen)")
         }
         var letzter: AiFehler? = null
-        for (id in nutzbar) {
+        for ((nr, id) in nutzbar.withIndex()) {
+            // Gibt es noch einen Ausweich-Anbieter, wird bei Anfragelimit nicht gewartet, sondern sofort gewechselt
+            ausweichBereit.set((Einst.ausweichAn || nurWeb) && nr < nutzbar.lastIndex)
             val bezahlt = Einst.preisIn(id) > 0f || Einst.preisOut(id) > 0f
             if (bezahlt && Einst.limitAn && Einst.ausgabenAktuell() >= Einst.limitBetrag) {
                 letzter = AiFehler("E204", "Monatliches Kostenlimit von ${Einst.limitBetrag} $ erreicht")
@@ -305,6 +351,16 @@ object Ai {
             }
         }
         throw letzter ?: AiFehler("E203", "Kein Anbieter erreichbar")
+    }
+
+    /** Beantwortet eine Frage zur App anhand des Hilfetexts. */
+    suspend fun hilfeFrage(frage: String, hilfe: String): Ergebnis = withContext(Dispatchers.IO) {
+        anfrage(
+            "Du bist der Hilfe-Assistent der Android-App „AI Snip“. Antworte auf Deutsch, kurz und konkret, " +
+                "in einfachen Schritten für Einsteiger. Nutze nur den folgenden Hilfetext. Steht die Antwort nicht darin, " +
+                "sag das ehrlich und nenne den nächstbesten Weg (z. B. Entwickler-Bereich → Bericht kopieren).\n\n=== Hilfetext ===\n$hilfe",
+            frage
+        )
     }
 
     private fun anfrage(system: String, user: String, bilder: List<ByteArray> = emptyList()): Ergebnis =
@@ -544,7 +600,11 @@ object Ai {
                 if (e.code != "E202" && e.code != "E203") throw e
                 letzter = e
                 DevLog.log(e.code, "Versuch ${versuch + 1}/3: ${e.message}")
-                if (versuch < 2) Thread.sleep(if (versuch == 0) 2_000L else 5_000L)
+                if (e.code == "E202" && (e.warte < 0 || ausweichBereit.get() == true)) throw e
+                if (versuch < 2) {
+                    if (e.code == "E202") warten((if (e.warte > 0) e.warte + 1 else 20).coerceIn(3, 60))
+                    else Thread.sleep(if (versuch == 0) 2_000L else 5_000L)
+                }
             }
         }
         throw letzter ?: AiFehler("E203", "Server-Fehler beim Anbieter")
@@ -630,7 +690,7 @@ object Ai {
                 throw when (code) {
                     401, 403 -> AiFehler("E201", "API-Key ungültig oder ohne Berechtigung (HTTP $code)")
                     404 -> AiFehler("E206", "Modell nicht gefunden – Modellname in den Einstellungen prüfen (HTTP 404)")
-                    429 -> AiFehler("E202", "Anfragelimit erreicht oder kein Guthaben (HTTP 429)")
+                    429 -> limitFehler(c.getHeaderField("Retry-After"), txt)
                     in 500..599 -> AiFehler("E203", "Server-Fehler beim Anbieter (HTTP $code)")
                     else -> AiFehler("E205", "Anfrage abgelehnt (HTTP $code): $detail")
                 }
@@ -1829,6 +1889,8 @@ data class FeedArtikel(
 
 object Live {
     var rev by mutableIntStateOf(0)
+    /** Sekunden bis zum nächsten Versuch nach Anfragelimit (0 = keine Wartezeit). */
+    var warteSek by mutableIntStateOf(0)
 }
 
 object Bekannt {
@@ -2408,6 +2470,12 @@ object Einst {
     var bewegterHg by BoolP("parallax", true)
     var tempo by FloatP("tempo", 1f)
     var stimme by StrP("stimme", "")
+    /** KI-Stimme: "" = Handy-Stimme, sonst "gemini" oder "openai". */
+    var kiStimme by StrP("ki_stimme", "")
+    var kiStimmeName by StrP("ki_stimme_name", "")
+    var kiStimmStil by StrP("ki_stimm_stil", "nachrichten")
+    /** Release-Tag, dessen Update-Hinweis weggewischt wurde. */
+    var updateWeg by StrP("update_weg", "")
     var kartenFormat by StrP("karte_format", "quadrat")
     var kartenStil by StrP("karte_stil", "dunkel")
     var kartenFoto by BoolP("karte_foto", true)
@@ -2595,11 +2663,13 @@ object Feeds {
         "Epoch Times" to "epochtimes.de",
         "Focus" to "focus.de",
         "Anti-Spiegel" to "anti-spiegel.ru",
+        "Apollo News" to "apollo-news.net",
         "Google News" to "https://news.google.com/rss?hl=de&gl=DE&ceid=DE:de"
     )
 
     /** Bekannte Feed-Adressen großer Seiten (werden vor der automatischen Suche probiert). */
     private val BEKANNT = mapOf(
+        "apollo-news.net" to listOf("https://apollo-news.net/feed/"),
         "finanzen.net" to listOf("https://www.finanzen.net/rss/news", "https://www.finanzen.net/rss/analysen"),
         "handelsblatt.com" to listOf("https://www.handelsblatt.com/contentexport/feed/schlagzeilen"),
         "bild.de" to listOf("https://www.bild.de/feed/alles.xml"),
@@ -3038,6 +3108,267 @@ object Feeds {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/KiStimme.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/KiStimme.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+
+/**
+ * KI-Stimme: Text wird über den API-Key in Sprache umgewandelt (Google Gemini oder OpenAI).
+ * Fertige Audios werden gespeichert – erneutes Vorlesen kostet nichts.
+ */
+object KiStimme {
+    /** Anbieter mit Sprachausgabe: id → Anzeigename. */
+    val ANBIETER = listOf("gemini" to "Google Gemini", "openai" to "OpenAI")
+
+    val GEMINI_STIMMEN = listOf(
+        "Kore" to "klar, fest",
+        "Charon" to "sachlich, informativ",
+        "Sulafat" to "warm",
+        "Achird" to "freundlich",
+        "Schedar" to "ausgeglichen",
+        "Puck" to "fröhlich",
+        "Fenrir" to "lebhaft",
+        "Aoede" to "leicht, luftig",
+        "Leda" to "jugendlich",
+        "Orus" to "fest, tief",
+        "Gacrux" to "reif, ruhig",
+        "Zephyr" to "hell"
+    )
+
+    val OPENAI_STIMMEN = listOf(
+        "marin" to "natürlich",
+        "cedar" to "natürlich, tief",
+        "coral" to "warm",
+        "nova" to "hell, freundlich",
+        "sage" to "ruhig",
+        "onyx" to "tief",
+        "ash" to "klar",
+        "ballad" to "weich",
+        "alloy" to "neutral",
+        "echo" to "ruhig, männlich",
+        "fable" to "erzählend",
+        "shimmer" to "hell",
+        "verse" to "ausdrucksstark"
+    )
+
+    val STILE = listOf(
+        "nachrichten" to "Nachrichtensprecher",
+        "ruhig" to "Ruhig",
+        "freundlich" to "Freundlich",
+        "lebendig" to "Lebendig"
+    )
+
+    private val GEMINI_MODELLE = listOf("gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts")
+    private const val OPENAI_MODELL = "gpt-4o-mini-tts"
+
+    fun stimmen(anbieter: String): List<Pair<String, String>> = if (anbieter == "openai") OPENAI_STIMMEN else GEMINI_STIMMEN
+
+    /** Ist eine KI-Stimme gewählt und der passende Key vorhanden? */
+    fun aktiv(): Boolean {
+        val a = Einst.kiStimme
+        return a.isNotEmpty() && ANBIETER.any { it.first == a } && Einst.bereit(a)
+    }
+
+    fun stimme(): String {
+        val liste = stimmen(Einst.kiStimme)
+        val gewaehlt = Einst.kiStimmeName
+        return if (liste.any { it.first == gewaehlt }) gewaehlt else liste.first().first
+    }
+
+    private fun stilAnweisung(): String = when (Einst.kiStimmStil) {
+        "ruhig" -> "Sprich ruhig, entspannt und gleichmäßig, mit angenehmen Pausen."
+        "freundlich" -> "Sprich freundlich, warm und zugewandt, wie ein guter Bekannter."
+        "lebendig" -> "Sprich lebendig, mit Energie und natürlicher Betonung."
+        else -> "Sprich wie ein professioneller deutscher Nachrichtensprecher: klar, sachlich, deutlich betont."
+    }
+
+    /** Erste Blöcke klein (schneller Start), danach größer (weniger Anfragen). */
+    fun bloecke(saetze: List<IntRange>): List<IntRange> {
+        val out = mutableListOf<IntRange>()
+        var start = 0
+        var laenge = 0
+        for (i in saetze.indices) {
+            laenge += saetze[i].last - saetze[i].first + 2
+            val grenze = when {
+                out.isEmpty() -> 320
+                Einst.kiStimme == "gemini" -> 2200
+                else -> 1400
+            }
+            if (laenge >= grenze || i == saetze.lastIndex) {
+                out += start..i
+                start = i + 1
+                laenge = 0
+            }
+        }
+        return out
+    }
+
+    private fun ordner(ctx: Context): File = File(ctx.cacheDir, "stimme").apply { mkdirs() }
+
+    private fun hash(s: String): String =
+        MessageDigest.getInstance("SHA-1").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
+
+    /** Liefert die Audiodatei zum Text – aus dem Speicher oder neu erzeugt (blockiert, nur im Hintergrund aufrufen). */
+    fun datei(ctx: Context, text: String): File {
+        val anbieter = Einst.kiStimme
+        val endung = if (anbieter == "openai") "mp3" else "wav"
+        val f = File(ordner(ctx), hash("$anbieter|${stimme()}|${Einst.kiStimmStil}|$text") + "." + endung)
+        if (f.exists() && f.length() > 1000) {
+            f.setLastModified(System.currentTimeMillis())
+            return f
+        }
+        val daten = if (anbieter == "openai") openai(text) else gemini(text)
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        tmp.writeBytes(daten)
+        tmp.renameTo(f)
+        aufraeumen(ctx)
+        return f
+    }
+
+    /** Hält den Audio-Speicher unter 80 MB (älteste zuerst löschen). */
+    fun aufraeumen(ctx: Context) {
+        val dateien = ordner(ctx).listFiles()?.sortedBy { it.lastModified() } ?: return
+        var summe = dateien.sumOf { it.length() }
+        for (d in dateien) {
+            if (summe < 80L * 1024 * 1024) break
+            summe -= d.length()
+            d.delete()
+        }
+    }
+
+    fun speicherMb(ctx: Context): Double = (ordner(ctx).listFiles()?.sumOf { it.length() } ?: 0L) / 1048576.0
+
+    fun leeren(ctx: Context) {
+        ordner(ctx).listFiles()?.forEach { it.delete() }
+    }
+
+    // ---------- Anbieter ----------
+
+    private fun openai(text: String): ByteArray {
+        val body = JSONObject()
+            .put("model", OPENAI_MODELL)
+            .put("input", text)
+            .put("voice", stimme())
+            .put("instructions", stilAnweisung() + " Die Sprache ist Deutsch.")
+            .put("response_format", "mp3")
+        return senden(
+            "https://api.openai.com/v1/audio/speech",
+            mapOf("Authorization" to "Bearer ${Einst.key("openai")}"),
+            body.toString()
+        )
+    }
+
+    private fun gemini(text: String): ByteArray {
+        var letzter: AiFehler? = null
+        for (modell in GEMINI_MODELLE) {
+            val body = JSONObject()
+                .put(
+                    "contents", JSONArray().put(
+                        JSONObject().put(
+                            "parts", JSONArray().put(
+                                JSONObject().put("text", "${stilAnweisung()} Lies den folgenden deutschen Text genau so vor, ohne etwas hinzuzufügen:\n\n$text")
+                            )
+                        )
+                    )
+                )
+                .put(
+                    "generationConfig", JSONObject()
+                        .put("responseModalities", JSONArray().put("AUDIO"))
+                        .put(
+                            "speechConfig", JSONObject().put(
+                                "voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", stimme()))
+                            )
+                        )
+                )
+            try {
+                val roh = senden(
+                    "https://generativelanguage.googleapis.com/v1beta/models/$modell:generateContent",
+                    mapOf("x-goog-api-key" to Einst.key("gemini")),
+                    body.toString()
+                )
+                val j = JSONObject(String(roh))
+                val parts = j.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                for (i in 0 until parts.length()) {
+                    val d = parts.getJSONObject(i).optJSONObject("inlineData") ?: parts.getJSONObject(i).optJSONObject("inline_data") ?: continue
+                    val pcm = android.util.Base64.decode(d.optString("data"), android.util.Base64.DEFAULT)
+                    val rate = Regex("rate=(\\d+)").find(d.optString("mimeType"))?.groupValues?.get(1)?.toIntOrNull() ?: 24000
+                    return wav(pcm, rate)
+                }
+                throw AiFehler("E486", "Gemini hat kein Audio geliefert")
+            } catch (e: AiFehler) {
+                letzter = e
+                if (e.code != "E206") throw e
+            } catch (e: Exception) {
+                throw AiFehler("E486", "Audio von Gemini nicht lesbar (${e.javaClass.simpleName})")
+            }
+        }
+        throw letzter ?: AiFehler("E486", "Kein Sprachmodell bei Gemini gefunden")
+    }
+
+    /** PCM (16 Bit, mono) in eine WAV-Datei verpacken. */
+    private fun wav(pcm: ByteArray, rate: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        fun int(v: Int) = out.write(byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte()))
+        fun kurz(v: Int) = out.write(byteArrayOf(v.toByte(), (v shr 8).toByte()))
+        out.write("RIFF".toByteArray())
+        int(36 + pcm.size)
+        out.write("WAVEfmt ".toByteArray())
+        int(16)
+        kurz(1)
+        kurz(1)
+        int(rate)
+        int(rate * 2)
+        kurz(2)
+        kurz(16)
+        out.write("data".toByteArray())
+        int(pcm.size)
+        out.write(pcm)
+        return out.toByteArray()
+    }
+
+    private fun senden(url: String, kopf: Map<String, String>, body: String): ByteArray {
+        var con: HttpURLConnection? = null
+        try {
+            val c = URL(url).openConnection() as HttpURLConnection
+            con = c
+            c.requestMethod = "POST"
+            c.connectTimeout = 20_000
+            c.readTimeout = 120_000
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            for ((k, v) in kopf) c.setRequestProperty(k, v)
+            c.outputStream.use { it.write(body.toByteArray()) }
+            val code = c.responseCode
+            if (code in 200..299) return c.inputStream.use { it.readBytes() }
+            val txt = c.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+            throw when (code) {
+                401, 403 -> AiFehler("E201", "API-Key ohne Berechtigung für die KI-Stimme (HTTP $code)")
+                404 -> AiFehler("E206", "Sprachmodell nicht gefunden (HTTP 404)")
+                429 -> Ai.limitFehler(c.getHeaderField("Retry-After"), txt)
+                in 500..599 -> AiFehler("E203", "Server-Fehler bei der KI-Stimme (HTTP $code)")
+                else -> AiFehler("E486", "KI-Stimme abgelehnt (HTTP $code): ${txt.replace("\n", " ").take(200)}")
+            }
+        } catch (e: AiFehler) {
+            throw e
+        } catch (e: IOException) {
+            throw AiFehler("E300", "Keine Verbindung für die KI-Stimme (${e.javaClass.simpleName})")
+        } finally {
+            con?.disconnect()
+        }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Listener.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Listener.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -3127,7 +3458,10 @@ cat > 'app/src/main/java/com/mishkarockheart/aisnip/MainActivity.kt' <<'AISNIP_E
 
 package com.mishkarockheart.aisnip
 
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.res.Configuration
+import android.util.Rational
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
@@ -3204,6 +3538,27 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra("schnell", false)) schnell = true
         intent.getStringExtra("tab")?.let { startTab = it }
+    }
+
+    /** Home-Taste während ein Video läuft: als kleines Fenster weiterspielen (Bild-in-Bild). */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Video.sichtbar && Sprecher.modus == Modus.VIDEO && Sprecher.spricht) {
+            try {
+                val w = Sprecher.videoBreite.coerceAtLeast(1)
+                val h = Sprecher.videoHoehe.coerceAtLeast(1)
+                val verh = (w.toFloat() / h).coerceIn(0.42f, 2.39f)
+                val r = if (verh == w.toFloat() / h) Rational(w, h) else Rational((verh * 1000).toInt(), 1000)
+                enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(r).build())
+            } catch (e: Exception) {
+                DevLog.log("E488", "Bild-in-Bild nicht möglich", e)
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        Video.pip = isInPictureInPictureMode
     }
 
     override fun onPause() {
@@ -3292,9 +3647,19 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
         }
     }
     val zeigeArtikel: (String) -> Unit = {
-        artikelUrl = it
-        oeffne("artikel")
+        if (it.startsWith("video:")) {
+            artikelUrl = it.removePrefix("video:")
+            oeffne("video")
+        } else {
+            artikelUrl = it
+            oeffne("artikel")
+        }
     }
+    val oeffneVideo: () -> Unit = {
+        artikelUrl = Sprecher.videoSeite
+        oeffne("video")
+    }
+    LaunchedEffect(Unit) { UpdateStand.pruefen() }
     val zurueck: () -> Unit = {
         seite = stapel.lastOrNull() ?: "tabs"
         stapel = stapel.dropLast(1)
@@ -3325,6 +3690,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
             "hilfe" -> HilfeScreen(onBack = zurueck, scroll = sc("hilfe"))
             "quellen" -> QuellenScreen(onBack = zurueck, scroll = sc("quellen"))
             "artikel" -> ArtikelAnsicht(url = artikelUrl, text = null, imFenster = false, onSchliessen = zurueck)
+            "video" -> VideoAnsicht(seite = artikelUrl, onBack = zurueck)
             else -> {
                 val reiter = listOf(
                     Triple("chats", "Chats", Icons.Default.Email),
@@ -3385,12 +3751,14 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                 }
             }
         }
-        if (Sprecher.textId != null) {
+        val leisteZeigen = Sprecher.textId != null && !Video.pip && !(seite == "video" && Sprecher.leisteAus)
+        if (leisteZeigen) {
             VorleseLeiste(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .then(if (aufTabs && !breit) Modifier.padding(bottom = 80.dp) else Modifier)
-                    .navigationBarsPadding()
+                    .navigationBarsPadding(),
+                oeffneVideo = if (seite != "video" && Sprecher.modus == Modus.VIDEO) oeffneVideo else null
             )
         }
     }
@@ -3710,7 +4078,7 @@ import java.net.URL
 import java.nio.charset.Charset
 
 object Net {
-    private const val UA =
+    const val UA =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
     /** Lädt eine Seite. Gibt (endgültige Adresse, Inhalt) zurück. */
@@ -3830,6 +4198,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
@@ -3878,6 +4247,12 @@ object SnipKarte {
             .setEllipsize(TextUtils.TruncateAt.END)
             .build()
 
+    /** Ganzer Text ohne Kürzung. */
+    private fun layoutGanz(text: CharSequence, paint: TextPaint, breite: Int, abstand: Float): StaticLayout =
+        StaticLayout.Builder.obtain(text, 0, text.length, paint, breite)
+            .setLineSpacing(0f, abstand)
+            .build()
+
     private fun zeichneZugeschnitten(c: Canvas, b: Bitmap, ziel: Rect) {
         val sr = b.width.toFloat() / b.height
         val zr = ziel.width().toFloat() / ziel.height()
@@ -3902,7 +4277,7 @@ object SnipKarte {
         stil: String
     ): Bitmap = withContext(Dispatchers.Default) {
         val w = 1080
-        val h = if (format == "status") 1920 else 1350
+        val grundH = if (format == "status") 1920 else 1350
         val akzent = AKZENTE[Einst.akzent.coerceIn(AKZENTE.indices)].toArgb()
         val (hg, schrift, neben) = when (stil) {
             "hell" -> Triple(0xFFFAFAFA.toInt(), 0xFF111111.toInt(), 0xFF555555.toInt())
@@ -3910,13 +4285,37 @@ object SnipKarte {
             else -> Triple(0xFF121212.toInt(), 0xFFFFFFFF.toInt(), 0xFFB0B0B0.toInt())
         }
         val hervor = if (stil == "akzent") 0xFFFFFFFF.toInt() else akzent
+        val rand = 64
+        val breite = w - 2 * rand
+        val abstand = 1.22f
+        val inhalt = Md.spanned(text)
+
+        val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = schrift; textSize = 62f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val tl = layout(titel, tp, breite, 4, 1.08f)
+        val sp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = schrift; textSize = 39f }
+
+        // Der ganze Text soll auf die Karte: erst Schrift etwas kleiner, dann Foto kleiner, zuletzt wird die Karte länger
+        var bildAnteil = if (format == "status") 0.36f else 0.38f
+        var sl = layoutGanz(inhalt, sp, breite, abstand)
+        fun benoetigt(bildH: Int) = bildH + 56f + 30f + tl.height + 34f + 44f + sl.height + 130f
+        while (benoetigt((grundH * bildAnteil).toInt()) > grundH) {
+            when {
+                sp.textSize > 32f -> sp.textSize -= 1.5f
+                bildAnteil > 0.22f -> bildAnteil -= 0.03f
+                else -> break
+            }
+            sl = layoutGanz(inhalt, sp, breite, abstand)
+        }
+        val bildH = (grundH * bildAnteil).toInt()
+        val h = maxOf(grundH, kotlin.math.ceil(benoetigt(bildH)).toInt())
 
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.drawColor(hg)
 
         // Bildbereich
-        val bildH = (h * if (format == "status") 0.36f else 0.38f).toInt()
         val bildRect = Rect(0, 0, w, bildH)
         if (foto != null) {
             zeichneZugeschnitten(c, foto, bildRect)
@@ -3930,8 +4329,6 @@ object SnipKarte {
             c.drawText(themenSymbol(titel), w / 2f, bildH / 2f + 65f, emoji)
         }
 
-        val rand = 64
-        val breite = w - 2 * rand
         var y = bildH + 56f
 
         // Quelle + Datum
@@ -3945,10 +4342,6 @@ object SnipKarte {
         y += 30f
 
         // Überschrift
-        val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = schrift; textSize = 62f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        val tl = layout(titel, tp, breite, 4, 1.08f)
         c.save(); c.translate(rand.toFloat(), y); tl.draw(c); c.restore()
         y += tl.height + 34f
 
@@ -3956,18 +4349,12 @@ object SnipKarte {
         c.drawRect(rand.toFloat(), y, rand + 140f, y + 7f, Paint().apply { color = hervor })
         y += 44f
 
+        // Zusammenfassung (vollständig)
+        c.save(); c.translate(rand.toFloat(), y); sl.draw(c); c.restore()
+
         // Fußzeile
         val fuss = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = neben; textSize = 30f }
-        val fussY = h - 60f
-        c.drawText("✂  Zusammengefasst mit AI Snip", rand.toFloat(), fussY, fuss)
-
-        // Zusammenfassung
-        val sp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = schrift; textSize = 39f }
-        val abstand = 1.22f
-        val verfuegbar = fussY - 70f - y
-        val zeilen = (verfuegbar / (sp.fontSpacing * abstand)).toInt()
-        val sl = layout(Md.spanned(text), sp, breite, zeilen, abstand)
-        c.save(); c.translate(rand.toFloat(), y); sl.draw(c); c.restore()
+        c.drawText("✂  Zusammengefasst mit AI Snip", rand.toFloat(), h - 60f, fuss)
 
         bmp
     }
@@ -4023,8 +4410,12 @@ fun KartenDialog(titel: String, quelle: String, url: String, bildUrl: String, te
                 if (v != null) {
                     Image(
                         bitmap = v.asImageBitmap(), contentDescription = "Vorschau",
-                        contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(360.dp)
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(v.width.toFloat() / v.height)
                     )
+                    if (v.height > (if (format == "status") 1920 else 1350)) {
+                        Text("Langer Text: Die Karte ist länger als das Format, damit alles draufpasst.", style = MaterialTheme.typography.bodySmall)
+                    }
                 } else {
                     Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
@@ -4102,14 +4493,21 @@ import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaPlayer
+import android.net.Uri
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
+import android.view.Surface
+import android.widget.Toast
 import androidx.media.app.NotificationCompat.MediaStyle as MedienStil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -4120,6 +4518,7 @@ import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationChannelCompat
@@ -4129,7 +4528,13 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import java.util.Locale
 
-/** Vorlesen mit Satz-Markierung, Springen, Tempo, Stimme und Hintergrund-Wiedergabe. */
+/** Was gerade abgespielt wird: Handy-Stimme, KI-Stimme oder ein Video. */
+enum class Modus { GERAET, KI, VIDEO }
+
+/**
+ * Vorlesen und Video-Wiedergabe mit einer gemeinsamen Steuerung:
+ * Satz-Markierung, Springen, Tempo, Stimme, Hintergrund, Sperrbildschirm und Kopfhörer.
+ */
 object Sprecher {
     private var tts: TextToSpeech? = null
     private var bereit = false
@@ -4145,6 +4550,30 @@ object Sprecher {
     /** Text scrollt mit, bis der Nutzer selbst scrollt. */
     var folgen by mutableStateOf(true)
     var bild: Bitmap? = null
+    var modus by mutableStateOf(Modus.GERAET)
+    /** KI-Stimme wird erzeugt bzw. Video puffert. */
+    var laedt by mutableStateOf(false)
+
+    // ---------- Video ----------
+    var videoSeite by mutableStateOf("")
+    var videoBreite by mutableIntStateOf(16)
+    var videoHoehe by mutableIntStateOf(9)
+    var videoFehler by mutableStateOf<String?>(null)
+    var posMs by mutableLongStateOf(0L)
+    var dauerMs by mutableLongStateOf(0L)
+    /** Im Vollbild ausgeblendete Steuerleiste. */
+    var leisteAus by mutableStateOf(false)
+    private var flaecheAktuell: Surface? = null
+
+    private var player: MediaPlayer? = null
+    private var probePlayer: MediaPlayer? = null
+    private var bloecke: List<IntRange> = emptyList()
+    private var blockNr = -1
+    private var pausiertBei = -1
+    private var generation = 0
+    private var tickJob: Job? = null
+    private var erzeugJob: Job? = null
+
     private var session: MediaSessionCompat? = null
     private var fokus: AudioFocusRequest? = null
     private var laermAktiv = false
@@ -4156,7 +4585,7 @@ object Sprecher {
         }
     }
 
-    fun bereich(): IntRange? = saetze.getOrNull(index)
+    fun bereich(): IntRange? = if (modus == Modus.VIDEO) null else saetze.getOrNull(index)
 
     private fun teile(s: String): List<IntRange> {
         val out = mutableListOf<IntRange>()
@@ -4189,6 +4618,7 @@ object Sprecher {
             if (bereit && neu != null) {
                 neu.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
+                        if (modus != Modus.GERAET) return
                         utteranceId?.toIntOrNull()?.let {
                             index = it
                             bereich.launch {
@@ -4199,6 +4629,7 @@ object Sprecher {
                     }
 
                     override fun onDone(utteranceId: String?) {
+                        if (modus != Modus.GERAET) return
                         if (utteranceId?.toIntOrNull() == saetze.lastIndex) {
                             spricht = false
                             index = 0
@@ -4241,27 +4672,41 @@ object Sprecher {
     /** Startet oder setzt fort (bei gleichem Text an der aktuellen Stelle). */
     fun start(ctx: Context, id: String, titel: String, klartext: String, bildUrl: String = "") {
         if (textId != id) {
-            stoppeTts()
+            allesStoppen()
             textId = id
             this.titel = titel
             klar = klartext
             saetze = teile(klartext)
             index = 0
+            pausiertBei = -1
             bild = null
-            if (bildUrl.startsWith("http")) {
-                val app = ctx.applicationContext
-                bereich.launch {
-                    bild = ladeBitmap(app, bildUrl)
-                    sitzungAktualisieren()
-                    VorleseService.aktualisieren(app)
-                }
-            }
+            modus = if (KiStimme.aktiv()) Modus.KI else Modus.GERAET
+            bloecke = if (modus == Modus.KI) KiStimme.bloecke(saetze) else emptyList()
+            bildLaden(ctx, bildUrl)
         }
         folgen = Einst.mitscrollen
-        abspielen(ctx, index)
+        if (modus == Modus.KI && pausiertBei == index && player != null) weiter(ctx) else abspielen(ctx, index)
+    }
+
+    private fun bildLaden(ctx: Context, bildUrl: String) {
+        if (!bildUrl.startsWith("http")) return
+        val app = ctx.applicationContext
+        bereich.launch {
+            bild = ladeBitmap(app, bildUrl)
+            sitzungAktualisieren()
+            VorleseService.aktualisieren(app)
+        }
     }
 
     fun abspielen(ctx: Context, ab: Int) {
+        when (modus) {
+            Modus.VIDEO -> weiter(ctx)
+            Modus.KI -> kiAbspielen(ctx, ab)
+            Modus.GERAET -> geraetAbspielen(ctx, ab)
+        }
+    }
+
+    private fun geraetAbspielen(ctx: Context, ab: Int) {
         if (saetze.isEmpty()) return
         val start = ab.coerceIn(0, saetze.lastIndex)
         index = start
@@ -4285,16 +4730,432 @@ object Sprecher {
         VorleseService.start(ctx)
     }
 
+    // ---------- KI-Stimme ----------
+
+    private fun blockText(b: Int): String {
+        val blk = bloecke[b]
+        return klar.substring(saetze[blk.first].first, saetze[blk.last].last + 1)
+    }
+
+    private fun kiAbspielen(ctx: Context, ab: Int) {
+        if (saetze.isEmpty() || bloecke.isEmpty()) return
+        val c = ctx.applicationContext
+        val start = ab.coerceIn(0, saetze.lastIndex)
+        val b = bloecke.indexOfFirst { start in it }.coerceAtLeast(0)
+        index = start
+        spricht = true
+        audioAn(c)
+        playerFreigeben()
+        val gen = ++generation
+        laedt = true
+        erzeugJob?.cancel()
+        erzeugJob = bereich.launch {
+            val datei = try {
+                withContext(Dispatchers.IO) { KiStimme.datei(c, blockText(b)) }
+            } catch (e: Exception) {
+                if (gen == generation) {
+                    laedt = false
+                    val text = if (e is AiFehler) "${e.code}: ${e.message}" else "E486: ${e.javaClass.simpleName}"
+                    DevLog.log("E486", "KI-Stimme ausgefallen – Handy-Stimme übernimmt ($text)")
+                    Toast.makeText(c, "KI-Stimme nicht verfügbar ($text) – die Handy-Stimme liest weiter", Toast.LENGTH_LONG).show()
+                    modus = Modus.GERAET
+                    if (spricht) geraetAbspielen(c, index)
+                }
+                return@launch
+            }
+            if (gen != generation) return@launch
+            laedt = false
+            if (!spricht) return@launch
+            try {
+                val mp = MediaPlayer()
+                mp.setAudioAttributes(
+                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+                )
+                mp.setDataSource(datei.absolutePath)
+                mp.prepare()
+                val blk = bloecke[b]
+                val von = saetze[blk.first].first
+                val bis = saetze[blk.last].last
+                if (index > blk.first && bis > von && mp.duration > 0) {
+                    val anteil = (saetze[index].first - von).toFloat() / (bis - von)
+                    mp.seekTo((anteil * mp.duration).toInt())
+                }
+                mp.setOnCompletionListener {
+                    if (gen == generation) naechsterBlock(c, b)
+                }
+                mp.setOnErrorListener { _, _, _ ->
+                    DevLog.log("E486", "KI-Audio nicht abspielbar")
+                    true
+                }
+                player = mp
+                blockNr = b
+                mp.start()
+                tempoAnwenden(mp)
+                tick(gen)
+            } catch (e: Exception) {
+                DevLog.log("E486", "KI-Audio nicht abspielbar", e)
+                modus = Modus.GERAET
+                geraetAbspielen(c, index)
+                return@launch
+            }
+            // Nächsten Abschnitt schon im Hintergrund erzeugen
+            if (b + 1 < bloecke.size) {
+                launch(Dispatchers.IO) {
+                    try {
+                        KiStimme.datei(c, blockText(b + 1))
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+        sitzungAktualisieren()
+        VorleseService.start(c)
+    }
+
+    private fun naechsterBlock(c: Context, b: Int) {
+        if (b + 1 < bloecke.size) {
+            kiAbspielen(c, bloecke[b + 1].first)
+        } else {
+            playerFreigeben()
+            spricht = false
+            index = 0
+            pausiertBei = -1
+            audioAus()
+            sitzungAktualisieren()
+            VorleseService.aktualisieren(c)
+        }
+    }
+
+    /** Markierung folgt der KI-Stimme: Position im Audio ≈ Position im Text. */
+    private fun kiIndexNachfuehren(p: MediaPlayer) {
+        val blk = bloecke.getOrNull(blockNr) ?: return
+        val d = p.duration
+        if (d <= 0) return
+        val von = saetze[blk.first].first
+        val bis = saetze[blk.last].last
+        val stelle = von + (p.currentPosition.toFloat() / d * (bis - von)).toInt()
+        val neu = (blk.first..blk.last).firstOrNull { saetze[it].last >= stelle } ?: blk.last
+        if (neu != index) {
+            index = neu
+            sitzungAktualisieren()
+            app?.let { VorleseService.aktualisieren(it) }
+        }
+    }
+
+    fun probeKi(ctx: Context, fertig: (String?) -> Unit) {
+        val c = ctx.applicationContext
+        bereich.launch {
+            try {
+                val f = withContext(Dispatchers.IO) { KiStimme.datei(c, "Hallo, so klinge ich beim Vorlesen in AI Snip.") }
+                probePlayer?.release()
+                val mp = MediaPlayer()
+                mp.setDataSource(f.absolutePath)
+                mp.prepare()
+                mp.setOnCompletionListener {
+                    it.release()
+                    if (probePlayer === it) probePlayer = null
+                }
+                probePlayer = mp
+                mp.start()
+                fertig(null)
+            } catch (e: AiFehler) {
+                fertig("${e.code}: ${e.message}")
+            } catch (e: Exception) {
+                fertig("E486: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    // ---------- Video ----------
+
+    private fun posSpeicher(c: Context) = c.getSharedPreferences("videopos", Context.MODE_PRIVATE)
+
+    private fun posMerken() {
+        val c = app ?: return
+        if (modus != Modus.VIDEO || videoSeite.isEmpty()) return
+        val p = posMs
+        val nahEnde = dauerMs > 0 && p > dauerMs - 15_000
+        posSpeicher(c).edit().apply {
+            if (p < 5_000 || nahEnde) remove(videoSeite.hashCode().toString()) else putLong(videoSeite.hashCode().toString(), p)
+        }.apply()
+    }
+
+    /** Startet ein Video (oder macht mit dem laufenden weiter). */
+    fun videoStart(ctx: Context, seite: String, quelle: String, titel: String, bildUrl: String = "") {
+        val c = ctx.applicationContext
+        app = c
+        if (modus == Modus.VIDEO && videoSeite == seite && player != null) {
+            if (!spricht) weiter(c)
+            return
+        }
+        allesStoppen()
+        modus = Modus.VIDEO
+        textId = "video:$seite"
+        this.titel = titel
+        klar = ""
+        saetze = emptyList()
+        index = 0
+        bild = null
+        videoSeite = seite
+        videoFehler = null
+        posMs = posSpeicher(c).getLong(seite.hashCode().toString(), 0L)
+        dauerMs = 0L
+        videoBreite = 16
+        videoHoehe = 9
+        leisteAus = false
+        bildLaden(c, bildUrl)
+        val gen = ++generation
+        laedt = true
+        spricht = true
+        audioAn(c)
+        try {
+            val mp = MediaPlayer()
+            mp.setAudioAttributes(
+                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build()
+            )
+            mp.setDataSource(c, Uri.parse(quelle), mapOf("User-Agent" to Net.UA, "Referer" to seite))
+            mp.setOnPreparedListener { p ->
+                if (gen != generation) return@setOnPreparedListener
+                laedt = false
+                dauerMs = p.duration.toLong().coerceAtLeast(0L)
+                val gemerkt = posMs
+                if (gemerkt > 5_000 && (dauerMs <= 0 || gemerkt < dauerMs - 10_000)) p.seekTo(gemerkt.toInt())
+                if (spricht) {
+                    p.start()
+                    tempoAnwenden(p)
+                }
+                sitzungAktualisieren()
+                VorleseService.aktualisieren(c)
+            }
+            mp.setOnVideoSizeChangedListener { _, w, h ->
+                if (w > 0 && h > 0) {
+                    videoBreite = w
+                    videoHoehe = h
+                }
+            }
+            mp.setOnInfoListener { _, was, _ ->
+                when (was) {
+                    MediaPlayer.MEDIA_INFO_BUFFERING_START -> laedt = true
+                    MediaPlayer.MEDIA_INFO_BUFFERING_END, MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> laedt = false
+                }
+                false
+            }
+            mp.setOnCompletionListener {
+                if (gen != generation) return@setOnCompletionListener
+                spricht = false
+                posMs = 0L
+                posSpeicher(c).edit().remove(videoSeite.hashCode().toString()).apply()
+                audioAus()
+                sitzungAktualisieren()
+                VorleseService.aktualisieren(c)
+            }
+            mp.setOnErrorListener { _, was, extra ->
+                if (gen == generation) {
+                    laedt = false
+                    spricht = false
+                    videoFehler = "Das Video lässt sich hier nicht abspielen (Fehler $was/$extra)."
+                    DevLog.log("E488", "Video-Wiedergabe fehlgeschlagen ($was/$extra)")
+                    audioAus()
+                }
+                true
+            }
+            flaecheAktuell?.let { mp.setSurface(it) }
+            player = mp
+            mp.prepareAsync()
+            tick(gen)
+        } catch (e: Exception) {
+            laedt = false
+            spricht = false
+            videoFehler = "Das Video lässt sich hier nicht abspielen (${e.javaClass.simpleName})."
+            DevLog.log("E488", "Video konnte nicht starten", e)
+        }
+        sitzungAktualisieren()
+        VorleseService.start(c)
+    }
+
+    private val flaechen = mutableListOf<Surface>()
+
+    /** Eine Video-Fläche ist erschienen (die zuletzt erschienene zeigt das Bild). */
+    fun flaecheDa(s: Surface) {
+        flaechen.remove(s)
+        flaechen.add(s)
+        flaeche(s)
+    }
+
+    /** Eine Video-Fläche ist verschwunden – Bild wandert zur vorherigen, sonst läuft nur der Ton weiter. */
+    fun flaecheWeg(s: Surface) {
+        flaechen.remove(s)
+        flaeche(flaechen.lastOrNull())
+    }
+
+    /** Bildfläche des Videos (null = nur Ton, z. B. wenn die Seite verlassen wurde). */
+    private fun flaeche(s: Surface?) {
+        flaecheAktuell = s
+        if (modus != Modus.VIDEO) return
+        try {
+            player?.setSurface(s)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun suche(ms: Long) {
+        val p = player ?: return
+        val ziel = if (dauerMs > 0) ms.coerceIn(0L, dauerMs - 500L) else ms.coerceAtLeast(0L)
+        posMs = ziel
+        try {
+            p.seekTo(ziel.toInt())
+        } catch (_: Exception) {
+        }
+        sitzungAktualisieren()
+    }
+
+    // ---------- Gemeinsame Steuerung ----------
+
+    private fun tempoAnwenden(p: MediaPlayer) {
+        try {
+            if (p.isPlaying) p.playbackParams = p.playbackParams.setSpeed(Einst.tempo)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun tick(gen: Int) {
+        tickJob?.cancel()
+        tickJob = bereich.launch {
+            var n = 0
+            while (gen == generation) {
+                val p = player
+                if (p != null) {
+                    try {
+                        if (modus == Modus.VIDEO) {
+                            if (p.isPlaying) posMs = p.currentPosition.toLong()
+                            if (++n % 20 == 0) {
+                                posMerken()
+                                sitzungAktualisieren()
+                            }
+                        } else if (modus == Modus.KI && p.isPlaying) {
+                            kiIndexNachfuehren(p)
+                        }
+                    } catch (_: IllegalStateException) {
+                    }
+                }
+                delay(250)
+            }
+        }
+    }
+
     fun pause() {
-        tts?.stop()
+        when (modus) {
+            Modus.GERAET -> tts?.stop()
+            else -> try {
+                if (player?.isPlaying == true) player?.pause()
+            } catch (_: Exception) {
+            }
+        }
+        pausiertBei = index
+        if (modus == Modus.VIDEO) {
+            player?.let {
+                try {
+                    posMs = it.currentPosition.toLong()
+                } catch (_: Exception) {
+                }
+            }
+            posMerken()
+        }
         spricht = false
         audioAus()
         sitzungAktualisieren()
         app?.let { VorleseService.aktualisieren(it) }
     }
 
-    fun vor(ctx: Context) = springe(ctx, index + 1)
-    fun zurueck(ctx: Context) = springe(ctx, index - 1)
+    fun weiter(ctx: Context) {
+        when (modus) {
+            Modus.GERAET -> geraetAbspielen(ctx, index)
+            Modus.KI -> {
+                val p = player
+                val blk = bloecke.getOrNull(blockNr)
+                if (p != null && blk != null && index == pausiertBei && index in blk) {
+                    spricht = true
+                    audioAn(ctx)
+                    try {
+                        p.start()
+                        tempoAnwenden(p)
+                    } catch (_: Exception) {
+                        kiAbspielen(ctx, index)
+                        return
+                    }
+                    sitzungAktualisieren()
+                    VorleseService.start(ctx)
+                } else {
+                    kiAbspielen(ctx, index)
+                }
+            }
+            Modus.VIDEO -> {
+                val p = player ?: return
+                if (videoFehler != null) return
+                spricht = true
+                audioAn(ctx)
+                try {
+                    if (dauerMs > 0) {
+                        p.start()
+                        tempoAnwenden(p)
+                    }
+                } catch (_: Exception) {
+                }
+                sitzungAktualisieren()
+                VorleseService.start(ctx)
+            }
+        }
+    }
+
+    fun vor(ctx: Context) = if (modus == Modus.VIDEO) suche(posMs + 10_000) else springe(ctx, index + 1)
+    fun zurueck(ctx: Context) = if (modus == Modus.VIDEO) suche(posMs - 10_000) else springe(ctx, index - 1)
+
+    fun springe(ctx: Context, i: Int) {
+        if (modus == Modus.VIDEO) return
+        index = i.coerceIn(0, (saetze.size - 1).coerceAtLeast(0))
+        if (spricht) abspielen(ctx, index)
+    }
+
+    fun springeZuOffset(ctx: Context, offset: Int) {
+        if (saetze.isEmpty() || modus == Modus.VIDEO) return
+        val i = saetze.indexOfFirst { offset <= it.last }.let { if (it < 0) saetze.lastIndex else it }
+        abspielen(ctx, i)
+    }
+
+    val TEMPI = listOf(0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
+
+    /** Nächste Tempostufe (0,75 → 1 → 1,25 → 1,5 → 1,75 → 2 → 0,75 …). */
+    fun naechstesTempo(): Float {
+        val i = TEMPI.indexOfFirst { kotlin.math.abs(it - Einst.tempo) < 0.05f }
+        return TEMPI[if (i < 0) 1 else (i + 1) % TEMPI.size]
+    }
+
+    fun tempoSetzen(ctx: Context, wert: Float) {
+        Einst.tempo = wert
+        when (modus) {
+            Modus.GERAET -> {
+                tts?.setSpeechRate(wert)
+                if (spricht) geraetAbspielen(ctx, index)
+            }
+            else -> player?.let { tempoAnwenden(it) }
+        }
+        sitzungAktualisieren()
+    }
+
+    /** Zeile für Benachrichtigung und Sperrbildschirm. */
+    fun status(): String = when {
+        modus == Modus.VIDEO -> (if (spricht) "Video läuft" else "Video pausiert") +
+            (if (dauerMs > 0) " · ${zeit(posMs)} / ${zeit(dauerMs)}" else "")
+        else -> (if (spricht) (if (modus == Modus.KI) "KI-Stimme liest vor" else "AI Snip liest vor") else "Pausiert") +
+            (if (saetze.isNotEmpty()) " · Satz ${index + 1}/${saetze.size}" else "")
+    }
+
+    fun zeit(ms: Long): String {
+        val s = (ms / 1000).coerceAtLeast(0)
+        return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+    }
 
     // ---------- Audio-Fokus, Kopfhörer, Medien-Sitzung ----------
 
@@ -4303,7 +5164,7 @@ object Sprecher {
         app = c
         val am = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (fokus == null) {
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(
                     AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
@@ -4350,6 +5211,11 @@ object Sprecher {
             override fun onPause() = pause()
             override fun onSkipToNext() = vor(c)
             override fun onSkipToPrevious() = zurueck(c)
+            override fun onFastForward() = vor(c)
+            override fun onRewind() = zurueck(c)
+            override fun onSeekTo(pos: Long) {
+                if (modus == Modus.VIDEO) suche(pos)
+            }
             override fun onStop() = beenden(c)
         })
         s.isActive = true
@@ -4359,60 +5225,67 @@ object Sprecher {
 
     private fun sitzungAktualisieren() {
         val s = session ?: return
-        val aktionen = PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or
+        val video = modus == Modus.VIDEO
+        var aktionen = PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or
             PlaybackStateCompat.ACTION_PLAY_PAUSE or PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
             PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or PlaybackStateCompat.ACTION_STOP
+        if (video) aktionen = aktionen or PlaybackStateCompat.ACTION_SEEK_TO or
+            PlaybackStateCompat.ACTION_FAST_FORWARD or PlaybackStateCompat.ACTION_REWIND
         s.setPlaybackState(
             PlaybackStateCompat.Builder()
                 .setActions(aktionen)
                 .setState(
                     if (spricht) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
-                    index.toLong() * 1000L, 1f
+                    if (video) posMs else index.toLong() * 1000L,
+                    if (spricht && video) Einst.tempo else if (spricht) 1f else 0f
                 )
                 .build()
         )
         val meta = MediaMetadataCompat.Builder()
-            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, titel.ifBlank { "Zusammenfassung" })
-            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "AI Snip · Satz ${index + 1}/${saetze.size}")
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, titel.ifBlank { if (video) "Video" else "Zusammenfassung" })
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "AI Snip · " + status())
+        if (video && dauerMs > 0) meta.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, dauerMs)
         bild?.let { meta.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) }
         s.setMetadata(meta.build())
     }
 
-    fun weiter(ctx: Context) = abspielen(ctx, index)
-
-    fun springe(ctx: Context, i: Int) {
-        index = i.coerceIn(0, (saetze.size - 1).coerceAtLeast(0))
-        if (spricht) abspielen(ctx, index)
+    private fun playerFreigeben() {
+        tickJob?.cancel()
+        tickJob = null
+        erzeugJob?.cancel()
+        erzeugJob = null
+        player?.let {
+            try {
+                it.setOnCompletionListener(null)
+                it.stop()
+            } catch (_: Exception) {
+            }
+            it.release()
+        }
+        player = null
+        blockNr = -1
+        laedt = false
     }
 
-    fun springeZuOffset(ctx: Context, offset: Int) {
-        if (saetze.isEmpty()) return
-        val i = saetze.indexOfFirst { offset <= it.last }.let { if (it < 0) saetze.lastIndex else it }
-        abspielen(ctx, i)
-    }
-
-    val TEMPI = listOf(0.75f, 1f, 1.25f, 1.5f)
-
-    /** Nächste Tempostufe (0,75 → 1 → 1,25 → 1,5 → 0,75 …). */
-    fun naechstesTempo(): Float {
-        val i = TEMPI.indexOfFirst { kotlin.math.abs(it - Einst.tempo) < 0.05f }
-        return TEMPI[if (i < 0) 1 else (i + 1) % TEMPI.size]
-    }
-
-    fun tempoSetzen(ctx: Context, wert: Float) {
-        Einst.tempo = wert
-        tts?.setSpeechRate(wert)
-        if (spricht) abspielen(ctx, index)
-    }
-
-    private fun stoppeTts() {
+    /** Hält alles an, was gerade läuft (vor einem neuen Text oder Video). */
+    private fun allesStoppen() {
+        if (modus == Modus.VIDEO) posMerken()
+        generation++
         tts?.stop()
+        playerFreigeben()
         spricht = false
+        videoSeite = ""
+        videoFehler = null
+        posMs = 0L
+        dauerMs = 0L
+        leisteAus = false
+        pausiertBei = -1
     }
 
     fun beenden(ctx: Context) {
-        stoppeTts()
+        allesStoppen()
         audioAus()
+        modus = Modus.GERAET
         textId = null
         saetze = emptyList()
         index = 0
@@ -4519,30 +5392,30 @@ class VorleseService : Service() {
 
         fun baue(ctx: Context): android.app.Notification {
             NotificationManagerCompat.from(ctx).createNotificationChannel(
-                NotificationChannelCompat.Builder(KANAL, NotificationManagerCompat.IMPORTANCE_LOW).setName("Vorlesen").build()
+                NotificationChannelCompat.Builder(KANAL, NotificationManagerCompat.IMPORTANCE_LOW).setName("Vorlesen & Videos").build()
             )
             val oeffnen = PendingIntent.getActivity(
                 ctx, 3, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
-            val n = Sprecher.saetze.size
+            val video = Sprecher.modus == Modus.VIDEO
             val sitzung = Sprecher.sitzung(ctx)
             return NotificationCompat.Builder(ctx, KANAL)
                 .setSmallIcon(R.drawable.ic_tile)
-                .setContentTitle(Sprecher.titel.ifBlank { "Zusammenfassung" })
-                .setContentText((if (Sprecher.spricht) "AI Snip liest vor" else "Pausiert") + if (n > 0) " · Satz ${Sprecher.index + 1}/$n" else "")
+                .setContentTitle(Sprecher.titel.ifBlank { if (video) "Video" else "Zusammenfassung" })
+                .setContentText(Sprecher.status())
                 .setLargeIcon(Sprecher.bild)
                 .setContentIntent(oeffnen)
                 .setOngoing(Sprecher.spricht)
                 .setSilent(true)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .addAction(android.R.drawable.ic_media_previous, "Zurück", aktion(ctx, "zurueck", 12))
+                .addAction(if (video) android.R.drawable.ic_media_rew else android.R.drawable.ic_media_previous, if (video) "−10 s" else "Zurück", aktion(ctx, "zurueck", 12))
                 .addAction(
                     if (Sprecher.spricht) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
                     if (Sprecher.spricht) "Pause" else "Weiter",
                     aktion(ctx, if (Sprecher.spricht) "pause" else "weiter", 10)
                 )
-                .addAction(android.R.drawable.ic_media_next, "Vor", aktion(ctx, "vor", 13))
+                .addAction(if (video) android.R.drawable.ic_media_ff else android.R.drawable.ic_media_next, if (video) "+10 s" else "Vor", aktion(ctx, "vor", 13))
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stopp", aktion(ctx, "stopp", 11))
                 .setStyle(
                     MedienStil()
@@ -4911,15 +5784,18 @@ fun Seite(
         containerColor = Color.Transparent,
         contentColor = textFarbe(),
         topBar = {
-            TopAppBar(
-                title = { Text(titel) },
-                colors = leisteFarben(),
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück")
+            Column {
+                TopAppBar(
+                    title = { Text(titel) },
+                    colors = leisteFarben(),
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück")
+                        }
                     }
-                }
-            )
+                )
+                UpdateLeiste()
+            }
         }
     ) { pad ->
         Column(
@@ -5044,16 +5920,19 @@ fun TabGeruest(
         contentColor = textFarbe(),
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
-            TopAppBar(
-                title = { Text(titel) },
-                colors = leisteFarben(),
-                actions = {
-                    aktionen()
-                    IconButton(onClick = oeffneEinst) {
-                        Icon(Icons.Default.Settings, contentDescription = "Einstellungen")
+            Column {
+                TopAppBar(
+                    title = { Text(titel) },
+                    colors = leisteFarben(),
+                    actions = {
+                        aktionen()
+                        IconButton(onClick = oeffneEinst) {
+                            Icon(Icons.Default.Settings, contentDescription = "Einstellungen")
+                        }
                     }
-                }
-            )
+                )
+                UpdateLeiste()
+            }
         }
     ) { pad -> inhalt(pad) }
 }
@@ -5107,11 +5986,13 @@ fun Modifier.wischenErkennen(): Modifier = pointerInput(Unit) {
 
 /** Dunkle Steuerleiste, unten angeheftet: Satz zurück/vor, Pause/Weiter, Position, Tempo, Zur Stelle, Beenden. */
 @Composable
-fun VorleseLeiste(modifier: Modifier = Modifier) {
+fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     val n = Sprecher.saetze.size
+    val video = Sprecher.modus == Modus.VIDEO
     val akzent = MaterialTheme.colorScheme.primary
     var warAktiv by remember { mutableStateOf(false) }
+    var ziehMs by remember { mutableStateOf<Float?>(null) }
     Surface(
         color = Color(0xF214161C),
         contentColor = Color.White,
@@ -5124,21 +6005,29 @@ fun VorleseLeiste(modifier: Modifier = Modifier) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "🔊 " + Sprecher.titel.ifBlank { "Zusammenfassung" },
+                    (if (video) "🎬 " else if (Sprecher.modus == Modus.KI) "🎙 " else "🔊 ") +
+                        Sprecher.titel.ifBlank { if (video) "Video" else "Zusammenfassung" },
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(if (video && oeffneVideo != null) Modifier.clickable { oeffneVideo() } else Modifier),
                     color = Color.White.copy(alpha = 0.85f)
                 )
-                if (!Sprecher.folgen) {
+                if (!video && !Sprecher.folgen) {
                     TextButton(onClick = { Sprecher.folgen = true }) { Text("↧ Zur Stelle", color = akzent) }
                 }
+                if (video && oeffneVideo != null) {
+                    TextButton(onClick = oeffneVideo) { Text("Bild", color = akzent) }
+                }
                 IconButton(onClick = { Sprecher.beenden(ctx) }) {
-                    Icon(Icons.Default.Close, contentDescription = "Vorlesen beenden", tint = Color.White)
+                    Icon(Icons.Default.Close, contentDescription = "Beenden", tint = Color.White)
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { Sprecher.zurueck(ctx) }) { Text("⏮", fontSize = 22.sp, color = Color.White) }
+                TextButton(onClick = { Sprecher.zurueck(ctx) }) {
+                    Text(if (video) "⏪ 10" else "⏮", fontSize = if (video) 16.sp else 22.sp, color = Color.White)
+                }
                 Box(
                     Modifier
                         .size(48.dp)
@@ -5149,14 +6038,46 @@ fun VorleseLeiste(modifier: Modifier = Modifier) {
                 ) {
                     WiedergabeSymbol(Sprecher.spricht, MaterialTheme.colorScheme.onPrimary)
                 }
-                TextButton(onClick = { Sprecher.vor(ctx) }) { Text("⏭", fontSize = 22.sp, color = Color.White) }
+                TextButton(onClick = { Sprecher.vor(ctx) }) {
+                    Text(if (video) "10 ⏩" else "⏭", fontSize = if (video) 16.sp else 22.sp, color = Color.White)
+                }
                 Spacer(Modifier.weight(1f))
-                Text("${Sprecher.index + 1}/$n", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
+                Text(
+                    when {
+                        Sprecher.laedt && video -> "Lädt …"
+                        Sprecher.laedt -> "Stimme wird erzeugt …"
+                        video -> Sprecher.zeit(ziehMs?.toLong() ?: Sprecher.posMs) + " / " + Sprecher.zeit(Sprecher.dauerMs)
+                        else -> "${Sprecher.index + 1}/$n"
+                    },
+                    style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f)
+                )
                 TextButton(onClick = { Sprecher.tempoSetzen(ctx, Sprecher.naechstesTempo()) }) {
                     Text(tempoText(Einst.tempo), color = Color.White)
                 }
             }
-            if (n > 1) {
+            val farben = SliderDefaults.colors(
+                thumbColor = akzent,
+                activeTrackColor = akzent,
+                inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+                activeTickColor = Color.Transparent,
+                inactiveTickColor = Color.Transparent
+            )
+            if (video) {
+                val dauer = Sprecher.dauerMs.toFloat()
+                if (dauer > 0f) {
+                    Slider(
+                        value = (ziehMs ?: Sprecher.posMs.toFloat()).coerceIn(0f, dauer),
+                        onValueChange = { ziehMs = it },
+                        onValueChangeFinished = {
+                            ziehMs?.let { Sprecher.suche(it.toLong()) }
+                            ziehMs = null
+                        },
+                        valueRange = 0f..dauer,
+                        colors = farben,
+                        modifier = Modifier.height(28.dp)
+                    )
+                }
+            } else if (n > 1) {
                 Slider(
                     value = Sprecher.index.toFloat().coerceIn(0f, (n - 1).toFloat()),
                     onValueChange = {
@@ -5175,13 +6096,7 @@ fun VorleseLeiste(modifier: Modifier = Modifier) {
                     },
                     valueRange = 0f..(n - 1).toFloat(),
                     steps = (n - 2).coerceIn(0, 200),
-                    colors = SliderDefaults.colors(
-                        thumbColor = akzent,
-                        activeTrackColor = akzent,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-                        activeTickColor = Color.Transparent,
-                        inactiveTickColor = Color.Transparent
-                    ),
+                    colors = farben,
                     modifier = Modifier.height(28.dp)
                 )
             }
@@ -5220,6 +6135,8 @@ fun tempoText(t: Float): String = when {
     kotlin.math.abs(t - 0.75f) < 0.05f -> "0,75×"
     kotlin.math.abs(t - 1.25f) < 0.05f -> "1,25×"
     kotlin.math.abs(t - 1.5f) < 0.05f -> "1,5×"
+    kotlin.math.abs(t - 1.75f) < 0.05f -> "1,75×"
+    kotlin.math.abs(t - 2f) < 0.05f -> "2×"
     else -> "1×"
 }
 
@@ -5568,7 +6485,7 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(10.dp))
-                    Text("Wird zusammengefasst …")
+                    Text(warteText("Wird zusammengefasst …"))
                 }
             }
 
@@ -5926,6 +6843,7 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: Sc
         }
 
         VorleseKarte()
+        KiStimmeKarte()
 
         Karte("Kostenlimit") {
             Schalter("Monatliches Kostenlimit", Einst.limitAn) { Einst.limitAn = it }
@@ -6139,12 +7057,14 @@ fun VorleseKarte() {
     Karte("Vorlesen") {
         Text("Tempo", style = MaterialTheme.typography.labelLarge)
         Chips(
-            listOf("0.75" to "0,75×", "1.0" to "1×", "1.25" to "1,25×", "1.5" to "1,5×"),
+            listOf("0.75" to "0,75×", "1.0" to "1×", "1.25" to "1,25×", "1.5" to "1,5×", "1.75" to "1,75×", "2.0" to "2×"),
             when {
                 Einst.tempo < 0.9f -> "0.75"
                 Einst.tempo < 1.1f -> "1.0"
                 Einst.tempo < 1.4f -> "1.25"
-                else -> "1.5"
+                Einst.tempo < 1.6f -> "1.5"
+                Einst.tempo < 1.9f -> "1.75"
+                else -> "2.0"
             }
         ) { Einst.tempo = it.toFloat() }
         Schalter("Text beim Vorlesen mitscrollen", Einst.mitscrollen) { Einst.mitscrollen = it }
@@ -6202,6 +7122,69 @@ fun VorleseKarte() {
             },
             confirmButton = { TextButton(onClick = { stimmen = null }) { Text("Schließen") } }
         )
+    }
+}
+
+@Composable
+fun KiStimmeKarte() {
+    val ctx = LocalContext.current
+    var probe by remember { mutableStateOf(false) }
+    var meldung by remember { mutableStateOf<String?>(null) }
+    var speicher by remember { mutableStateOf(KiStimme.speicherMb(ctx)) }
+    Karte("🎙 KI-Stimme") {
+        Text(
+            "Eine natürlich klingende Stimme über deinen API-Key. Fertige Audios werden gespeichert – nochmal vorlesen kostet nichts. " +
+                "Ohne Key oder bei einem Fehler liest automatisch die Handy-Stimme.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Chips(listOf("" to "Aus (Handy-Stimme)") + KiStimme.ANBIETER, Einst.kiStimme) {
+            Einst.kiStimme = it
+            meldung = null
+        }
+        val a = Einst.kiStimme
+        if (a.isNotEmpty()) {
+            if (!Einst.bereit(a)) {
+                Text(
+                    "⚠ Für ${Anbieterliste.get(a).name} ist noch kein API-Key eingetragen – bis dahin liest die Handy-Stimme.",
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Text(
+                if (a == "gemini") "Kostenlos im Rahmen des Gemini-Kontingents. Das Sprach-Limit ist klein – bei langen Texten kann es kurz dauern."
+                else "Kostet etwa 1,5 Cent pro Minute. Hinweis: OpenAI stellt diese Sprach-Schnittstelle am 6. Januar 2027 ein – danach Gemini wählen.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text("Stimme", style = MaterialTheme.typography.labelLarge)
+            Chips(KiStimme.stimmen(a).map { (k, beschr) -> k to "$k · $beschr" }, KiStimme.stimme()) {
+                Einst.kiStimmeName = it
+                meldung = null
+            }
+            Text("Stil", style = MaterialTheme.typography.labelLarge)
+            Chips(KiStimme.STILE, Einst.kiStimmStil) { Einst.kiStimmStil = it }
+            OutlinedButton(
+                onClick = {
+                    probe = true
+                    meldung = null
+                    Sprecher.probeKi(ctx) {
+                        probe = false
+                        meldung = it
+                        speicher = KiStimme.speicherMb(ctx)
+                    }
+                },
+                enabled = !probe && Einst.bereit(a)
+            ) { Text(if (probe) warteText("Stimme wird erzeugt …") else "▶ Probe anhören") }
+            meldung?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Gespeicherte Audios: " + String.format(java.util.Locale.GERMANY, "%.1f MB", speicher),
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = {
+                KiStimme.leeren(ctx)
+                speicher = 0.0
+            }) { Text("Leeren") }
+        }
     }
 }
 
@@ -6495,7 +7478,7 @@ val FEHLERCODES = listOf(
     "E110" to "Benachrichtigung konnte nicht gelesen werden",
     "E200" to "Kein API-Key hinterlegt",
     "E201" to "API-Key ungültig",
-    "E202" to "Anfragelimit / kein Guthaben",
+    "E202" to "Anfrage- oder Tageslimit / kein Guthaben – AI Snip wartet automatisch oder wechselt zum Ausweich-Anbieter",
     "E203" to "Server-Fehler beim KI-Anbieter",
     "E204" to "Eigenes Kostenlimit erreicht",
     "E205" to "Anfrage abgelehnt",
@@ -6520,8 +7503,12 @@ val FEHLERCODES = listOf(
     "E480" to "Bild nicht ladbar / speicherbar",
     "E485" to "Chat-Bild nicht speicherbar",
     "E490" to "Teilen-Karte fehlgeschlagen",
+    "E486" to "KI-Stimme ausgefallen – Handy-Stimme liest weiter",
+    "E487" to "Kein abspielbares Video auf der Seite gefunden",
+    "E488" to "Video-Wiedergabe / Bild-in-Bild fehlgeschlagen",
     "E495" to "Sichern / Wiederherstellen fehlgeschlagen",
     "E500" to "Update-Prüfung fehlgeschlagen",
+    "E501" to "Update-Download oder Installation fehlgeschlagen",
     "E600" to "Keine Displaysperre für App-Sperre",
     "E601" to "Entsperren abgebrochen",
     "E700" to "Hintergrundbild-Fehler",
@@ -6607,9 +7594,10 @@ fun UeberScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState())
             OutlinedButton(onClick = {
                 scope.launch {
                     meldung = "Suche …"
-                    val u = Updater.pruefe()
-                    meldung = if (u != null) "Neue Version ${u.version} verfügbar" else "Keine neuere Version gefunden"
-                    if (u != null) oeffneUrl(ctx, u.url)
+                    UpdateStand.pruefen(erzwingen = true)
+                    val u = UpdateStand.info
+                    if (u != null) Einst.updateWeg = ""
+                    meldung = if (u != null) "Neue Version ${u.version} verfügbar – oben auf „Installieren“ tippen" else "Keine neuere Version gefunden"
                 }
             }) { Text("Nach Updates suchen") }
             val m = meldung
@@ -6651,12 +7639,60 @@ cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiHilfe.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-private val HILFE = listOf(
+val HILFE = listOf(
     "Erste Schritte" to listOf(
         "1. Beim ersten Start zustimmen.",
         "2. Auf „Zugriff freigeben“ tippen und AI Snip einschalten. Ist der Schalter grau: „App-Info“ → ⋮ oben rechts → „Eingeschränkte Einstellungen zulassen“.",
@@ -6687,17 +7723,17 @@ private val HILFE = listOf(
     ),
     "Reiter „News“" to listOf(
         "Über ✏️ Quellen hinzufügen: einfach die Adresse eingeben (z. B. welt.de, epochtimes.de) oder einen Vorschlag antippen. Der Feed wird automatisch gefunden.",
-        "Mit ⟳ aktualisieren. Pro Artikel: Zusammenfassen, Merken oder im Browser öffnen.",
+        "Mit ⟳ aktualisieren. Ein Tipp auf Foto oder Überschrift fasst den Artikel zusammen. Oben rechts an jeder Karte: ♡ = Merken, ⇥ = im Browser öffnen.",
         "„Überblick über die Schlagzeilen“ fasst alle ungelesenen Meldungen günstig in einem Text zusammen.",
         "Filter: nur bestimmte Themen zeigen oder Themen ausblenden (Wörter mit Komma trennen).",
         "Reihenfolge im Feed: 🔴 Eilmeldungen ganz oben, dann neue Artikel deiner ★ Favoriten, dann alle übrigen – gemischt, höchstens 2 Artikel einer Quelle hintereinander.",
         "Favoriten: unter ✏️ → Meine Quellen den Stern ☆ antippen (wird gelb ★).",
         "Vielschreiber begrenzen (✏️ → Vielschreiber): höchstens 5–25 Artikel pro Quelle und Tag, Standard 15.",
         "Seiten ohne eigenen Feed: AI Snip sucht automatisch eine News-Sitemap. Gibt es auch die nicht, kannst du der Seite über Google News folgen.",
-        "▶ Video-Einträge (z. B. tagesschau-Sendungen) öffnen sich zum Ansehen.",
+        "▶ Video-Einträge (z. B. tagesschau-Sendungen) spielen direkt in AI Snip – siehe „Videos“.",
         "Neue Artikel verschieben deine Leseposition nicht – oben erscheint „↑ neue Artikel“. Ein Tipp auf den aktiven Reiter unten springt nach oben.",
         "Google News zeigt die echte Zeitung samt Logo. Mit „… abonnieren“ fügst du diese Zeitung direkt als Quelle hinzu – dann kommen ihre Artikel mit Foto, und doppelte Google-Einträge werden ausgeblendet.",
-        "Google-News-Artikel: „Öffnen & teilen“ – im Browser über ⋮ → Teilen → AI Snip zusammenfassen."
+        "Google-News-Artikel öffnen sich im Browser – dort über ⋮ → Teilen → AI Snip zusammenfassen."
     ),
     "Artikel aus anderen Apps" to listOf(
         "Im Browser oder Google-Feed einen Artikel öffnen → ⋮ → Teilen → AI Snip. Die Zusammenfassung erscheint als Fenster über dem Artikel.",
@@ -6710,7 +7746,7 @@ private val HILFE = listOf(
         "Handy quer halten: Navigation links, News in zwei Spalten."
     ),
     "Artikel öffnen & Originaltext" to listOf(
-        "Im Feed öffnet ein Tipp auf das Foto oder die Überschrift den Artikel – genau wie „Zusammenfassen“. Die 🔍-Lupe vergrößert weiterhin nur das Foto.",
+        "Im Feed öffnet ein Tipp auf das Foto oder die Überschrift den Artikel und startet die Zusammenfassung. Die 🔍-Lupe vergrößert nur das Foto.",
         "In der Artikelansicht gibt es den eingeklappten Bereich „📄 Originaltext“: der komplette Artikel ohne Werbung und Banner – auch zum Vorlesen."
     ),
     "Als Karte teilen" to listOf(
@@ -6731,11 +7767,26 @@ private val HILFE = listOf(
     ),
     "Vorlesen" to listOf(
         "„🔊 Vorlesen“ nutzt die Sprachausgabe deines Handys – kostenlos. Der gelesene Satz ist farbig markiert, der Text scrollt mit.",
-        "Die dunkle Vorlese-Leiste ist unten angeheftet: ⏮ / ⏭ = Satz zurück/vor, ⏸ / ▶ = Pause/Weiter, Schieberegler = beliebige Stelle, Tempo 0,75× bis 1,5×, ✕ = beenden.",
+        "Die dunkle Vorlese-Leiste ist unten angeheftet: ⏮ / ⏭ = Satz zurück/vor, ⏸ / ▶ = Pause/Weiter, Schieberegler = beliebige Stelle, Tempo 0,75× bis 2×, ✕ = beenden.",
         "Scrollst du selbst oder ziehst den Regler, pausiert das Mitscrollen. „↧ Zur Stelle“ springt zurück zum gelesenen Satz.",
         "Ein Tipp auf einen Satz im Text liest ab dort vor.",
         "Im Hintergrund und auf dem Sperrbildschirm steuerst du über den Medien-Player in den Benachrichtigungen – auch per Kopfhörer-Taste. Kopfhörer abziehen pausiert.",
         "Stimme, Tempo und Mitscrollen: Einstellungen → Vorlesen. „Weitere Stimmen laden“ öffnet die Android-Sprachausgabe."
+    ),
+    "KI-Stimme" to listOf(
+        "Einstellungen → 🎙 KI-Stimme: Google Gemini oder OpenAI wählen – klingt deutlich natürlicher als die Handy-Stimme.",
+        "Stimme (z. B. Kore, Charon) und Stil (Nachrichtensprecher, Ruhig, Freundlich, Lebendig) wählen und mit „▶ Probe anhören“ testen.",
+        "Gemini ist im kostenlosen Kontingent enthalten (kleines Limit), OpenAI kostet etwa 1,5 Cent pro Minute und wird am 6. Januar 2027 eingestellt.",
+        "Fertige Audios werden gespeichert: Dieselbe Zusammenfassung nochmal vorlesen kostet nichts. „Leeren“ gibt den Speicher frei.",
+        "Beim ersten Satz dauert es kurz („Stimme wird erzeugt …“). Fehlt der Key oder gibt es einen Fehler, liest automatisch die Handy-Stimme weiter."
+    ),
+    "Videos" to listOf(
+        "▶ Video-Einträge im Feed spielen direkt in AI Snip. YouTube-Videos öffnen sich in der YouTube-App.",
+        "Steuerung wie beim Vorlesen: ⏪ 10 / 10 ⏩ springen 10 Sekunden, Schieberegler, Tempo 0,75× bis 2×, ⏸ / ▶.",
+        "Handy quer halten = Vollbild. Ein Tipp aufs Bild blendet die Steuerung aus und ein.",
+        "Seite verlassen: Der Ton läuft weiter (auch gesperrt, Steuerung über die Benachrichtigung und Kopfhörer). „Bild“ in der Leiste holt das Video zurück.",
+        "Home-Taste während das Video läuft: Es schwebt als kleines Fenster (Bild-in-Bild) über anderen Apps weiter.",
+        "AI Snip merkt sich die Stelle – beim nächsten Öffnen geht es dort weiter. Lässt sich ein Video nicht abspielen: „Im Browser öffnen“."
     ),
     "News-Überblick" to listOf(
         "„Überblick über die Schlagzeilen“ erstellt eine Übersicht mit einem Foto pro Thema. Ein Tipp aufs Foto öffnet den Artikel.",
@@ -6753,7 +7804,8 @@ private val HILFE = listOf(
     ),
     "Modell wählen" to listOf(
         "Einstellungen → KI-Anbieter → „Verfügbare Modelle anzeigen“ listet alle Modelle, die dein Key nutzen darf. Antippen zum Übernehmen.",
-        "Bei Überlastung (Fehler E202/E203) versucht AI Snip es automatisch bis zu 3-mal. Danach hilft „↻ Erneut versuchen“."
+        "Bei Überlastung (Fehler E202/E203) versucht AI Snip es automatisch bis zu 3-mal. Danach hilft „↻ Erneut versuchen“.",
+        "Anfragelimit (E202): Ist ein Ausweich-Anbieter eingerichtet, wechselt AI Snip sofort dorthin. Sonst wartet die App so lange, wie der Anbieter vorgibt („⏳ neuer Versuch in 20 s …“), und versucht es dann erneut."
     ),
     "Schnellkachel" to listOf(
         "Statusleiste zweimal herunterziehen → Stift → Kachel „AI Snip“ in die aktiven Kacheln ziehen.",
@@ -6764,6 +7816,7 @@ private val HILFE = listOf(
         "AI Snip prüft etwa stündlich und meldet neue passende Artikel. Das kostet keine KI-Gebühren."
     ),
     "Kosten" to listOf(
+        "Kostenlos nutzbar: Google Gemini, Groq und Cerebras – jeweils mit Tageslimit. OpenAI und Claude brauchen Guthaben.",
         "Jede Zusammenfassung zeigt Tokens und ungefähre Kosten. Die Preise kannst du in den Einstellungen anpassen.",
         "Mit dem Kostenlimit legst du einen Höchstbetrag pro Monat fest. Danach blockiert die App weitere Anfragen."
     ),
@@ -6773,25 +7826,237 @@ private val HILFE = listOf(
         "App-Sperre: Fingerabdruck oder PIN. Erneut gesperrt wird erst nach der gewählten Zeit (Standard 2 Min.) – danach bist du wieder genau dort, wo du warst.",
         "Bei aktiver Sperre zeigt die App-Übersicht keine Vorschau deiner Inhalte. API-Keys werden verschlüsselt gespeichert."
     ),
+    "Keine Nachrichten?" to listOf(
+        "Reiter „Chats“ zeigt E100? Dann fehlt der Zugriff auf Benachrichtigungen: „Zugriff freigeben“ antippen und AI Snip einschalten.",
+        "AI Snip sieht nur Nachrichten, die als Benachrichtigung erscheinen – und erst ab der Installation. Ältere Nachrichten gibt es nicht.",
+        "Im Messenger müssen Benachrichtigungen an sein (auch für Gruppen). Stummgeschaltete Chats liefern oft nichts.",
+        "Einstellungen → Apps & Chats: Ist die App (z. B. WhatsApp, Discord) eingeschaltet?",
+        "Manche Handys beenden Apps im Hintergrund: Android-Einstellungen → Apps → AI Snip → Akku → „Nicht eingeschränkt“."
+    ),
+    "Häufige Fehler" to listOf(
+        "E100 – Zugriff auf Benachrichtigungen fehlt (siehe „Keine Nachrichten?“).",
+        "E200 – Kein API-Key eingetragen. E201 – Key falsch oder ohne Berechtigung: neu kopieren und „Key prüfen“.",
+        "E202 – Anfrage- oder Tageslimit erreicht. AI Snip wartet automatisch oder wechselt zum Ausweich-Anbieter.",
+        "E203 – Anbieter überlastet, gleich nochmal versuchen. E206 – Modell nicht gefunden: „Verfügbare Modelle anzeigen“ und eins antippen.",
+        "E300 – Keine Internetverbindung. E462 – Seite hat keinen Feed: über Google News folgen.",
+        "Alle Codes stehen im Entwickler-Bereich."
+    ),
     "Probleme melden" to listOf(
         "Fehler zeigen einen Code (z. B. E201). Die Bedeutung steht im Entwickler-Bereich.",
         "Einstellungen → Entwickler-Bereich → „Bericht kopieren“ und an den Entwickler schicken. Keys und Nachrichteninhalte sind nicht enthalten."
     ),
     "Updates" to listOf(
-        "Gibt es eine neue Version, zeigt der Chats-Reiter „Update verfügbar“. Die neue Version installiert sich über die alte, Daten bleiben erhalten."
+        "Gibt es eine neue Version, erscheint oben in allen Bereichen die Leiste „⬆ Update verfügbar“.",
+        "„Installieren“ lädt das Update direkt in der App und öffnet die Installation. Beim ersten Mal fragt Android nach der Erlaubnis „Apps aus dieser Quelle installieren“.",
+        "„Neu ▾“ zeigt, was sich geändert hat. ✕ blendet den Hinweis bis zur nächsten Version aus.",
+        "Die neue Version installiert sich über die alte, alle Daten bleiben erhalten."
     )
 )
 
+/** Häufige Fragen zur Einrichtung: Frage → Abschnitt der Hilfe. */
+private val SCHNELLFRAGEN = listOf(
+    "Wie bekomme ich einen API-Key?" to "Erste Schritte",
+    "Was ist kostenlos?" to "Kosten",
+    "Wie richte ich die Chats ein?" to "Reiter „Chats“",
+    "Warum sehe ich keine Nachrichten?" to "Keine Nachrichten?",
+    "Wie füge ich News-Quellen hinzu?" to "Reiter „News“",
+    "Was bedeutet ein Fehlercode?" to "Häufige Fehler",
+    "Wie richte ich einen Ausweich-Anbieter ein?" to "Ausweich-Anbieter",
+    "Wie bekomme ich eine schönere Stimme?" to "KI-Stimme"
+)
+
+/** Gesamter Hilfetext – Grundlage für „KI fragen“. */
+fun hilfeAlsText(): String = HILFE.joinToString("\n\n") { (t, z) -> "## $t\n" + z.joinToString("\n") { "- $it" } }
+
+/** Text mit markierten Suchtreffern. */
+private fun markiert(text: String, q: String, farbe: Color): AnnotatedString = buildAnnotatedString {
+    if (q.length < 2) {
+        append(text)
+        return@buildAnnotatedString
+    }
+    var start = 0
+    while (true) {
+        val i = text.indexOf(q, start, ignoreCase = true)
+        if (i < 0) break
+        append(text.substring(start, i))
+        withStyle(SpanStyle(background = farbe, fontWeight = FontWeight.Bold)) { append(text.substring(i, i + q.length)) }
+        start = i + q.length
+    }
+    append(text.substring(start))
+}
+
 @Composable
 fun HilfeScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState()) {
+    val scope = rememberCoroutineScope()
+    val fokus = LocalFocusManager.current
+    var suche by remember { mutableStateOf("") }
+    var nr by remember { mutableIntStateOf(0) }
+    var anker by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val orte = remember { mutableMapOf<String, LayoutCoordinates>() }
+    var hervor by remember { mutableStateOf<String?>(null) }
+    var kiAntwort by remember { mutableStateOf<String?>(null) }
+    var kiFehler by remember { mutableStateOf<String?>(null) }
+    var kiLaeuft by remember { mutableStateOf(false) }
+    val sucheFeld = remember { FocusRequester() }
+
+    val q = suche.trim()
+    val treffer = remember(q) {
+        if (q.length < 2) emptyList() else HILFE.flatMapIndexed { i, (titel, zeilen) ->
+            (if (titel.contains(q, ignoreCase = true)) listOf("$i/-1") else emptyList()) +
+                zeilen.mapIndexedNotNull { j, z -> if (z.contains(q, ignoreCase = true)) "$i/$j" else null }
+        }
+    }
+    val aktuell = treffer.getOrNull(nr)
+
+    fun springe(key: String) {
+        val a = anker ?: return
+        val o = orte[key] ?: return
+        if (!a.isAttached || !o.isAttached) return
+        val y = o.positionInRoot().y - a.positionInRoot().y
+        scope.launch { scroll.animateScrollTo((y - 40f).toInt().coerceAtLeast(0)) }
+    }
+
+    LaunchedEffect(q) {
+        nr = 0
+        kiAntwort = null
+        kiFehler = null
+    }
+    LaunchedEffect(q, nr) {
+        delay(120)
+        aktuell?.let { springe(it) }
+    }
+
+    fun kiFragen() {
+        if (kiLaeuft || q.isEmpty()) return
+        fokus.clearFocus()
+        kiLaeuft = true
+        kiFehler = null
+        kiAntwort = null
+        scope.launch {
+            try {
+                kiAntwort = Ai.hilfeFrage(q, hilfeAlsText()).text
+            } catch (e: AiFehler) {
+                kiFehler = "${e.code}: ${e.message}"
+            } catch (e: Exception) {
+                kiFehler = "E999: ${e.javaClass.simpleName}"
+            } finally {
+                kiLaeuft = false
+            }
+        }
+    }
+
     Seite("Hilfe", onBack, scroll) {
+        Box(Modifier.height(0.dp).onGloballyPositioned { anker = it })
         Text("So nutzt du AI Snip", style = MaterialTheme.typography.titleLarge)
+
+        // ---- Suche ----
+        OutlinedTextField(
+            value = suche,
+            onValueChange = {
+                suche = it
+                hervor = null
+            },
+            label = { Text("Hilfe durchsuchen …") },
+            singleLine = true,
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            trailingIcon = {
+                if (suche.isNotEmpty()) IconButton(onClick = { suche = "" }) { Icon(Icons.Default.Clear, contentDescription = "Suche löschen") }
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = {
+                if (treffer.isEmpty()) kiFragen() else fokus.clearFocus()
+            }),
+            modifier = Modifier.fillMaxWidth().focusRequester(sucheFeld)
+        )
+        if (q.length >= 2) {
+            if (treffer.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Treffer ${nr + 1} von ${treffer.size}",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { nr = if (nr == 0) treffer.lastIndex else nr - 1 }) {
+                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Vorheriger Treffer")
+                    }
+                    IconButton(onClick = { nr = (nr + 1) % treffer.size }) {
+                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Nächster Treffer")
+                    }
+                }
+            } else {
+                Karte("Nichts gefunden") {
+                    Text("Zu „$q“ steht nichts in der Hilfe. Die KI kann deine Frage anhand der Hilfe beantworten.")
+                    Button(onClick = { kiFragen() }, enabled = !kiLaeuft) {
+                        Text(if (kiLaeuft) warteText("KI denkt nach …") else "🤖 KI fragen")
+                    }
+                }
+            }
+        }
+        if (q.isNotEmpty() && treffer.isNotEmpty() && kiAntwort == null) {
+            OutlinedButton(onClick = { kiFragen() }, enabled = !kiLaeuft) {
+                Text(if (kiLaeuft) warteText("KI denkt nach …") else "🤖 Lieber die KI fragen")
+            }
+        }
+        kiFehler?.let { FehlerKarte(it) { kiFragen() } }
+        kiAntwort?.let { antwort ->
+            Karte("🤖 Antwort der KI") {
+                Formatiert(antwort, id = "hilfe-ki")
+                Text("Die Antwort stammt aus dem Hilfetext und kann Fehler enthalten.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+
+        // ---- Schnellfragen ----
+        if (q.isEmpty()) {
+            Text("Häufige Fragen", style = MaterialTheme.typography.titleMedium)
+            Umbruch(6.dp) {
+                SCHNELLFRAGEN.forEach { (frage, abschnitt) ->
+                    AssistChip(
+                        onClick = {
+                            val i = HILFE.indexOfFirst { it.first == abschnitt }
+                            if (i >= 0) {
+                                hervor = "$i/-1"
+                                springe("$i/-1")
+                            }
+                        },
+                        label = { Text(frage) }
+                    )
+                }
+            }
+        }
+
         androidx.compose.material3.OutlinedButton(onClick = { Einst.einrichtungFertig = false }) {
             Text("🧭 Einrichtung erneut starten")
         }
-        HILFE.forEach { (titel, zeilen) ->
-            Karte(titel) {
-                zeilen.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+
+        // ---- Inhalt ----
+        val gelb = Color(0x66FFC107)
+        val primaer = MaterialTheme.colorScheme.primary
+        HILFE.forEachIndexed { i, (titel, zeilen) ->
+            val karte = "$i/-1"
+            val rahmen = hervor == karte || aktuell == karte
+            Box(
+                Modifier
+                    .onGloballyPositioned { orte[karte] = it }
+                    .then(if (rahmen) Modifier.border(2.dp, primaer, RoundedCornerShape(14.dp)) else Modifier)
+            ) {
+                Karte(null) {
+                    Text(markiert(titel, q, gelb), style = MaterialTheme.typography.titleMedium)
+                    zeilen.forEachIndexed { j, z ->
+                        val key = "$i/$j"
+                        Text(
+                            markiert(z, q, gelb),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier
+                                .onGloballyPositioned { orte[key] = it }
+                                .then(
+                                    if (aktuell == key) Modifier
+                                        .background(primaer.copy(alpha = 0.15f), RoundedCornerShape(6.dp))
+                                        .padding(4.dp)
+                                    else Modifier
+                                )
+                        )
+                    }
+                }
             }
         }
     }
@@ -6843,6 +8108,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
@@ -6914,9 +8183,13 @@ fun Laedt(text: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
         Spacer(Modifier.width(10.dp))
-        Text(text)
+        Text(warteText(text))
     }
 }
+
+/** Zeigt bei Anfragelimit den Countdown bis zum nächsten Versuch statt des normalen Textes. */
+fun warteText(normal: String): String =
+    if (Live.warteSek > 0) "⏳ Anfragelimit – neuer Versuch in ${Live.warteSek} s …" else normal
 
 // ======================= News =======================
 
@@ -6985,11 +8258,15 @@ fun FeedKarte(a: FeedArtikel, fmt: SimpleDateFormat, zeigeArtikel: (String) -> U
                         Toast.makeText(ctx, "Im Browser: ⋮ → Teilen → AI Snip", Toast.LENGTH_LONG).show()
                         oeffneUrl(ctx, a.link)
                     }
-                    a.video -> oeffneUrl(ctx, a.link)
+                    a.video -> {
+                        Video.auswahl(a.titel, if (a.bild.startsWith("http")) a.bild else "")
+                        zeigeArtikel("video:" + a.link)
+                    }
                     else -> zeigeArtikel(a.link)
                 }
             }
             ArtikelBild(a.bild, a.link, a.titel, a.anzeige, nachladen = !a.istGoogle, onKlick = oeffnen)
+            // Kopfzeile mit Quelle, Zeit und kompakten Knöpfen (Merken, im Browser öffnen)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (eil) Abzeichen("EIL", Color(0xFFD32F2F))
                 if (a.video) Abzeichen("▶ Video", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
@@ -6998,57 +8275,59 @@ fun FeedKarte(a: FeedArtikel, fmt: SimpleDateFormat, zeigeArtikel: (String) -> U
                     (if (fav) "★ " else "") + a.anzeige + (if (a.istGoogle) " · via Google" else "") + " · ${fmt.format(Date(a.ts))}",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (fav) Color(0xFFFFB300) else Color.Unspecified,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                IconButton(
+                    onClick = {
+                        db.merke(a.link, a.titel, a.anzeige, if (a.bild.startsWith("http")) a.bild else "")
+                        gemerkt = true
+                        Toast.makeText(ctx, "Gemerkt ✓", Toast.LENGTH_SHORT).show()
+                    },
+                    enabled = !gemerkt,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        if (gemerkt) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = if (gemerkt) "Gemerkt" else "Merken",
+                        tint = if (gemerkt) Color(0xFFE53935) else LocalContentColor.current,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                if (!a.istGoogle) {
+                    IconButton(
+                        onClick = {
+                            db.gelesen(a.link)
+                            oeffneUrl(ctx, a.link)
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Im Browser öffnen", modifier = Modifier.size(20.dp))
+                    }
+                }
             }
             Text(a.titel, style = titelStil(), modifier = Modifier.clickable { oeffnen() })
             if (a.beschreibung.isNotBlank() && !a.istGoogle) {
                 Text(a.beschreibung, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
             }
-            Umbruch(0.dp) {
-                when {
-                    a.istGoogle -> TextButton(onClick = {
-                        db.gelesen(a.link)
-                        Toast.makeText(ctx, "Im Browser: ⋮ → Teilen → AI Snip", Toast.LENGTH_LONG).show()
-                        oeffneUrl(ctx, a.link)
-                    }) { Text("Öffnen & teilen") }
-                    a.video -> TextButton(onClick = {
-                        db.gelesen(a.link)
-                        oeffneUrl(ctx, a.link)
-                    }) { Text("▶ Video ansehen") }
-                    else -> TextButton(onClick = {
-                        db.gelesen(a.link)
-                        zeigeArtikel(a.link)
-                    }) { Text("Zusammenfassen") }
-                }
+            if (a.istGoogle && a.herkunftUrl.isNotBlank() && !schonAbo) {
                 TextButton(onClick = {
-                    db.merke(a.link, a.titel, a.anzeige, if (a.bild.startsWith("http")) a.bild else "")
-                    gemerkt = true
-                }, enabled = !gemerkt) { Text(if (gemerkt) "Gemerkt ✓" else "Merken") }
-                if (a.istGoogle && a.herkunftUrl.isNotBlank() && !schonAbo) {
-                    TextButton(onClick = {
-                        abonniert = true
-                        scope.launch {
-                            try {
-                                val n = Feeds.hinzufuegen(ctx, a.herkunftUrl, a.anzeige)
-                                Toast.makeText(ctx, "„$n“ abonniert – Artikel kommen jetzt mit Foto", Toast.LENGTH_LONG).show()
-                                Feeds.aktualisieren(ctx)
-                            } catch (e: Exception) {
-                                abonniert = false
-                                if (e is AiFehler && e.code == "E462") {
-                                    ausweg = true
-                                } else {
-                                    Toast.makeText(ctx, fehlerText(e), Toast.LENGTH_LONG).show()
-                                }
+                    abonniert = true
+                    scope.launch {
+                        try {
+                            val n = Feeds.hinzufuegen(ctx, a.herkunftUrl, a.anzeige)
+                            Toast.makeText(ctx, "„$n“ abonniert – Artikel kommen jetzt mit Foto", Toast.LENGTH_LONG).show()
+                            Feeds.aktualisieren(ctx)
+                        } catch (e: Exception) {
+                            abonniert = false
+                            if (e is AiFehler && e.code == "E462") {
+                                ausweg = true
+                            } else {
+                                Toast.makeText(ctx, fehlerText(e), Toast.LENGTH_LONG).show()
                             }
                         }
-                    }, enabled = !abonniert) { Text(if (abonniert) "Wird abonniert …" else "+ Abonnieren") }
-                } else if (!a.istGoogle && !a.video) {
-                    TextButton(onClick = {
-                        db.gelesen(a.link)
-                        oeffneUrl(ctx, a.link)
-                    }) { Text("Öffnen") }
-                }
+                    }
+                }, enabled = !abonniert) { Text(if (abonniert) "Wird abonniert …" else "+ ${a.anzeige} abonnieren") }
             }
         }
     }
@@ -7182,7 +8461,7 @@ fun NewsScreen(
                                     onClick = { ueberblickStarten() },
                                     enabled = !fasst && artikel.isNotEmpty(),
                                     modifier = Modifier.fillMaxWidth()
-                                ) { Text(if (fasst) "Überblick wird erstellt …" else if (vorhanden) "↻ Neuen Überblick erstellen" else "Überblick über die Schlagzeilen") }
+                                ) { Text(if (fasst) warteText("Überblick wird erstellt …") else if (vorhanden) "↻ Neuen Überblick erstellen" else "Überblick über die Schlagzeilen") }
                             }
                             Text("Zum Aktualisieren nach unten ziehen.", style = MaterialTheme.typography.labelSmall)
                         }
@@ -7492,7 +8771,7 @@ fun GemerktScreen(
                         onClick = { tagesueberblick() },
                         enabled = !fasst && liste.isNotEmpty(),
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (fasst) "Artikel werden gelesen …" else "Tagesüberblick erstellen (${liste.size})") }
+                    ) { Text(if (fasst) warteText("Artikel werden gelesen …") else "Tagesüberblick erstellen (${liste.size})") }
                     if (liste.isNotEmpty()) {
                         TextButton(onClick = { db.merklisteLeeren() }) { Text("Liste leeren") }
                     }
@@ -7714,11 +8993,9 @@ fun StartScreen(
     var ergebnis by remember { mutableStateOf<Ergebnis?>(null) }
     var fehler by remember { mutableStateOf<String?>(null) }
     var auswahl by remember { mutableStateOf(false) }
-    var update by remember { mutableStateOf<UpdateInfo?>(null) }
     var letztes by remember { mutableStateOf<Profil?>(null) }
     val fmt = remember { SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY) }
 
-    LaunchedEffect(Unit) { update = Updater.pruefe() }
 
     fun starte(p: Profil) {
         letztes = p
@@ -7753,15 +9030,18 @@ fun StartScreen(
         contentColor = textFarbe(),
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
-            TopAppBar(
-                title = { Text("AI Snip – Chats") },
-                colors = leisteFarben(),
-                actions = {
-                    IconButton(onClick = { oeffne("einstellungen") }) {
-                        Icon(Icons.Default.Settings, contentDescription = "Einstellungen")
+            androidx.compose.foundation.layout.Column {
+                TopAppBar(
+                    title = { Text("AI Snip – Chats") },
+                    colors = leisteFarben(),
+                    actions = {
+                        IconButton(onClick = { oeffne("einstellungen") }) {
+                            Icon(Icons.Default.Settings, contentDescription = "Einstellungen")
+                        }
                     }
-                }
-            )
+                )
+                UpdateLeiste()
+            }
         }
     ) { pad ->
         LazyColumn(
@@ -7774,14 +9054,6 @@ fun StartScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            val u = update
-            if (u != null) item {
-                Karte("Update verfügbar: ${u.version}") {
-                    Text("Eine neue Version von AI Snip ist bereit.")
-                    Button(onClick = { oeffneUrl(ctx, u.url) }) { Text("Herunterladen") }
-                }
-            }
-
             val keyFehlt = !Einst.bereit(Einst.anbieter)
             if (keyFehlt) item {
                 Karte("🔑 Noch kein API-Key") {
@@ -7838,7 +9110,7 @@ fun StartScreen(
                         if (laeuft) {
                             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(8.dp))
-                            Text("Wird zusammengefasst …")
+                            Text(warteText("Wird zusammengefasst …"))
                         } else {
                             Text("Zusammenfassen")
                         }
@@ -8113,13 +9385,54 @@ mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Updater.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Updater.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
-data class UpdateInfo(val version: String, val url: String)
+/** [tag] z. B. v1.6.42, [apk] Direktlink zur APK, [neues] Text „Was ist neu“. */
+data class UpdateInfo(val version: String, val url: String, val tag: String = "", val apk: String = "", val neues: String = "")
 
 object Updater {
     suspend fun pruefe(): UpdateInfo? = withContext(Dispatchers.IO) {
@@ -8140,10 +9453,463 @@ object Updater {
             val tag = j.optString("tag_name")
             val nr = tag.substringAfterLast('.').toIntOrNull() ?: return@withContext null
             val name = j.optString("name").removePrefix("AI Snip").trim().ifBlank { tag.removePrefix("v") }
-            if (nr > BuildConfig.VERSION_CODE) UpdateInfo(name, j.optString("html_url")) else null
+            var apk = ""
+            j.optJSONArray("assets")?.let { liste ->
+                for (i in 0 until liste.length()) {
+                    val a = liste.getJSONObject(i)
+                    if (a.optString("name").endsWith(".apk", ignoreCase = true)) {
+                        apk = a.optString("browser_download_url")
+                        break
+                    }
+                }
+            }
+            if (nr > BuildConfig.VERSION_CODE) UpdateInfo(name, j.optString("html_url"), tag, apk, j.optString("body").trim()) else null
         } catch (e: Exception) {
             DevLog.log("E500", "Update-Prüfung fehlgeschlagen", e)
             null
+        }
+    }
+
+    /** Lädt die APK in den App-Speicher. [fortschritt] bekommt 0..1. */
+    suspend fun laden(ctx: Context, url: String, fortschritt: (Float) -> Unit): File = withContext(Dispatchers.IO) {
+        val ordner = File(ctx.cacheDir, "update").apply { mkdirs() }
+        ordner.listFiles()?.forEach { it.delete() }
+        val ziel = File(ordner, "AI-Snip-Update.apk")
+        val con = URL(url).openConnection() as HttpURLConnection
+        try {
+            con.connectTimeout = 15_000
+            con.readTimeout = 60_000
+            con.instanceFollowRedirects = true
+            val code = con.responseCode
+            if (code !in 200..299) throw AiFehler("E501", "Download fehlgeschlagen (HTTP $code)")
+            val gesamt = con.contentLengthLong
+            var geladen = 0L
+            con.inputStream.use { ein ->
+                ziel.outputStream().use { aus ->
+                    val puffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = ein.read(puffer)
+                        if (n < 0) break
+                        aus.write(puffer, 0, n)
+                        geladen += n
+                        if (gesamt > 0) fortschritt(geladen.toFloat() / gesamt)
+                    }
+                }
+            }
+            ziel
+        } finally {
+            con.disconnect()
+        }
+    }
+
+    /** Öffnet die Android-Installation. Gibt false zurück, wenn erst die Erlaubnis nötig ist. */
+    fun installieren(ctx: Context, apk: File): Boolean {
+        if (!ctx.packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(ctx, "Bitte „Apps aus dieser Quelle installieren“ für AI Snip erlauben – danach nochmal auf Installieren tippen.", Toast.LENGTH_LONG).show()
+            ctx.startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.packageName))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            return false
+        }
+        val uri = FileProvider.getUriForFile(ctx, "com.mishkarockheart.aisnip.dateien", apk)
+        ctx.startActivity(
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        return true
+    }
+}
+
+/** Gemeinsamer Update-Zustand für die Leiste oben in allen Bereichen. */
+object UpdateStand {
+    var info by mutableStateOf<UpdateInfo?>(null)
+    var fortschritt by mutableFloatStateOf(-1f)
+    var datei: File? = null
+    private var geprueft = false
+
+    suspend fun pruefen(erzwingen: Boolean = false) {
+        if (geprueft && !erzwingen) return
+        geprueft = true
+        info = Updater.pruefe()
+    }
+
+    fun sichtbar(): Boolean {
+        val u = info ?: return false
+        return u.tag.isEmpty() || u.tag != Einst.updateWeg
+    }
+}
+
+/** Kompakte Update-Leiste. Erscheint oben in allen Bereichen, bis installiert oder weggewischt. */
+@Composable
+fun UpdateLeiste() {
+    val u = UpdateStand.info ?: return
+    if (!UpdateStand.sichtbar()) return
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var neuesOffen by remember { mutableStateOf(false) }
+    val laed = UpdateStand.fortschritt >= 0f
+
+    fun installieren() {
+        val vorhanden = UpdateStand.datei
+        if (vorhanden != null && vorhanden.exists()) {
+            Updater.installieren(ctx, vorhanden)
+            return
+        }
+        if (u.apk.isBlank()) {
+            oeffneUrl(ctx, u.url)
+            return
+        }
+        scope.launch {
+            UpdateStand.fortschritt = 0f
+            try {
+                val f = Updater.laden(ctx, u.apk) { p -> UpdateStand.fortschritt = p }
+                UpdateStand.datei = f
+                UpdateStand.fortschritt = -1f
+                Updater.installieren(ctx, f)
+            } catch (e: Exception) {
+                UpdateStand.fortschritt = -1f
+                DevLog.log("E501", "Update-Download fehlgeschlagen", e)
+                Toast.makeText(ctx, "E501: Download fehlgeschlagen – die Release-Seite wird geöffnet", Toast.LENGTH_LONG).show()
+                oeffneUrl(ctx, u.url)
+            }
+        }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "⬆ Update ${u.version} verfügbar",
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (u.neues.isNotBlank()) {
+                    TextButton(onClick = { neuesOffen = !neuesOffen }) { Text(if (neuesOffen) "Neu ▴" else "Neu ▾") }
+                }
+                TextButton(onClick = { installieren() }, enabled = !laed) {
+                    Text(if (laed) "${(UpdateStand.fortschritt * 100).toInt()} %" else "Installieren")
+                }
+                IconButton(onClick = { Einst.updateWeg = u.tag }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Ausblenden", modifier = Modifier.size(18.dp))
+                }
+            }
+            if (laed) {
+                LinearProgressIndicator(
+                    progress = { UpdateStand.fortschritt.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().padding(end = 10.dp, bottom = 4.dp)
+                )
+            }
+            AnimatedVisibility(neuesOffen) {
+                Column(
+                    Modifier
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(end = 10.dp, bottom = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(Md.ohneVerweise(u.neues.replace(Regex("(?m)^#+\\s*"), "").replace("**", "")), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/VideoAnsicht.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/VideoAnsicht.kt' <<'AISNIP_EOF'
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.mishkarockheart.aisnip
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.net.Uri
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.URL
+
+data class VideoFund(val url: String, val youtube: Boolean)
+
+/** Sucht die eigentliche Videodatei einer Seite und merkt sich den Zustand der Video-Ansicht. */
+object Video {
+    /** Titel/Bild des zuletzt angetippten Videos (für Benachrichtigung und Sperrbildschirm). */
+    var titel = ""
+    var bild = ""
+    /** Video-Ansicht ist gerade zu sehen (nur dann Bild-in-Bild beim Verlassen). */
+    var sichtbar = false
+    var pip by mutableStateOf(false)
+
+    fun auswahl(titel: String, bild: String) {
+        this.titel = titel
+        this.bild = bild
+    }
+
+    private fun istYoutube(u: String) = Regex("(^|\\.|//)(youtube\\.com|youtu\\.be|youtube-nocookie\\.com)/", RegexOption.IGNORE_CASE).containsMatchIn(u)
+
+    private fun youtubeLink(u: String): String {
+        Regex("(?:embed/|v=|youtu\\.be/|shorts/)([\\w-]{11})").find(u)?.let { return "https://www.youtube.com/watch?v=" + it.groupValues[1] }
+        return u
+    }
+
+    private fun aufraeumen(u: String): String = u
+        .replace("\\/", "/")
+        .replace("\\u002F", "/", ignoreCase = true)
+        .replace("\\u0026", "&", ignoreCase = true)
+        .replace("&amp;", "&")
+        .trim()
+
+    private fun absolut(basis: String, u: String): String = try {
+        URL(URL(basis), if (u.startsWith("//")) "https:$u" else u).toString()
+    } catch (_: Exception) {
+        u
+    }
+
+    /** Liefert die abspielbare Adresse (mp4/m3u8) oder einen YouTube-Link. Blockiert – im Hintergrund aufrufen. */
+    fun finde(seite: String): VideoFund? {
+        if (istYoutube(seite)) return VideoFund(youtubeLink(seite), true)
+        if (Regex("\\.(mp4|m3u8|webm|mp3)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(seite)) return VideoFund(seite, false)
+        val (adresse, rohHtml) = Net.get(seite, "E487")
+        val html = rohHtml.replace("&quot;", "\"").replace("&#34;", "\"")
+
+        fun pruefe(kandidat: String?): VideoFund? {
+            if (kandidat.isNullOrBlank()) return null
+            val u = absolut(adresse, aufraeumen(kandidat))
+            if (istYoutube(u)) return VideoFund(youtubeLink(u), true)
+            if (Regex("\\.(mp4|m3u8|webm)(\\?|$|#)", RegexOption.IGNORE_CASE).containsMatchIn(u)) return VideoFund(u, false)
+            return null
+        }
+
+        // 1. Meta-Angaben der Seite
+        for (eig in listOf("og:video:secure_url", "og:video:url", "og:video", "twitter:player:stream")) {
+            val m = Regex("<meta[^>]+(?:property|name)=[\"']$eig[\"'][^>]*content=[\"']([^\"']+)", RegexOption.IGNORE_CASE).find(html)
+                ?: Regex("<meta[^>]+content=[\"']([^\"']+)[\"'][^>]*(?:property|name)=[\"']$eig[\"']", RegexOption.IGNORE_CASE).find(html)
+            pruefe(m?.groupValues?.get(1))?.let { return it }
+        }
+        // 2. Strukturierte Daten (JSON-LD)
+        Regex("\"contentUrl\"\\s*:\\s*\"([^\"]+)\"").findAll(html).forEach { m -> pruefe(m.groupValues[1])?.let { return it } }
+        // 3. <video>/<source>-Elemente
+        Regex("<(?:video|source)[^>]+src=[\"']([^\"']+)", RegexOption.IGNORE_CASE).findAll(html).forEach { m -> pruefe(m.groupValues[1])?.let { return it } }
+        // 4. Irgendein Videolink im Quelltext – mp4 bevorzugt (beste Gerätekompatibilität)
+        val links = Regex("https?:(?:\\\\?/){2}[^\"'\\s<>]+?\\.(?:mp4|m3u8)(?:\\?[^\"'\\s<>]*)?", RegexOption.IGNORE_CASE)
+            .findAll(html).map { aufraeumen(it.value) }.distinct().toList()
+        val mp4 = links.filter { it.contains(".mp4", ignoreCase = true) }
+        // Bei mehreren Qualitäten: eine mittlere wählen (spart Datenvolumen, startet schneller)
+        val wahl = mp4.firstOrNull { Regex("webl|webm\\b|_960|_1280|720|hd", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+            ?: mp4.firstOrNull() ?: links.firstOrNull()
+        pruefe(wahl)?.let { return it }
+        // 5. Eingebettetes YouTube-Video
+        Regex("youtube(?:-nocookie)?\\.com/embed/([\\w-]{11})").find(html)?.let {
+            return VideoFund("https://www.youtube.com/watch?v=" + it.groupValues[1], true)
+        }
+        return null
+    }
+
+    /** Öffnet ein YouTube-Video in der YouTube-App (sonst im Browser). */
+    fun youtube(ctx: Context, url: String) {
+        try {
+            ctx.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.google.android.youtube")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (_: Exception) {
+            oeffneUrl(ctx, url)
+        }
+    }
+}
+
+/** Die eigentliche Bildfläche. Mehrere Flächen dürfen gleichzeitig existieren – die neueste zeigt das Bild. */
+@Composable
+fun VideoFlaeche(modifier: Modifier = Modifier) {
+    val verh = (Sprecher.videoBreite.toFloat() / Sprecher.videoHoehe.coerceAtLeast(1)).coerceIn(0.3f, 4f)
+    Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+        AndroidView(
+            factory = { c ->
+                SurfaceView(c).apply {
+                    holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(h: SurfaceHolder) = Sprecher.flaecheDa(h.surface)
+                        override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {}
+                        override fun surfaceDestroyed(h: SurfaceHolder) = Sprecher.flaecheWeg(h.surface)
+                    })
+                }
+            },
+            modifier = Modifier.aspectRatio(verh)
+        )
+        if (Sprecher.laedt) CircularProgressIndicator(color = Color.White)
+    }
+}
+
+@Composable
+fun VideoAnsicht(seite: String, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val quer = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var sucht by remember(seite) { mutableStateOf(!(Sprecher.modus == Modus.VIDEO && Sprecher.videoSeite == seite)) }
+    var fehler by remember(seite) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(seite) {
+        if (Sprecher.modus == Modus.VIDEO && Sprecher.videoSeite == seite) {
+            sucht = false
+            return@LaunchedEffect
+        }
+        sucht = true
+        val fund = try {
+            withContext(Dispatchers.IO) { Video.finde(seite) }
+        } catch (e: AiFehler) {
+            fehler = "${e.code}: ${e.message}"
+            null
+        } catch (e: Exception) {
+            fehler = "E487: Seite nicht ladbar (${e.javaClass.simpleName})"
+            null
+        }
+        sucht = false
+        when {
+            fund == null -> {
+                if (fehler == null) fehler = "E487: Auf der Seite wurde kein abspielbares Video gefunden."
+                DevLog.log("E487", "Kein Video gefunden: $seite")
+            }
+            fund.youtube -> {
+                Video.youtube(ctx, fund.url)
+                onBack()
+            }
+            else -> Sprecher.videoStart(ctx, seite, fund.url, Video.titel, Video.bild)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        Video.sichtbar = true
+        onDispose {
+            Video.sichtbar = false
+            Sprecher.leisteAus = false
+        }
+    }
+
+    // Querformat / Bild-in-Bild: Vollbild ohne Statusleiste
+    val vollbild = quer || Video.pip
+    val activity = ctx as? Activity
+    DisposableEffect(vollbild) {
+        val fenster = activity?.window
+        val steuerung = fenster?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        if (vollbild && steuerung != null) {
+            steuerung.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            steuerung.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { steuerung?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+
+    val fehlerText = fehler ?: Sprecher.videoFehler.takeIf { Sprecher.videoSeite == seite }
+
+    if (vollbild && fehlerText == null && !sucht) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .clickable { Sprecher.leisteAus = !Sprecher.leisteAus }
+        ) {
+            VideoFlaeche(Modifier.fillMaxSize())
+            if (!Sprecher.leisteAus && !Video.pip) {
+                IconButton(onClick = onBack, modifier = Modifier.statusBarsPadding().padding(4.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück", tint = Color.White)
+                }
+            }
+        }
+        return
+    }
+
+    Scaffold(
+        containerColor = Color.Transparent,
+        contentColor = textFarbe(),
+        topBar = {
+            TopAppBar(
+                title = { Text("Video") },
+                colors = leisteFarben(),
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück")
+                    }
+                }
+            )
+        }
+    ) { pad ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(pad)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            when {
+                sucht -> Laedt("Video wird gesucht …")
+                fehlerText != null -> FehlerKarte(fehlerText, null)
+                else -> VideoFlaeche(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+            }
+            Text(
+                Sprecher.titel.takeIf { Sprecher.videoSeite == seite && it.isNotBlank() } ?: Video.titel,
+                style = titelStil(), fontWeight = FontWeight.Bold
+            )
+            if (fehlerText != null) {
+                Button(onClick = { oeffneUrl(ctx, seite) }) { Text("Im Browser öffnen") }
+            } else if (!sucht) {
+                Text(
+                    "Handy quer halten = Vollbild. Verlässt du die Seite, läuft der Ton weiter. " +
+                        "Mit der Home-Taste schwebt das Video als kleines Fenster (Bild-in-Bild) weiter.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Spacer(Modifier.height(untenFrei() + 120.dp))
         }
     }
 }
@@ -8254,6 +10020,7 @@ cat > 'app/src/main/res/xml/dateien.xml' <<'AISNIP_EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="teilen" path="teilen/" />
+    <cache-path name="update" path="update/" />
 </paths>
 AISNIP_EOF
 
