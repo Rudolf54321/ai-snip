@@ -1278,13 +1278,16 @@ object Antworten {
         }
     }
 
-    fun alsGelesen(ctx: Context, key: String): Boolean = try {
-        gelesen[key]?.send() ?: return false
-        gelesen.remove(key)
-        true
-    } catch (e: Exception) {
-        gelesen.remove(key)
-        false
+    fun alsGelesen(ctx: Context, key: String): Boolean {
+        val pi = gelesen[key] ?: return false
+        return try {
+            pi.send()
+            gelesen.remove(key)
+            true
+        } catch (e: Exception) {
+            gelesen.remove(key)
+            false
+        }
     }
 
     private fun zwischenablage(ctx: Context, text: String) {
