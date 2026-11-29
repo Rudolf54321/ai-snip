@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 1.9 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 2.0 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,18 +8,19 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
-## Neu in AI Snip 1.9
+## Neu in AI Snip 2.0
 
-- 🔔 **Stichwort-Alarm & Eilmeldungen:** aufklappbar mit Foto, Überschrift und Anfang des Artikels. Antippen öffnet direkt die Zusammenfassung. Knöpfe „✂ Zusammenfassen“ und „♡ Merken“. Mehrere Treffer gebündelt.
-- 💬 **Bereich „● Neu“:** pro Chat eine helle Karte nur mit dem Ungelesenen (Balken links, Rand, „● 3 neu“). Nach dem Lesen wandert sie in die normale Karte.
-- 🗑 **Nach rechts wischen = Chat samt Bildern löschen** – 5 Sekunden lang mit „Rückgängig“. Erklärt in der Hilfe unter „Datenschutz“.
-- 🖼 **Mehrere Fotos** im Chat werden zuverlässig zugeordnet, doppelte nicht mehr angehängt.
-- 👆 **Foto-Vollbild:** Knöpfe blenden nach 2 Sekunden aus und kommen bei Berührung wieder.
+- 📍 **Regional-Feed:** eigene Feeds für Stadt, Bundesland oder Staat – per Standort oder Eingabe. Oben wählbar (Alle | 📍 Mainz …), rechts ⚙ für die Optionen.
+- 🏷 **Interessen pro Region** (z. B. Verkehr, Polizei, Veranstaltungen) – gezielte Suche, Abzeichen, „Nur meine Interessen“. Auch im Einrichtungs-Assistenten und in der Hilfe.
+- ⟳ **Live-Fortschritt** beim Aktualisieren: „4/34 Quellen“, danach Ergebnis und nicht erreichbare Seiten.
+- 👉 **Feed: nach rechts wischen = ausblenden** (zarter roter Hintergrund, 5 Sekunden „Rückgängig“).
+- 🗑 **Chats:** Tonne oben 1 Sekunde halten = alle Chats löschen (roter Punkt wächst, Vibration, „Rückgängig“). Beim Löschen bleiben Profilbilder erhalten.
+- ✨ Weggewischte Karten gleiten hinaus, die übrigen rücken sichtbar nach.
 AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-1.9
+2.0
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -103,6 +104,8 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <queries>
         <intent>
@@ -1390,6 +1393,7 @@ private fun SchrittNews(auswahl: MutableList<String>) {
         }
     }
     if (auswahl.isNotEmpty()) Text("${auswahl.size} ausgewählt – werden im Hintergrund eingerichtet.", style = MaterialTheme.typography.bodySmall)
+    RegionAssistent()
 }
 
 @Composable
@@ -2239,7 +2243,10 @@ data class FeedArtikel(
     val bild: String = "",
     val herkunft: String = "",
     val herkunftUrl: String = "",
-    val video: Boolean = false
+    val video: Boolean = false,
+    /** Regional-Feed: Id der Region (leer = normaler Feed) und passendes Interesse. */
+    val region: String = "",
+    val interesse: String = ""
 ) {
     val istGoogle: Boolean get() = link.contains("news.google.")
     val anzeige: String get() = herkunft.ifBlank { quelle }
@@ -2269,7 +2276,7 @@ object Bekannt {
 fun sha(s: String): String =
     MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 5) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 6) {
 
     companion object {
         @Volatile
@@ -2309,6 +2316,19 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
             }
             db.execSQL("CREATE TABLE IF NOT EXISTS artikelchat(schluessel TEXT PRIMARY KEY, json TEXT, ts INTEGER)")
         }
+        if (oldVersion < 6) {
+            // 2.0: Artikel ausblenden (wischen) und Regional-Feed
+            for (sql in listOf(
+                "ALTER TABLE feed ADD COLUMN weg INTEGER DEFAULT 0",
+                "ALTER TABLE feed ADD COLUMN region TEXT DEFAULT ''",
+                "ALTER TABLE feed ADD COLUMN interesse TEXT DEFAULT ''"
+            )) {
+                try {
+                    db.execSQL(sql)
+                } catch (_: Exception) {
+                }
+            }
+        }
         if (oldVersion < 4) {
             // Alte Google-News-Einträge ohne echte Quelle aufräumen
             db.execSQL("DELETE FROM feed WHERE link LIKE '%news.google.%' AND (herkunft IS NULL OR herkunft = '')")
@@ -2319,7 +2339,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         db.execSQL("CREATE TABLE IF NOT EXISTS verlauf(id INTEGER PRIMARY KEY AUTOINCREMENT, schluessel TEXT UNIQUE, url TEXT, titel TEXT, quelle TEXT, text TEXT, ts INTEGER)")
         db.execSQL("CREATE TABLE IF NOT EXISTS merk(url TEXT PRIMARY KEY, titel TEXT, quelle TEXT, ts INTEGER, bild TEXT DEFAULT '')")
         db.execSQL("CREATE TABLE IF NOT EXISTS quellen(url TEXT PRIMARY KEY, name TEXT, aktiv INTEGER, fav INTEGER DEFAULT 0)")
-        db.execSQL("CREATE TABLE IF NOT EXISTS feed(link TEXT PRIMARY KEY, titel TEXT, quelle TEXT, beschreibung TEXT, ts INTEGER, gelesen INTEGER DEFAULT 0, bild TEXT DEFAULT '', herkunft TEXT DEFAULT '', herkunft_url TEXT DEFAULT '', video INTEGER DEFAULT 0)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS feed(link TEXT PRIMARY KEY, titel TEXT, quelle TEXT, beschreibung TEXT, ts INTEGER, gelesen INTEGER DEFAULT 0, bild TEXT DEFAULT '', herkunft TEXT DEFAULT '', herkunft_url TEXT DEFAULT '', video INTEGER DEFAULT 0, weg INTEGER DEFAULT 0, region TEXT DEFAULT '', interesse TEXT DEFAULT '')")
     }
 
     fun insertMsg(m: Msg, schluessel: String): Boolean {
@@ -2391,16 +2411,26 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         null
     }
 
-    /** Löscht einen ganzen Chat. Gibt die Bilddateien zurück, die danach gelöscht werden sollen. */
+    /**
+     * Löscht einen ganzen Chat. Gibt die Fotos zurück, die danach gelöscht werden sollen.
+     * Profilbilder bleiben – sie gehören oft auch zu anderen Chats derselben Person.
+     */
     fun chatLoeschen(app: String, chat: String): List<String> {
         val dateien = mutableListOf<String>()
-        readableDatabase.rawQuery("SELECT bild, avatar FROM msg WHERE app = ? AND chat = ?", arrayOf(app, chat)).use { c ->
-            while (c.moveToNext()) {
-                c.getString(0)?.takeIf { it.isNotBlank() }?.let { dateien += it }
-                c.getString(1)?.takeIf { it.isNotBlank() }?.let { dateien += it }
-            }
+        readableDatabase.rawQuery("SELECT bild FROM msg WHERE app = ? AND chat = ?", arrayOf(app, chat)).use { c ->
+            while (c.moveToNext()) c.getString(0)?.takeIf { it.isNotBlank() }?.let { dateien += it }
         }
         writableDatabase.delete("msg", "app = ? AND chat = ?", arrayOf(app, chat))
+        return dateien.distinct()
+    }
+
+    /** Alle Chats löschen (Profilbilder bleiben). Gibt die Fotos zurück. */
+    fun alleChatsLoeschen(): List<String> {
+        val dateien = mutableListOf<String>()
+        readableDatabase.rawQuery("SELECT bild FROM msg WHERE bild IS NOT NULL AND bild != ''", null).use { c ->
+            while (c.moveToNext()) dateien += c.getString(0)
+        }
+        writableDatabase.delete("msg", null, null)
         return dateien.distinct()
     }
 
@@ -2551,23 +2581,39 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
             put("link", a.link); put("titel", a.titel); put("quelle", a.quelle)
             put("beschreibung", a.beschreibung); put("ts", a.ts); put("gelesen", 0); put("bild", a.bild)
             put("herkunft", a.herkunft); put("herkunft_url", a.herkunftUrl); put("video", if (a.video) 1 else 0)
+            put("region", a.region); put("interesse", a.interesse)
         }
         return writableDatabase.insertWithOnConflict("feed", null, cv, SQLiteDatabase.CONFLICT_IGNORE) != -1L
     }
 
-    fun feed(limit: Int = 500): List<FeedArtikel> {
+    /** Sichtbare Artikel (weggewischte nicht). [region] = null: alle, sonst nur diese Region bzw. "" für den normalen Feed. */
+    fun feed(limit: Int = 500, region: String? = null): List<FeedArtikel> {
         val out = mutableListOf<FeedArtikel>()
+        val (wo, args) = if (region == null) "weg = 0" to arrayOf(limit.toString())
+        else "weg = 0 AND IFNULL(region, '') = ?" to arrayOf(region, limit.toString())
         readableDatabase.rawQuery(
-            "SELECT link, titel, quelle, beschreibung, ts, gelesen, bild, herkunft, herkunft_url, video FROM feed ORDER BY ts DESC LIMIT ?", arrayOf(limit.toString())
+            "SELECT link, titel, quelle, beschreibung, ts, gelesen, bild, herkunft, herkunft_url, video, region, interesse FROM feed WHERE $wo ORDER BY ts DESC LIMIT ?",
+            args
         ).use { c ->
             while (c.moveToNext()) {
                 out += FeedArtikel(
                     c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), c.getInt(5) == 1,
-                    c.getString(6) ?: "", c.getString(7) ?: "", c.getString(8) ?: "", c.getInt(9) == 1
+                    c.getString(6) ?: "", c.getString(7) ?: "", c.getString(8) ?: "", c.getInt(9) == 1,
+                    c.getString(10) ?: "", c.getString(11) ?: ""
                 )
             }
         }
         return out
+    }
+
+    /** Wischen im Feed: Artikel ausblenden (bleibt in der Datenbank, damit er beim Aktualisieren nicht wiederkommt). */
+    fun feedAusblenden(link: String, weg: Boolean) {
+        writableDatabase.update("feed", ContentValues().apply { put("weg", if (weg) 1 else 0) }, "link = ?", arrayOf(link))
+    }
+
+    /** Artikel einer gelöschten Region entfernen. */
+    fun regionLoeschen(id: String) {
+        writableDatabase.delete("feed", "region = ?", arrayOf(id))
     }
 
     fun gelesen(link: String) {
@@ -2938,6 +2984,9 @@ object Einst {
     /** News-Überblick aus- oder eingeklappt – bleibt so, bis der Nutzer es ändert. */
     var ueberblickOffen by BoolP("ub_offen", true)
     var chatZfOffen by BoolP("chat_zf_offen", true)
+    /** Regional-Feed: Regionen (JSON) und gewählter Feed ("" = Alle, sonst Region-Id). */
+    var regionen by StrP("regionen", "[]")
+    var feedWahl by StrP("feed_wahl", "")
     /** Höchstens so viele Artikel pro Quelle und Tag im Feed (0 = unbegrenzt). */
     var vielschreiber by IntP("vielschreiber", 15)
     var ausweichAn by BoolP("ausweich", true)
@@ -3234,25 +3283,48 @@ object Feeds {
     suspend fun aktualisieren(ctx: Context): List<FeedArtikel> = withContext(Dispatchers.IO) {
         val db = Db.get(ctx)
         val neu = mutableListOf<FeedArtikel>()
-        // Alle Quellen gleichzeitig (höchstens 6) und mit kurzer Wartezeit:
-        // eine langsame oder tote Seite hält die anderen nicht auf
+        // Aufgaben: alle eigenen Quellen + Regional-Suchen (Region allgemein und je Interesse)
+        class Aufgabe(val name: String, val url: String, val quelle: String, val region: String = "", val interesse: String = "")
+        val aufgaben = db.quellen().filter { it.aktiv }.map { Aufgabe(it.name, it.url, it.name) } +
+            Regionen.alle().flatMap { r ->
+                Regionen.suchen(r).map { (url, i) -> Aufgabe("📍 " + r.name + (if (i.isNotBlank()) " · $i" else ""), url, "📍 " + r.name, r.id, i) }
+            }
+        // Live-Fortschritt (x/y) – springt weiter, sobald eine Quelle fertig ist
+        val zaehler = java.util.concurrent.atomic.AtomicInteger(0)
+        val fehlgeschlagen = java.util.Collections.synchronizedList(mutableListOf<String>())
+        FeedStand.gesamt = aufgaben.size
+        FeedStand.fertig = 0
+        FeedStand.fehler = emptyList()
+        FeedStand.laeuft = true
+        // Alle gleichzeitig (höchstens 6) und mit kurzer Wartezeit: eine langsame Seite hält die anderen nicht auf
         val gleichzeitig = kotlinx.coroutines.sync.Semaphore(6)
-        val ergebnisse = kotlinx.coroutines.coroutineScope {
-            db.quellen().filter { it.aktiv }.map { q ->
-                async {
-                    gleichzeitig.withPermit {
-                        try {
-                            val (_, inhalt) = Net.get(q.url, "E460", geduldig = false)
-                            if (istSitemap(inhalt)) parseSitemap(inhalt, q.name) else parse(inhalt, q.name).second
-                        } catch (e: Exception) {
-                            DevLog.log("E460", "Feed „${q.name}“ nicht lesbar: ${e.message}")
-                            emptyList()
+        val ergebnisse = try {
+            kotlinx.coroutines.coroutineScope {
+                aufgaben.map { q ->
+                    async {
+                        gleichzeitig.withPermit {
+                            try {
+                                val (_, inhalt) = Net.get(q.url, "E460", geduldig = false)
+                                val roh = if (istSitemap(inhalt)) parseSitemap(inhalt, q.quelle) else parse(inhalt, q.quelle).second
+                                if (q.region.isEmpty()) roh else roh.map { it.copy(region = q.region, interesse = q.interesse) }
+                            } catch (e: Exception) {
+                                DevLog.log("E460", "Feed „${q.name}“ nicht lesbar: ${e.message}")
+                                fehlgeschlagen += q.name
+                                emptyList()
+                            } finally {
+                                FeedStand.fertig = zaehler.incrementAndGet()
+                            }
                         }
                     }
-                }
-            }.awaitAll()
+                }.awaitAll()
+            }
+        } finally {
+            FeedStand.fehler = fehlgeschlagen.toList()
+            FeedStand.laeuft = false
         }
         for (artikel in ergebnisse) for (a in artikel) if (db.feedEinfuegen(a)) neu += a
+        FeedStand.neu = neu.size
+        FeedStand.ende = System.currentTimeMillis()
         db.feedAlteLoeschen(System.currentTimeMillis() - Einst.loeschTage * 86_400_000L)
         Einst.letzteAktualisierung = System.currentTimeMillis()
         Live.rev++
@@ -3351,12 +3423,23 @@ object Feeds {
     fun favoriten(ctx: Context): Set<String> = Db.get(ctx).quellen().filter { it.fav }.map { it.name }.toSet()
 
     /** Reihenfolge: Eilmeldungen → neue Favoriten-Artikel (24 h) → Rest, jeweils gemischt. */
-    fun liste(ctx: Context): List<FeedArtikel> {
+    fun liste(ctx: Context, wahl: String = Einst.feedWahl): List<FeedArtikel> {
         val abo = abonniert(ctx)
         val fav = favoriten(ctx)
-        val alle = Db.get(ctx).feed().filter { a ->
-            passt(a) && (!Einst.nurUngelesen || !a.gelesen) &&
-                !(a.istGoogle && a.herkunftUrl.isNotBlank() && domain(a.herkunftUrl) in abo)
+        val region = if (wahl.isNotEmpty()) Regionen.get(wahl) else null
+        val db = Db.get(ctx)
+        val roh = if (region == null) {
+            db.feed(region = "")
+        } else {
+            // Regional: eigene Google-Suchen + Artikel aus deinen Quellen, in denen die Region vorkommt
+            val eigene = db.feed(region = "").filter { (it.titel + " " + it.beschreibung).contains(region.name, ignoreCase = true) }
+            (db.feed(region = region.id) + eigene).distinctBy { it.link }
+                .map { it.copy(interesse = Regionen.interesseIn(region, it)) }
+                .filter { !region.nurInteressen || it.interesse.isNotBlank() }
+        }
+        val alle = roh.filter { a ->
+            (region != null || passt(a)) && (!Einst.nurUngelesen || !a.gelesen) &&
+                !(region == null && a.istGoogle && a.herkunftUrl.isNotBlank() && domain(a.herkunftUrl) in abo)
         }.let { begrenzen(it) }
         val tag = System.currentTimeMillis() - 86_400_000L
         val eil = alle.filter { istEil(it) }.sortedByDescending { it.ts }
@@ -4827,6 +4910,175 @@ object Net {
             Charsets.UTF_8
         }
     }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Region.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Region.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationManager
+import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.Locale
+import kotlin.coroutines.resume
+
+/** Eine Region für den Regional-Feed mit eigenen Interessen. */
+data class Region(
+    val id: String,
+    val name: String,
+    val interessen: List<String> = emptyList(),
+    val nurInteressen: Boolean = false
+)
+
+object Regionen {
+    /** Vorschläge für Interessen (Assistent und Optionen). */
+    val VORSCHLAEGE = listOf(
+        "Verkehr", "Polizei", "Feuerwehr", "Veranstaltungen", "Politik", "Wirtschaft",
+        "Sport", "Wetter", "Wohnen", "Schule", "Kultur", "Gesundheit"
+    )
+
+    private val SYMBOLE = mapOf(
+        "verkehr" to "🚗", "polizei" to "🚓", "feuerwehr" to "🚒", "veranstaltung" to "🎉", "politik" to "🏛",
+        "wirtschaft" to "💼", "sport" to "⚽", "wetter" to "🌦", "wohn" to "🏠", "schule" to "🏫",
+        "kultur" to "🎭", "gesundheit" to "🩺", "bau" to "🏗", "job" to "💼"
+    )
+
+    fun symbol(interesse: String): String =
+        SYMBOLE.entries.firstOrNull { interesse.lowercase().contains(it.key) }?.value ?: "🏷"
+
+    fun alle(): List<Region> = try {
+        val a = JSONArray(Einst.regionen.ifBlank { "[]" })
+        (0 until a.length()).map { i ->
+            val o = a.getJSONObject(i)
+            val ia = o.optJSONArray("interessen") ?: JSONArray()
+            Region(
+                o.getString("id"), o.getString("name"),
+                (0 until ia.length()).map { ia.getString(it) },
+                o.optBoolean("nur", false)
+            )
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    private fun speichern(liste: List<Region>) {
+        val a = JSONArray()
+        liste.forEach { r ->
+            a.put(
+                JSONObject().put("id", r.id).put("name", r.name)
+                    .put("interessen", JSONArray(r.interessen)).put("nur", r.nurInteressen)
+            )
+        }
+        Einst.regionen = a.toString()
+    }
+
+    fun get(id: String): Region? = alle().firstOrNull { it.id == id }
+
+    fun hinzufuegen(name: String, interessen: List<String> = emptyList()): Region {
+        val sauber = name.trim()
+        alle().firstOrNull { it.name.equals(sauber, ignoreCase = true) }?.let { return it }
+        val r = Region("r" + System.currentTimeMillis().toString(36), sauber, interessen)
+        speichern(alle() + r)
+        return r
+    }
+
+    fun aendern(r: Region) = speichern(alle().map { if (it.id == r.id) r else it })
+
+    fun loeschen(ctx: Context, id: String) {
+        speichern(alle().filter { it.id != id })
+        Db.get(ctx).regionLoeschen(id)
+        if (Einst.feedWahl == id) Einst.feedWahl = ""
+    }
+
+    fun verschieben(id: String, richtung: Int) {
+        val l = alle().toMutableList()
+        val i = l.indexOfFirst { it.id == id }
+        val j = i + richtung
+        if (i < 0 || j !in l.indices) return
+        val x = l[i]
+        l[i] = l[j]
+        l[j] = x
+        speichern(l)
+    }
+
+    /** Google-News-Suchen für eine Region: allgemein + je Interesse. (Adresse, Interesse) */
+    fun suchen(r: Region): List<Pair<String, String>> {
+        fun url(q: String) = "https://news.google.com/rss/search?q=" + URLEncoder.encode("$q when:3d", "UTF-8") + "&hl=de&gl=DE&ceid=DE:de"
+        val ort = "\"${r.name}\""
+        val allgemein = if (r.nurInteressen && r.interessen.isNotEmpty()) emptyList() else listOf(url(ort) to "")
+        return allgemein + r.interessen.map { url("$ort $it") to it }
+    }
+
+    /** Welches Interesse passt zu einem Artikel (Text enthält das Wort)? */
+    fun interesseIn(r: Region, a: FeedArtikel): String =
+        a.interesse.ifBlank { r.interessen.firstOrNull { (a.titel + " " + a.beschreibung).contains(it, ignoreCase = true) } ?: "" }
+
+    fun hatStandortRecht(ctx: Context) =
+        ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /** Ort des Handys (Stadt, sonst Kreis/Bundesland). Braucht die Standort-Erlaubnis. */
+    @SuppressLint("MissingPermission")
+    suspend fun ortVomStandort(ctx: Context): String? {
+        if (!hatStandortRecht(ctx)) return null
+        val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val ort: Location? = withContext(Dispatchers.Main) {
+            val bekannt = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER, LocationManager.GPS_PROVIDER)
+                .mapNotNull { p -> try { lm.getLastKnownLocation(p) } catch (_: Exception) { null } }
+                .maxByOrNull { it.time }
+            bekannt ?: withTimeoutOrNull(15_000) {
+                suspendCancellableCoroutine<Location?> { fort ->
+                    try {
+                        lm.getCurrentLocation(LocationManager.NETWORK_PROVIDER, null, ContextCompat.getMainExecutor(ctx)) { l ->
+                            if (fort.isActive) fort.resume(l)
+                        }
+                    } catch (_: Exception) {
+                        if (fort.isActive) fort.resume(null)
+                    }
+                }
+            }
+        }
+        if (ort == null) return null
+        return withContext(Dispatchers.IO) {
+            try {
+                @Suppress("DEPRECATION")
+                val a = Geocoder(ctx, Locale.GERMANY).getFromLocation(ort.latitude, ort.longitude, 1)?.firstOrNull()
+                a?.locality ?: a?.subAdminArea ?: a?.adminArea
+            } catch (e: Exception) {
+                DevLog.log("E470", "Ort konnte nicht bestimmt werden", e)
+                null
+            }
+        }
+    }
+}
+
+/** Live-Fortschritt beim Aktualisieren des Feeds. */
+object FeedStand {
+    var laeuft by mutableStateOf(false)
+    var fertig by mutableIntStateOf(0)
+    var gesamt by mutableIntStateOf(0)
+    var neu by mutableIntStateOf(0)
+    var fehler by mutableStateOf(listOf<String>())
+    /** Zeitpunkt des Endes (für die kurze Erfolgsmeldung). */
+    var ende by mutableLongStateOf(0L)
 }
 AISNIP_EOF
 
@@ -6568,9 +6820,11 @@ fun TabGeruest(
     oeffneEinst: () -> Unit,
     aktionen: @Composable RowScope.() -> Unit = {},
     leisteZeigen: Boolean = true,
+    hinweis: androidx.compose.material3.SnackbarHostState? = null,
     inhalt: @Composable (PaddingValues) -> Unit
 ) {
     Scaffold(
+        snackbarHost = { if (hinweis != null) androidx.compose.material3.SnackbarHost(hinweis) },
         containerColor = Color.Transparent,
         contentColor = textFarbe(),
         contentWindowInsets = WindowInsets.statusBars,
@@ -8501,7 +8755,8 @@ val HILFE = listOf(
         "Zeitraum wählen (Letzte X, Heute, Seit letztem Mal) und „Zusammenfassen“ tippen. Zusammengefasst werden nur ungelesene Nachrichten – immer kurz. Danach gelten sie als gelesen.",
         "Gibt es nichts Neues, erscheint „Keine neuen Nachrichten“ – mit „Trotzdem alles zusammenfassen“ geht es dann doch.",
         "Oben im Bereich „● Neu“ steht pro Chat eine helle Karte nur mit den ungelesenen Nachrichten (Balken links, „● 3 neu“). Aufklappen = gelesen; beim Zuklappen wandert sie in die normale Karte des Chats. „Alle als gelesen“ setzt alles auf einmal zurück.",
-        "Chat nach rechts wischen = Chat samt Fotos und Profilbild löschen. 5 Sekunden lang kannst du das mit „Rückgängig“ zurücknehmen.",
+        "Chat nach rechts wischen = Chat samt Fotos löschen (Profilbilder bleiben). Die Karten darunter rücken nach. 5 Sekunden lang kannst du das mit „Rückgängig“ zurücknehmen.",
+        "🗑 oben 1 Sekunde gedrückt halten = alle Chats auf einmal löschen: Die Tonne wird rot, ein roter Punkt wächst, dann vibriert das Handy. Auch hier gibt es 5 Sekunden „Rückgängig“. Ein kurzer Tipp zeigt nur den Hinweis.",
         "Der Zähler am Symbol „Chats“ zeigt, wie viele Nachrichten neu sind.",
         "Fotos aus Chats siehst du schon auf der zugeklappten Karte – antippen vergrößert sie.",
         "In einer Neu-Karte fasst „Neue Nachrichten zusammenfassen“ nur das Ungelesene zusammen, in der normalen Karte „Diesen Chat zusammenfassen“ den ganzen Chat. Die Zusammenfassung oben lässt sich mit dem Pfeil einklappen.",
@@ -8514,7 +8769,8 @@ val HILFE = listOf(
     ),
     "Reiter „News“" to listOf(
         "Über ✏️ Quellen hinzufügen: einfach die Adresse eingeben (z. B. welt.de, epochtimes.de) oder einen Vorschlag antippen. Der Feed wird automatisch gefunden.",
-        "Mit ⟳ aktualisieren. Ein Tipp auf Foto oder Überschrift fasst den Artikel zusammen. Oben rechts an jeder Karte: ♡ = Merken, ⇥ = im Browser öffnen.",
+        "Mit ⟳ aktualisieren – „⟳ 4/34 Quellen“ zeigt live den Fortschritt, danach kurz das Ergebnis und welche Seiten nicht erreichbar waren (antippen). Ein Tipp auf Foto oder Überschrift fasst den Artikel zusammen. Oben rechts an jeder Karte: ♡ = Merken, ⇥ = im Browser öffnen.",
+        "Artikel nach rechts wischen = ausblenden (kommt auch beim Aktualisieren nicht wieder). 5 Sekunden lang geht „Rückgängig“.",
         "„Überblick über die Schlagzeilen“ fasst alle ungelesenen Meldungen günstig in einem Text zusammen.",
         "Filter: nur bestimmte Themen zeigen oder Themen ausblenden (Wörter mit Komma trennen).",
         "Reihenfolge im Feed: 🔴 Eilmeldungen ganz oben, dann neue Artikel deiner ★ Favoriten, dann alle übrigen – gemischt, höchstens 2 Artikel einer Quelle hintereinander.",
@@ -8613,6 +8869,14 @@ val HILFE = listOf(
         "Statusleiste zweimal herunterziehen → Stift → Kachel „AI Snip“ in die aktiven Kacheln ziehen.",
         "Ein Tippen fasst die Chats sofort mit deinem Standard-Profil zusammen."
     ),
+    "Regional-Feed" to listOf(
+        "Im Reiter News oben rechts auf ⚙ tippen. Dort „📍 Mein Standort“ wählen oder eine Stadt, ein Bundesland oder einen Staat eintippen (z. B. Mainz, Bayern, Österreich).",
+        "Jede Region bekommt oben einen eigenen Reiter: „Alle“ | „📍 Mainz“ | … Mehrere Regionen sind möglich, mit ↑ ↓ sortieren, mit 🗑 löschen.",
+        "Interessen (z. B. Verkehr, Polizei, Veranstaltungen oder eigene wie „Fastnacht“) gelten nur für diesen Regional-Feed: AI Snip sucht gezielt danach, passende Artikel bekommen ein Abzeichen (z. B. 🚗 Verkehr).",
+        "„Nur meine Interessen zeigen“ blendet in dieser Region alles andere aus.",
+        "Die Meldungen kommen über Google News plus Artikel aus deinen eigenen Quellen, in denen die Region vorkommt. Google-Artikel öffnen sich im Browser – mit „+ … abonnieren“ kommen sie künftig direkt mit Zusammenfassung.",
+        "Unten in den Optionen führt „Weitere Feed-Einstellungen →“ zu Quellen, Filtern, Vielschreibern und Stichwort-Alarm."
+    ),
     "Stichwort-Alarm" to listOf(
         "Unter News → ✏️ einschalten und Stichwörter eintragen (z. B. Rente, Heizung, Nvidia).",
         "AI Snip prüft etwa stündlich und meldet neue passende Artikel. Das kostet keine KI-Gebühren.",
@@ -8622,7 +8886,9 @@ val HILFE = listOf(
     "Datenschutz" to listOf(
         "Alle gesammelten Nachrichten, Fotos und Profilbilder liegen nur auf deinem Handy – AI Snip hat keinen eigenen Server.",
         "Nur wenn du zusammenfassen lässt, gehen die Texte (und auf Wunsch Fotos) an den gewählten KI-Anbieter.",
-        "Chat nach rechts wischen: Alle Nachrichten dieses Chats und alle dazu zwischengespeicherten Bilder (Fotos und Profilbild) werden sofort vom Handy gelöscht. Nach 5 Sekunden ist das endgültig – vorher geht „Rückgängig“.",
+        "Chat nach rechts wischen: Alle Nachrichten dieses Chats und die Fotos daraus werden sofort vom Handy gelöscht. Profilbilder bleiben erhalten, weil sie auch zu anderen Chats derselben Person gehören können – sie werden nach der eingestellten Anzahl Tage automatisch gelöscht. Nach 5 Sekunden ist das endgültig – vorher geht „Rückgängig“.",
+        "🗑 oben im Reiter Chats 1 Sekunde gedrückt halten löscht alle Chats und Fotos auf einmal (Profilbilder bleiben).",
+        "Regional-Feed mit „Mein Standort“: Der ungefähre Standort wird nur einmal zum Ermitteln des Ortsnamens genutzt und nicht gespeichert oder gesendet – gesucht wird nur mit dem Ortsnamen.",
         "Ältere Nachrichten und Bilder löscht AI Snip automatisch nach der eingestellten Anzahl Tage.",
         "Einstellungen → Über → „Alle Daten löschen“ entfernt alles auf einmal. API-Keys landen nie in Sicherungen oder Fehlerberichten."
     ),
@@ -8675,7 +8941,8 @@ private val SCHNELLFRAGEN = listOf(
     "Wie richte ich einen Ausweich-Anbieter ein?" to "Ausweich-Anbieter",
     "Wie bekomme ich eine schönere Stimme?" to "KI-Stimme",
     "Wie installiere ich weitere Stimmen?" to "Weitere Handy-Stimmen installieren",
-    "Wie lösche ich einen Chat samt Bildern?" to "Datenschutz"
+    "Wie lösche ich einen Chat samt Bildern?" to "Datenschutz",
+    "Wie richte ich meinen Regional-Feed ein?" to "Regional-Feed"
 )
 
 /** Gesamter Hilfetext – Grundlage für „KI fragen“. */
@@ -9108,6 +9375,7 @@ fun FeedKarte(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (eil) Abzeichen("EIL", Color(0xFFD32F2F))
             if (a.video) Abzeichen("▶ Video", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
+            if (a.interesse.isNotBlank()) Abzeichen(Regionen.symbol(a.interesse) + " " + a.interesse, MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.onTertiary)
             QuellenLogo(a.logoLink)
             if (quer) {
                 // Schmale Spalte: Quelle und Zeit in zwei Zeilen
@@ -9238,7 +9506,13 @@ fun NewsScreen(
     val rev = Live.rev + Einst.rev
     val db = Db.get(ctx)
     val quellen = remember(rev) { db.quellen() }
-    val artikel = remember(rev) { Feeds.liste(ctx) }
+    val wahl = Einst.feedWahl
+    // Weggewischte Artikel: 5 Sekunden „Rückgängig“, dann ausgeblendet
+    var weggewischt by remember { mutableStateOf(setOf<String>()) }
+    val hinweis = remember { androidx.compose.material3.SnackbarHostState() }
+    val artikelAlle = remember(rev, wahl) { Feeds.liste(ctx, wahl) }
+    val artikel = artikelAlle.filter { it.link !in weggewischt }
+    var optionenOffen by remember { mutableStateOf(false) }
     val favoriten = remember(rev) { Feeds.favoriten(ctx) }
     var neueOben by remember { mutableIntStateOf(0) }
     LaunchedEffect(artikel) {
@@ -9310,10 +9584,28 @@ fun NewsScreen(
         }
     }
 
+    fun ausblenden(a: FeedArtikel) {
+        weggewischt = weggewischt + a.link
+        scope.launch {
+            hinweis.currentSnackbarData?.dismiss()
+            val r = kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                hinweis.showSnackbar("Artikel ausgeblendet", actionLabel = "Rückgängig", duration = androidx.compose.material3.SnackbarDuration.Indefinite)
+            }
+            if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                weggewischt = weggewischt - a.link
+            } else {
+                db.feedAusblenden(a.link, true)
+                Live.rev++
+                weggewischt = weggewischt - a.link
+            }
+        }
+    }
+
     TabGeruest(
-        titel = "News",
+        titel = if (wahl.isEmpty()) "News" else "📍 " + (Regionen.get(wahl)?.name ?: "News"),
         oeffneEinst = { oeffne("einstellungen") },
         leisteZeigen = !leisteWeg,
+        hinweis = hinweis,
         aktionen = {
             IconButton(onClick = { oeffne("quellen") }) { Icon(Icons.Default.Edit, contentDescription = "Quellen") }
             IconButton(onClick = { neuLaden() }, enabled = !laedt) { Icon(Icons.Default.Refresh, contentDescription = "Aktualisieren") }
@@ -9336,7 +9628,17 @@ fun NewsScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 val voll: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
-                if (quellen.isEmpty()) {
+                // Feed-Auswahl: Alle | 📍 Regionen | ⚙ Optionen
+                item(span = voll, key = "feedwahl") {
+                    FeedWahlLeiste(optionenOffen) { optionenOffen = !optionenOffen }
+                }
+                if (optionenOffen) item(span = voll, key = "regionoptionen") {
+                    RegionOptionen(
+                        weitere = { oeffne("quellen") },
+                        geaendert = { neuLaden() }
+                    )
+                }
+                if (quellen.isEmpty() && wahl.isEmpty()) {
                     item(span = voll) {
                         Karte("Noch keine Quellen") {
                             Text("Füge Nachrichtenseiten wie Welt, Tagesschau oder Epoch Times hinzu. Ihre neuen Artikel erscheinen dann hier.")
@@ -9396,13 +9698,24 @@ fun NewsScreen(
                     )
                 }
 
-                if (quellen.isNotEmpty() && artikel.isEmpty() && !laedt) item(span = voll) {
-                    Karte { Text("Keine Artikel. Zum Aktualisieren nach unten ziehen oder die Filter prüfen.") }
+                if ((quellen.isNotEmpty() || wahl.isNotEmpty()) && artikel.isEmpty() && !laedt) item(span = voll) {
+                    Karte {
+                        Text(
+                            if (wahl.isNotEmpty()) "Noch keine Meldungen für diese Region. Zum Aktualisieren nach unten ziehen – oder in den Optionen (⚙) Interessen anpassen."
+                            else "Keine Artikel. Zum Aktualisieren nach unten ziehen oder die Filter prüfen."
+                        )
+                    }
                 }
 
-                items(artikel, key = { it.link }) { a -> FeedKarte(a, fmt, zeigeArtikel, favoriten, quer, kartenHoehe) }
+                items(artikel, key = { it.link }) { a ->
+                    WischWeg(onWeg = { ausblenden(a) }, text = "Ausblenden", deckkraft = 0.3f, modifier = Modifier.animateItem()) {
+                        FeedKarte(a, fmt, zeigeArtikel, favoriten, quer, kartenHoehe)
+                    }
+                }
             }
             }
+            // Live-Fortschritt „⟳ 4/34 Quellen“ und kurzes Ergebnis
+            FeedFortschritt(Modifier.align(Alignment.TopCenter).padding(top = 56.dp))
             if (neueOben > 0 && gridState.firstVisibleItemIndex > 0) {
                 val hoch: () -> Unit = {
                     neueOben = 0
@@ -9818,6 +10131,359 @@ fun VerlaufScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberL
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiRegion.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiRegion.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.Manifest
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** Feed-Auswahl oben: Alle | 📍 Region … und rechts ⚙ für die Optionen. */
+@Composable
+fun FeedWahlLeiste(optionenOffen: Boolean, umschalten: () -> Unit) {
+    val regionen = Regionen.alle()
+    val wahl = Einst.feedWahl
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(start = 8.dp)) {
+        Row(
+            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilterChip(selected = wahl.isEmpty(), onClick = { Einst.feedWahl = "" }, label = { Text("Alle") })
+            regionen.forEach { r ->
+                FilterChip(selected = wahl == r.id, onClick = { Einst.feedWahl = r.id }, label = { Text("📍 " + r.name) })
+            }
+            if (regionen.isEmpty()) {
+                FilterChip(selected = false, onClick = umschalten, label = { Text("📍 + Region") })
+            }
+        }
+        IconButton(onClick = umschalten) {
+            Icon(
+                if (optionenOffen) Icons.Default.KeyboardArrowUp else Icons.Default.Settings,
+                contentDescription = if (optionenOffen) "Optionen schließen" else "Regional-Feed einrichten"
+            )
+        }
+    }
+}
+
+/** Optionen des Regional-Feeds: Regionen anlegen (Standort oder Eingabe), Interessen, sortieren, löschen. */
+@Composable
+fun RegionOptionen(weitere: () -> Unit, geaendert: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var eingabe by remember { mutableStateOf("") }
+    var sucht by remember { mutableStateOf(false) }
+    var neuesInteresse by remember { mutableStateOf("") }
+    var loeschFrage by remember { mutableStateOf<Region?>(null) }
+    val regionen = Regionen.alle()
+    val aktiv = Regionen.get(Einst.feedWahl)
+
+    fun anlegen(name: String) {
+        if (name.isBlank()) return
+        val r = Regionen.hinzufuegen(name)
+        Einst.feedWahl = r.id
+        eingabe = ""
+        geaendert()
+    }
+
+    fun standort() {
+        scope.launch {
+            sucht = true
+            val ort = Regionen.ortVomStandort(ctx)
+            sucht = false
+            if (ort != null) anlegen(ort)
+            else Toast.makeText(ctx, "Standort nicht ermittelbar – bitte den Ort eintippen", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val erlaubnis = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) standort() else Toast.makeText(ctx, "Ohne Standort-Erlaubnis bitte den Ort eintippen", Toast.LENGTH_LONG).show()
+    }
+
+    Karte("📍 Regional-Feed") {
+        Text(
+            "Lege Regionen an – per Standort oder als Stadt, Bundesland oder Staat. Jede Region bekommt oben einen eigenen Feed.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        OutlinedButton(
+            onClick = { if (Regionen.hatStandortRecht(ctx)) standort() else erlaubnis.launch(Manifest.permission.ACCESS_COARSE_LOCATION) },
+            enabled = !sucht
+        ) { Text(if (sucht) "Standort wird ermittelt …" else "📍 Mein Standort") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = eingabe, onValueChange = { eingabe = it },
+                label = { Text("Stadt, Bundesland oder Staat") },
+                singleLine = true, modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = { anlegen(eingabe) }, enabled = eingabe.isNotBlank()) { Text("Hinzufügen") }
+        }
+
+        if (regionen.isNotEmpty()) {
+            HorizontalDivider()
+            Text("Deine Regionen", style = MaterialTheme.typography.labelLarge)
+            regionen.forEachIndexed { i, r ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        (if (r.id == Einst.feedWahl) "● " else "") + r.name,
+                        modifier = Modifier.weight(1f).clickable { Einst.feedWahl = r.id }
+                    )
+                    IconButton(onClick = { Regionen.verschieben(r.id, -1) }, enabled = i > 0) {
+                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Nach oben")
+                    }
+                    IconButton(onClick = { Regionen.verschieben(r.id, 1) }, enabled = i < regionen.lastIndex) {
+                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Nach unten")
+                    }
+                    IconButton(onClick = { loeschFrage = r }) { Icon(Icons.Default.Delete, contentDescription = "Region löschen") }
+                }
+            }
+        }
+
+        // Interessen der gewählten Region (gelten nur im Regional-Feed)
+        if (aktiv != null) {
+            HorizontalDivider()
+            var name by remember(aktiv.id) { mutableStateOf(aktiv.name) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it },
+                    label = { Text("Name der Region") }, singleLine = true, modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        Regionen.aendern(aktiv.copy(name = name.trim()))
+                        geaendert()
+                    },
+                    enabled = name.isNotBlank() && name.trim() != aktiv.name
+                ) { Text("Umbenennen") }
+            }
+            Text("Interessen für „${aktiv.name}“", style = MaterialTheme.typography.labelLarge)
+            Text("Nur für diesen Regional-Feed: AI Snip sucht gezielt danach und markiert passende Artikel.", style = MaterialTheme.typography.bodySmall)
+            Umbruch(6.dp) {
+                (Regionen.VORSCHLAEGE + aktiv.interessen).distinct().forEach { w ->
+                    val an = w in aktiv.interessen
+                    FilterChip(
+                        selected = an,
+                        onClick = {
+                            Regionen.aendern(aktiv.copy(interessen = if (an) aktiv.interessen - w else aktiv.interessen + w))
+                            geaendert()
+                        },
+                        label = { Text(Regionen.symbol(w) + " " + w) }
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = neuesInteresse, onValueChange = { neuesInteresse = it },
+                    label = { Text("Eigenes Interesse, z. B. Fastnacht") }, singleLine = true, modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        val w = neuesInteresse.trim()
+                        if (w.isNotEmpty() && w !in aktiv.interessen) {
+                            Regionen.aendern(aktiv.copy(interessen = aktiv.interessen + w))
+                            geaendert()
+                        }
+                        neuesInteresse = ""
+                    },
+                    enabled = neuesInteresse.isNotBlank()
+                ) { Text("Dazu") }
+            }
+            Schalter("Nur meine Interessen zeigen", aktiv.nurInteressen) {
+                Regionen.aendern(aktiv.copy(nurInteressen = it))
+                geaendert()
+            }
+        }
+
+        HorizontalDivider()
+        TextButton(onClick = weitere) { Text("Weitere Feed-Einstellungen →") }
+    }
+
+    val lf = loeschFrage
+    if (lf != null) {
+        AlertDialog(
+            onDismissRequest = { loeschFrage = null },
+            title = { Text("„${lf.name}“ löschen?") },
+            text = { Text("Die Region und ihre Meldungen werden entfernt.") },
+            confirmButton = {
+                Button(onClick = {
+                    Regionen.loeschen(ctx, lf.id)
+                    loeschFrage = null
+                    Live.rev++
+                }) { Text("Löschen") }
+            },
+            dismissButton = { TextButton(onClick = { loeschFrage = null }) { Text("Abbrechen") } }
+        )
+    }
+}
+
+/** „⟳ 4/34 Quellen“ während des Aktualisierens, danach kurz das Ergebnis. */
+@Composable
+fun FeedFortschritt(modifier: Modifier = Modifier) {
+    var ergebnisZeigen by remember { mutableStateOf(false) }
+    var liste by remember { mutableStateOf(false) }
+    val ende = FeedStand.ende
+    LaunchedEffect(ende) {
+        if (ende == 0L) return@LaunchedEffect
+        ergebnisZeigen = true
+        delay(if (FeedStand.fehler.isEmpty()) 3_000 else 6_000)
+        ergebnisZeigen = false
+    }
+    AnimatedVisibility(FeedStand.laeuft || ergebnisZeigen, modifier = modifier, enter = fadeIn(), exit = fadeOut()) {
+        Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            shape = RoundedCornerShape(16.dp),
+            shadowElevation = 4.dp
+        ) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp).width(230.dp)) {
+                if (FeedStand.laeuft) {
+                    Text("⟳ ${FeedStand.fertig}/${FeedStand.gesamt} Quellen", style = MaterialTheme.typography.labelLarge)
+                    LinearProgressIndicator(
+                        progress = { if (FeedStand.gesamt > 0) FeedStand.fertig.toFloat() / FeedStand.gesamt else 0f },
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                    )
+                } else {
+                    Text(
+                        "✓ ${FeedStand.gesamt} Quellen · ${FeedStand.neu} neue Artikel",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    if (FeedStand.fehler.isNotEmpty()) {
+                        Text(
+                            "${FeedStand.fehler.size} nicht erreichbar – antippen",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.clickable { liste = true }
+                        )
+                    }
+                }
+            }
+        }
+    }
+    if (liste) {
+        AlertDialog(
+            onDismissRequest = { liste = false },
+            title = { Text("Nicht erreichbar") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FeedStand.fehler.forEach { Text("• $it") }
+                    Text("Meist liegt es an der Seite selbst. Beim nächsten Aktualisieren wird es erneut versucht.", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { TextButton(onClick = { liste = false }) { Text("OK") } }
+        )
+    }
+}
+
+/** Einrichtungs-Assistent: Region per Standort oder Eingabe, dazu Interessen antippen. Überspringbar. */
+@Composable
+fun RegionAssistent() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var eingabe by remember { mutableStateOf("") }
+    var sucht by remember { mutableStateOf(false) }
+    val region = Regionen.alle().firstOrNull()
+
+    fun anlegen(name: String) {
+        if (name.isBlank()) return
+        Einst.feedWahl = ""
+        Regionen.hinzufuegen(name)
+        eingabe = ""
+    }
+
+    fun standort() {
+        scope.launch {
+            sucht = true
+            val ort = Regionen.ortVomStandort(ctx)
+            sucht = false
+            if (ort != null) anlegen(ort)
+            else Toast.makeText(ctx, "Standort nicht ermittelbar – bitte den Ort eintippen", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val erlaubnis = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) standort()
+    }
+
+    Karte("📍 Deine Region (optional)") {
+        Text(
+            "Ein eigener Feed mit Meldungen aus deiner Stadt oder deinem Bundesland. Kannst du auch überspringen.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        if (region == null) {
+            OutlinedButton(
+                onClick = { if (Regionen.hatStandortRecht(ctx)) standort() else erlaubnis.launch(Manifest.permission.ACCESS_COARSE_LOCATION) },
+                enabled = !sucht
+            ) { Text(if (sucht) "Standort wird ermittelt …" else "📍 Mein Standort") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = eingabe, onValueChange = { eingabe = it },
+                    label = { Text("Stadt, Bundesland oder Staat") }, singleLine = true, modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { anlegen(eingabe) }, enabled = eingabe.isNotBlank()) { Text("OK") }
+            }
+        } else {
+            Text("✅ Region: ${region.name}", color = MaterialTheme.colorScheme.primary)
+            Text("Was interessiert dich dort?", style = MaterialTheme.typography.labelLarge)
+            Umbruch(6.dp) {
+                Regionen.VORSCHLAEGE.forEach { w ->
+                    val an = w in region.interessen
+                    FilterChip(
+                        selected = an,
+                        onClick = { Regionen.aendern(region.copy(interessen = if (an) region.interessen - w else region.interessen + w)) },
+                        label = { Text(Regionen.symbol(w) + " " + w) }
+                    )
+                }
+            }
+            Text("Mehr Regionen und Einstellungen später im News-Reiter über ⚙.", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiStart.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiStart.kt' <<'AISNIP_EOF'
 @file:OptIn(ExperimentalMaterial3Api::class)
@@ -9923,7 +10589,7 @@ fun StartScreen(
     var laeuft by remember { mutableStateOf(false) }
     // Letzte Gesamt-Zusammenfassung bleibt sichtbar (aus dem Speicher)
     var ergebnis by remember {
-        mutableStateOf(Einst.standard()?.let { Einst.cache(it.id) }?.let { Ergebnis(it.second, 0, 0, 0.0, true, 0) })
+        mutableStateOf(Einst.standard()?.let { Einst.cache(it.id) }?.takeIf { it.second.isNotBlank() }?.let { Ergebnis(it.second, 0, 0, 0.0, true, 0) })
     }
     var fehler by remember { mutableStateOf<String?>(null) }
     var keineNeuen by remember { mutableStateOf(false) }
@@ -9966,6 +10632,34 @@ fun StartScreen(
         }
     }
 
+    /** 🗑 gehalten: alle Chats ausblenden, 5 Sekunden „Rückgängig“, dann endgültig löschen (Profilbilder bleiben). */
+    fun alleLoeschen() {
+        val alle = nachrichten.map { "${it.app} · ${it.chat}" }.toSet()
+        if (alle.isEmpty()) return
+        weg = weg + alle
+        val altesErgebnis = ergebnis
+        ergebnis = null
+        scope.launch {
+            hinweis.currentSnackbarData?.dismiss()
+            val r = kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                hinweis.showSnackbar("Alle Chats gelöscht", actionLabel = "Rückgängig", duration = SnackbarDuration.Indefinite)
+            }
+            if (r == SnackbarResult.ActionPerformed) {
+                weg = weg - alle
+                ergebnis = altesErgebnis
+            } else {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    Db.get(ctx).alleChatsLoeschen().forEach { java.io.File(it).delete() }
+                }
+                Einst.standard()?.let { Einst.setCache(it.id, "", "") }
+                ChatZustand.offen.clear()
+                ChatZustand.vorher.clear()
+                weg = weg - alle
+                Live.rev++
+            }
+        }
+    }
+
     LaunchedEffect(schnell) {
         if (schnell) {
             val p = Einst.standard()
@@ -9985,6 +10679,12 @@ fun StartScreen(
                     title = { Text("AI Snip – Chats") },
                     colors = leisteFarben(),
                     actions = {
+                        if (nachrichten.isNotEmpty()) {
+                            HalteTonne(
+                                onLoeschen = { alleLoeschen() },
+                                onTipp = { scope.launch { hinweis.showSnackbar("Zum Löschen aller Chats die 🗑 1 Sekunde gedrückt halten") } }
+                            )
+                        }
                         IconButton(onClick = { oeffne("einstellungen") }) {
                             Icon(Icons.Default.Settings, contentDescription = "Einstellungen")
                         }
@@ -10178,7 +10878,7 @@ fun StartScreen(
                 }
             }
             neuTeil.forEach { (k, l) ->
-                item(key = "neu:$k") { WischLoeschen(onLoeschen = { loeschen(k, l) }) { ChatKarte(k, l, fmt, neuKarte = true) } }
+                item(key = "neu:$k") { WischWeg(onWeg = { loeschen(k, l) }, text = "Chat & Fotos löschen", modifier = Modifier.animateItem()) { ChatKarte(k, l, fmt, neuKarte = true) } }
             }
             item(key = "kopf_alt") {
                 Text(
@@ -10190,10 +10890,10 @@ fun StartScreen(
             if (nachrichten.isEmpty()) item {
                 Karte { Text("Noch keine Nachrichten. Sie erscheinen, sobald neue Benachrichtigungen eintreffen.") }
             } else item(key = "tipp_wisch") {
-                Text("Tipp: Chat nach rechts wischen = Chat samt Bildern löschen.", style = MaterialTheme.typography.bodySmall)
+                Text("Tipp: Chat nach rechts wischen = Chat samt Fotos löschen (Profilbilder bleiben). 🗑 oben 1 Sekunde halten = alle Chats löschen.", style = MaterialTheme.typography.bodySmall)
             }
             altTeil.forEach { (k, l) ->
-                item(key = k) { WischLoeschen(onLoeschen = { loeschen(k, l) }) { ChatKarte(k, l, fmt) } }
+                item(key = k) { WischWeg(onWeg = { loeschen(k, l) }, text = "Chat & Fotos löschen", modifier = Modifier.animateItem()) { ChatKarte(k, l, fmt) } }
             }
         }
     }
@@ -10482,36 +11182,6 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat, neuKa
     }
     val g = gross
     if (g != null) BildVollbild(File(g).toURI().toString(), neueste.chat) { gross = null }
-}
-
-/** Nach rechts wischen = löschen (mit roter Fläche dahinter). */
-@Composable
-fun WischLoeschen(onLoeschen: () -> Unit, inhalt: @Composable () -> Unit) {
-    val zustand = rememberSwipeToDismissBoxState(confirmValueChange = { wert ->
-        if (wert == SwipeToDismissBoxValue.StartToEnd) {
-            onLoeschen()
-            true
-        } else false
-    })
-    SwipeToDismissBox(
-        state = zustand,
-        enableDismissFromStartToEnd = true,
-        enableDismissFromEndToStart = false,
-        backgroundContent = {
-            Row(
-                Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFFC62828))
-                    .padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Default.Delete, contentDescription = null, tint = Color.White)
-                Spacer(Modifier.width(10.dp))
-                Text("Chat & Bilder löschen", color = Color.White, fontWeight = FontWeight.Bold)
-            }
-        }
-    ) { inhalt() }
 }
 AISNIP_EOF
 
@@ -11045,6 +11715,165 @@ fun VideoAnsicht(seite: String, onBack: () -> Unit) {
             }
             Spacer(Modifier.height(untenFrei() + 120.dp))
         }
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Wischen.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Wischen.kt' <<'AISNIP_EOF'
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+
+/**
+ * Nach rechts wischen = entfernen. Die Karte folgt dem Finger, dahinter liegt eine rote Fläche mit 🗑.
+ * [deckkraft]: 1 = kräftiges Rot (Chats), 0.3 = zu 70 % durchsichtig (Feed).
+ */
+@Composable
+fun WischWeg(
+    onWeg: () -> Unit,
+    text: String,
+    modifier: Modifier = Modifier,
+    deckkraft: Float = 1f,
+    inhalt: @Composable () -> Unit
+) {
+    val zustand = rememberSwipeToDismissBoxState(confirmValueChange = { wert ->
+        if (wert == SwipeToDismissBoxValue.StartToEnd) {
+            onWeg()
+            true
+        } else false
+    })
+    SwipeToDismissBox(
+        state = zustand,
+        modifier = modifier,
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = false,
+        backgroundContent = {
+            Row(
+                Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFFC62828).copy(alpha = deckkraft))
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Delete, contentDescription = null, tint = Color.White)
+                Spacer(Modifier.width(10.dp))
+                Text(text, color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    ) { inhalt() }
+}
+
+/** Kurz vibrieren (z. B. nach dem Löschen). */
+fun vibrieren(ctx: Context, ms: Long = 60) {
+    try {
+        val v = (ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+        v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
+    } catch (_: Exception) {
+        try {
+            @Suppress("DEPRECATION")
+            (ctx.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator).vibrate(ms)
+        } catch (_: Exception) {
+        }
+    }
+}
+
+/**
+ * Mülltonne zum Gedrückthalten: 1 Sekunde halten → Tonne wird rot, dahinter wächst ein roter Punkt
+ * und wird immer heller. Danach zurück auf normal, kurz vibrieren und [onLoeschen]. Kurzer Tipp → [onTipp].
+ */
+@Composable
+fun HalteTonne(onLoeschen: () -> Unit, onTipp: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val fortschritt = remember { Animatable(0f) }
+    val normal = LocalContentColor.current
+    val rot = Color(0xFFE53935)
+    Box(
+        Modifier
+            .size(48.dp)
+            .drawBehind {
+                val p = fortschritt.value
+                if (p > 0f) {
+                    drawCircle(
+                        color = rot.copy(alpha = 0.25f + 0.55f * p),
+                        radius = size.minDimension / 2f * p
+                    )
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { onTipp() },
+                    // Langes Drücken ist kein „Tipp“ – sonst käme nach dem Löschen noch der Hinweis
+                    onLongPress = { },
+                    onPress = {
+                        val lauf = scope.launch {
+                            fortschritt.snapTo(0f)
+                            fortschritt.animateTo(1f, tween(1_000, easing = LinearEasing))
+                            // Sekunde voll: zurück auf normal, vibrieren, löschen
+                            vibrieren(ctx)
+                            fortschritt.snapTo(0f)
+                            onLoeschen()
+                        }
+                        val losgelassen = tryAwaitRelease()
+                        if (lauf.isActive) {
+                            lauf.cancel()
+                            scope.launch { fortschritt.animateTo(0f, tween(200)) }
+                        }
+                        if (!losgelassen) scope.launch { fortschritt.snapTo(0f) }
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            Icons.Default.Delete,
+            contentDescription = "Alle Chats löschen (1 Sekunde gedrückt halten)",
+            tint = lerp(normal, rot, (fortschritt.value * 3f).coerceAtMost(1f))
+        )
     }
 }
 AISNIP_EOF
