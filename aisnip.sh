@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 2.2 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 2.3 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,18 +8,19 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
-## Neu in AI Snip 2.2
+## Neu in AI Snip 2.3
 
-- ↩ **Antworten aus AI Snip:** Chat aufklappen, Antwort tippen, senden – direkt über das Antwortfeld der Benachrichtigung. Ist sie nicht mehr frisch, öffnet sich der Messenger mit deinem Text (WhatsApp-Einzelchat/SMS: nur noch Senden tippen).
-- 💬 **Zum Chat springen** und **✓ Als gelesen** (wenn der Messenger es anbietet). Symbol ↩/💬 an jeder Karte.
-- 🎮 **Discord:** „In den Kanal“ oder „@User antworten“ (mit Erwähnung), dazu Sprung für die echte Antwort mit Zitat.
-- ✨ **KI-Antwortvorschläge:** 3 passende Antworten zum Antippen.
-- 😊 **Emoji-Auswahl wie bei WhatsApp** in allen Antwortfeldern.
+- 🤖 **Sende-Helfer (optional, pro App):** „Nur einfügen“ – du drückst nur noch Senden – oder „Einfügen & senden“ – komplett automatisch. Für WhatsApp, Discord, Telegram, Signal, SMS.
+- ↩ **Direkt antworten öfter möglich:** Nach Neustart/Update holt AI Snip das Antwortfeld aus noch vorhandenen Benachrichtigungen zurück.
+- 📇 **WhatsApp-Einzelchats:** Mit Kontakte-Erlaubnis steht dein Text direkt im Eingabefeld.
+- 💬 „Zum Chat“ öffnet jetzt immer den richtigen Messenger.
+- 🔠 Etwas größere Schrift in den Chats.
+- 🧭 Titelleiste nur ganz oben, Inhalt endet unter der Statusleiste – nichts liegt mehr übereinander.
 AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-2.2
+2.3
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -106,6 +107,7 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
 
     <queries>
         <intent>
@@ -174,6 +176,19 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
+        </service>
+
+        <service
+            android:name=".SendeHelfer"
+            android:exported="false"
+            android:label="@string/sendehelfer_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/sendehelfer" />
         </service>
 
         <receiver
@@ -1294,42 +1309,73 @@ object Antworten {
         (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Antwort", text))
     }
 
+    fun kontakteErlaubt(ctx: Context) = androidx.core.content.ContextCompat.checkSelfPermission(
+        ctx, android.Manifest.permission.READ_CONTACTS
+    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
     /**
-     * Ersatzweg: WhatsApp/SMS mit vorbereitetem Text (wenn die Nummer bekannt ist), sonst Sprung in den Chat
-     * bzw. die App öffnen – der Text liegt in der Zwischenablage. Gibt einen Hinweis für den Nutzer zurück.
+     * Ersatzweg, wenn direkt senden nicht geht:
+     * WhatsApp/SMS mit Nummer → Text schon im Eingabefeld; sonst Sprung in den Chat bzw. die App öffnen (Text in der Zwischenablage).
+     * Mit eingeschaltetem Sende-Helfer (pro App) wird der Text automatisch eingesetzt bzw. gesendet.
+     * [pkgHinweis]: Paket aus der Datenbank (falls der Chat von vor dem Update stammt), [einzelName]: Name bei Einzelchats.
      */
-    fun ueberMessenger(ctx: Context, key: String, text: String): String {
-        val pkg = paket(ctx, key) ?: ""
-        val nr = nummer(ctx, key)?.filter { it.isDigit() }
+    fun ueberMessenger(ctx: Context, key: String, text: String, pkgHinweis: String? = null, einzelName: String? = null): String {
+        val pkg = paket(ctx, key) ?: pkgHinweis ?: ""
+        var nr = nummer(ctx, key)?.filter { it.isDigit() }
+        val whatsapp = pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b"
+        if (nr.isNullOrEmpty() && whatsapp && einzelName != null && kontakteErlaubt(ctx)) {
+            nummerAusKontakten(ctx, einzelName)?.let { n ->
+                sp(ctx).edit().putString("nr|$key", n).apply()
+                nr = n.filter { it.isDigit() }.let { d -> if (n.trim().startsWith("0") && !n.trim().startsWith("00")) "49" + d.drop(1) else d }
+            }
+        }
+        val stufe = SendeHelfer.stufe(pkg)
+        val helfer = stufe != "aus" && text.isNotBlank() && SendeHelfer.aktiv(ctx)
+        val senden = stufe == "senden"
+        fun auftrag(schonImFeld: Boolean) {
+            if (helfer) SendeHelfer.auftrag = SendeAuftrag(pkg, text, senden, System.currentTimeMillis() + 15_000, schonImFeld)
+        }
+        fun hinweis(normal: String) = when {
+            helfer && senden -> "Wird automatisch gesendet …"
+            helfer -> "Text steht im Eingabefeld – nur noch Senden tippen"
+            else -> normal
+        }
         if (text.isNotBlank()) zwischenablage(ctx, text)
+        val n = nr
         try {
-            if (nr != null && nr.length >= 6 && (pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b")) {
+            if (n != null && n.length >= 6 && whatsapp) {
+                auftrag(schonImFeld = true)
                 ctx.startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$nr?text=" + Uri.encode(text)))
+                    Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$n?text=" + Uri.encode(text)))
                         .setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
-                return "WhatsApp geöffnet – nur noch auf Senden tippen"
+                return hinweis("WhatsApp geöffnet – Text steht im Feld, nur noch Senden tippen")
             }
-            if (nr != null && nr.length >= 6 && pkg.contains("messaging", ignoreCase = true)) {
+            if (n != null && n.length >= 6 && pkg.contains("messaging", ignoreCase = true)) {
+                auftrag(schonImFeld = true)
                 ctx.startActivity(
-                    Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$nr")).putExtra("sms_body", text).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$n")).putExtra("sms_body", text).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
-                return "SMS vorbereitet – nur noch auf Senden tippen"
+                return hinweis("SMS vorbereitet – nur noch Senden tippen")
             }
             sprung[key]?.let {
                 try {
+                    auftrag(schonImFeld = false)
                     it.send()
-                    return if (text.isNotBlank()) "Chat geöffnet – Text einfügen (lange drücken → Einfügen)" else "Chat geöffnet"
+                    return hinweis(if (text.isNotBlank()) "Chat geöffnet – Text einfügen (lange drücken → Einfügen)" else "Chat geöffnet")
                 } catch (_: Exception) {
+                    SendeHelfer.auftrag = null
                     sprung.remove(key)
                 }
             }
-            val start = ctx.packageManager.getLaunchIntentForPackage(pkg)
+            // Nur die App – hier setzt der Helfer nichts ein, weil der richtige Chat nicht sicher ist
+            val start = if (pkg.isNotBlank()) ctx.packageManager.getLaunchIntentForPackage(pkg) else null
             if (start != null) {
                 ctx.startActivity(start.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                return "App geöffnet – Chat wählen und Text einfügen"
+                return if (text.isNotBlank()) "App geöffnet – Chat wählen und Text einfügen (lange drücken → Einfügen)" else "App geöffnet"
             }
         } catch (e: Exception) {
+            SendeHelfer.auftrag = null
             DevLog.log("E121", "Messenger nicht zu öffnen", e)
         }
         return "Text kopiert – Messenger bitte selbst öffnen"
@@ -3420,6 +3466,8 @@ object Einst {
     var googleNurWlan by BoolP("google_wlan", false)
     /** Seiten ohne eigenen Feed: "google" = immer über Google folgen, "skip" = überspringen, "sammeln" = am Ende fragen. */
     var ohneFeed by StrP("ohne_feed", "google")
+    /** Sende-Helfer je App (JSON: Paket → "aus" / "einfuegen" / "senden"). */
+    var autoSenden by StrP("auto_senden", "{}")
     /** Höchstens so viele Artikel pro Quelle und Tag im Feed (0 = unbegrenzt). */
     var vielschreiber by IntP("vielschreiber", 15)
     var ausweichAn by BoolP("ausweich", true)
@@ -4525,6 +4573,21 @@ import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 
 class Listener : NotificationListenerService() {
+
+    /** Nach einem Neustart/Update: Benachrichtigungen, die noch da sind, erneut lesen – so ist ↩ wieder möglich. */
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        try {
+            activeNotifications?.forEach {
+                try {
+                    verarbeite(it)
+                } catch (_: Exception) {
+                }
+            }
+        } catch (e: Exception) {
+            DevLog.log("E110", "Vorhandene Benachrichtigungen nicht lesbar", e)
+        }
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         try {
@@ -5674,6 +5737,121 @@ object FeedStand {
     var fehler by mutableStateOf(listOf<String>())
     /** Zeitpunkt des Endes (für die kurze Erfolgsmeldung). */
     var ende by mutableLongStateOf(0L)
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/SendeHelfer.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/SendeHelfer.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.accessibilityservice.AccessibilityService
+import android.content.ComponentName
+import android.content.Context
+import android.os.Bundle
+import android.provider.ContactsContract
+import android.provider.Settings
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import org.json.JSONObject
+
+/** Auftrag für den Sende-Helfer: in [pkg] Text einsetzen und ggf. senden. */
+class SendeAuftrag(val pkg: String, val text: String, val senden: Boolean, val bis: Long, val schonImFeld: Boolean = false)
+
+/**
+ * Bedienungshilfe „AI Snip Sende-Helfer“: setzt deinen Text im Messenger ins Eingabefeld und drückt auf Wunsch Senden.
+ * Arbeitet nur, wenn du in AI Snip gerade auf Senden getippt hast (Auftrag, 15 Sekunden gültig).
+ */
+class SendeHelfer : AccessibilityService() {
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val a = auftrag ?: return
+        if (System.currentTimeMillis() > a.bis) {
+            auftrag = null
+            return
+        }
+        if (event?.packageName?.toString() != a.pkg) return
+        val wurzel = rootInActiveWindow ?: return
+        try {
+            val feld = finde(wurzel) { it.isEditable && it.isVisibleToUser } ?: return
+            if (!a.schonImFeld) {
+                val daten = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, a.text) }
+                if (!feld.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, daten)) return
+            } else if ((feld.text?.toString() ?: "").isBlank()) {
+                return // wa.me hat den Text noch nicht eingesetzt
+            }
+            if (a.senden) {
+                val knopf = finde(wurzel) { n ->
+                    n.isVisibleToUser && (n.isClickable || n.parent?.isClickable == true) && istSenden(n)
+                } ?: return // Senden-Knopf erscheint oft erst nach dem Einsetzen – nächstes Ereignis abwarten
+                val ziel = if (knopf.isClickable) knopf else knopf.parent
+                if (ziel?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) auftrag = null
+            } else {
+                auftrag = null
+            }
+        } catch (e: Exception) {
+            DevLog.log("E122", "Sende-Helfer: Fehler", e)
+        }
+    }
+
+    override fun onInterrupt() {}
+
+    private fun istSenden(n: AccessibilityNodeInfo): Boolean {
+        val id = n.viewIdResourceName ?: ""
+        val text = (n.contentDescription ?: n.text ?: "").toString().trim().lowercase()
+        return id.endsWith(":id/send") || id.endsWith(":id/send_button") || id.endsWith(":id/chat_send") ||
+            text == "senden" || text == "send" || text == "nachricht senden" || text == "send message" || text == "sende"
+    }
+
+    private fun finde(n: AccessibilityNodeInfo?, passt: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (n == null) return null
+        if (passt(n)) return n
+        for (i in 0 until n.childCount) {
+            val treffer = finde(n.getChild(i), passt)
+            if (treffer != null) return treffer
+        }
+        return null
+    }
+
+    companion object {
+        @Volatile
+        var auftrag: SendeAuftrag? = null
+
+        /** Stufen je App: "aus", "einfuegen", "senden". */
+        fun stufe(pkg: String): String = try {
+            JSONObject(Einst.autoSenden.ifBlank { "{}" }).optString(pkg, "aus")
+        } catch (_: Exception) {
+            "aus"
+        }
+
+        fun setzeStufe(pkg: String, wert: String) {
+            val j = try {
+                JSONObject(Einst.autoSenden.ifBlank { "{}" })
+            } catch (_: Exception) {
+                JSONObject()
+            }
+            j.put(pkg, wert)
+            Einst.autoSenden = j.toString()
+        }
+
+        /** Ist die Bedienungshilfe in den Android-Einstellungen eingeschaltet? */
+        fun aktiv(ctx: Context): Boolean {
+            val liste = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+            val ich = ComponentName(ctx, SendeHelfer::class.java)
+            return liste.split(':').any { ComponentName.unflattenFromString(it) == ich }
+        }
+    }
+}
+
+/** Telefonnummer aus den Kontakten (für WhatsApp mit Text im Eingabefeld). Braucht die Kontakte-Erlaubnis. */
+fun nummerAusKontakten(ctx: Context, name: String): String? = try {
+    ctx.contentResolver.query(
+        ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+        arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+        "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} = ?",
+        arrayOf(name), null
+    )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+} catch (_: Exception) {
+    null
 }
 AISNIP_EOF
 
@@ -7027,6 +7205,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -7672,6 +7851,13 @@ fun WiedergabeSymbol(pause: Boolean, farbe: Color, groesse: Dp = 22.dp) {
         }
     }
 }
+
+/** Ist die Liste ganz oben? (Die Titelleiste ist nur dann zu sehen.) */
+@Composable
+fun ganzOben(state: androidx.compose.foundation.lazy.LazyListState): Boolean {
+    val oben by remember(state) { derivedStateOf { state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0 } }
+    return oben
+}
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Ueberblick.kt")"
@@ -7769,6 +7955,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
@@ -7842,9 +8032,17 @@ fun AntwortFeld(
             modifier = Modifier.fillMaxWidth().focusRequester(fokus)
         )
         if (emojis) {
+            // Farben passend zum App-Akzent; Scrollen der Emoji-Liste innerhalb der scrollenden Seite
+            val akzent = MaterialTheme.colorScheme.primary.toArgb()
+            val grau = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+            val dunkel = MaterialTheme.colorScheme.surface.luminance() < 0.5f
             AndroidView(
                 factory = { c ->
-                    EmojiPickerView(c).apply {
+                    val thema = android.view.ContextThemeWrapper(
+                        c, if (dunkel) android.R.style.Theme_DeviceDefault else android.R.style.Theme_DeviceDefault_Light
+                    )
+                    EmojiPickerView(thema).apply {
+                        viewTreeObserver.addOnGlobalLayoutListener { emojiFarben(this, akzent, grau) }
                         emojiGridColumns = 9
                         setOnEmojiPickedListener { item ->
                             val w = aktuell
@@ -7856,7 +8054,11 @@ fun AntwortFeld(
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(290.dp)
+                update = { emojiFarben(it, akzent, grau) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(290.dp)
+                    .nestedScroll(rememberNestedScrollInteropConnection())
             )
         }
     }
@@ -7875,7 +8077,15 @@ fun AntwortBereich(key: String, liste: List<Msg>) {
     var laedt by remember(key) { mutableStateOf(false) }
     var meldung by remember(key) { mutableStateOf<String?>(null) }
     val direkt = Antworten.direkt.containsKey(key)
-    val discord = liste.firstOrNull()?.pkg == "com.discord"
+    val pkg = liste.firstOrNull()?.pkg ?: ""
+    val discord = pkg == "com.discord"
+    val chatName = liste.firstOrNull()?.chat ?: ""
+    // Einzelchat: alle Absender (außer „Ich“) heißen wie der Chat
+    val einzel = liste.filter { it.sender != "Ich" }.all { it.sender == chatName }
+    var kontakteOk by remember { mutableStateOf(Antworten.kontakteErlaubt(ctx)) }
+    val kontakte = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { kontakteOk = it }
     val absender = liste.map { it.sender }.filter { it != "Ich" }.distinct()
     var modus by remember(key) { mutableStateOf("kanal") }
     var an by remember(key) { mutableStateOf(absender.firstOrNull() ?: "") }
@@ -7895,7 +8105,7 @@ fun AntwortBereich(key: String, liste: List<Msg>) {
             vorschlaege = emptyList()
             Gelesen.markiere(ctx, liste)
         } else {
-            meldung = Antworten.ueberMessenger(ctx, key, t)
+            meldung = Antworten.ueberMessenger(ctx, key, t, pkg, if (einzel) chatName else null)
         }
     }
 
@@ -7951,7 +8161,7 @@ fun AntwortBereich(key: String, liste: List<Msg>) {
             onSenden = { senden() }
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = { meldung = Antworten.ueberMessenger(ctx, key, fertigerText()) }) {
+            OutlinedButton(onClick = { meldung = Antworten.ueberMessenger(ctx, key, fertigerText(), pkg, if (einzel) chatName else null) }) {
                 Text(if (discord) "💬 In Discord (mit Zitat)" else "💬 Zum Chat")
             }
             if (Antworten.gelesen.containsKey(key)) {
@@ -7959,6 +8169,11 @@ fun AntwortBereich(key: String, liste: List<Msg>) {
                     if (Antworten.alsGelesen(ctx, key)) Gelesen.markiere(ctx, liste)
                     meldung = "Im Messenger als gelesen markiert"
                 }) { Text("✓ Als gelesen") }
+            }
+        }
+        if (!direkt && einzel && (pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b") && !kontakteOk && Antworten.nummer(ctx, key) == null) {
+            TextButton(onClick = { kontakte.launch(android.Manifest.permission.READ_CONTACTS) }) {
+                Text("📇 Kontakte erlauben – dann steht dein Text direkt im WhatsApp-Feld")
             }
         }
         if (discord && modus == "user") {
@@ -7969,6 +8184,26 @@ fun AntwortBereich(key: String, liste: List<Msg>) {
         }
         meldung?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
+}
+
+/**
+ * Färbt die Kategorie-Reiter der Emoji-Auswahl im App-Akzent (gewählt) bzw. grau und den Unterstrich im Akzent.
+ * Schaltet außerdem verschachteltes Scrollen ein, damit die Emoji-Liste innerhalb der Seite scrollt.
+ */
+private fun emojiFarben(v: android.view.View, akzent: Int, grau: Int) {
+    val ctx = v.context
+    val strich = ctx.resources.getIdentifier("emoji_picker_header_underline", "id", ctx.packageName)
+    val farben = android.content.res.ColorStateList(
+        arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf(android.R.attr.state_activated), intArrayOf()),
+        intArrayOf(akzent, akzent, grau)
+    )
+    fun gehe(x: android.view.View) {
+        if (x is android.widget.ImageView && x.imageTintList != farben) x.imageTintList = farben
+        if (strich != 0 && x.id == strich) x.setBackgroundColor(akzent)
+        if (x.javaClass.name.contains("RecyclerView")) androidx.core.view.ViewCompat.setNestedScrollingEnabled(x, true)
+        if (x is android.view.ViewGroup) for (i in 0 until x.childCount) gehe(x.getChildAt(i))
+    }
+    gehe(v)
 }
 AISNIP_EOF
 
@@ -9238,6 +9473,37 @@ fun AppsScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState()) 
             style = MaterialTheme.typography.bodySmall
         )
         if (apps.isEmpty()) Karte { Text("Noch keine Apps erkannt.") }
+        // Sende-Helfer (Bedienungshilfe): Antworten automatisch einsetzen bzw. senden – pro App
+        val helferAn = remember(rev) { SendeHelfer.aktiv(ctx) }
+        val messenger = apps.filter { it.pkg in Bekannt.MESSENGER || it.pkg == "com.google.android.apps.messaging" }
+        if (messenger.isNotEmpty()) {
+            Karte("🤖 Sende-Helfer") {
+                Text(
+                    "Setzt deine Antwort aus AI Snip im Messenger ins Eingabefeld – auf Wunsch drückt er auch Senden. " +
+                        "Greift nur, wenn eine direkte Antwort (↩) nicht möglich ist.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (!helferAn) {
+                    Text(
+                        "Dafür einmal in Android einschalten: Bedienungshilfen → Installierte Apps → „AI Snip Sende-Helfer“. " +
+                            "Android warnt dabei, weil solche Helfer Bildschirminhalte lesen dürfen – AI Snip nutzt das nur direkt nach deinem Tipp auf Senden.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error
+                    )
+                    OutlinedButton(onClick = {
+                        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    }) { Text("Bedienungshilfen öffnen") }
+                } else {
+                    Text("✅ Sende-Helfer ist eingeschaltet.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                }
+                messenger.forEach { a ->
+                    Text(a.label, style = MaterialTheme.typography.labelLarge)
+                    Chips(
+                        listOf("aus" to "Aus", "einfuegen" to "Nur einfügen", "senden" to "Einfügen & senden"),
+                        SendeHelfer.stufe(a.pkg)
+                    ) { SendeHelfer.setzeStufe(a.pkg, it) }
+                }
+            }
+        }
         apps.forEach { a ->
             Karte {
                 Schalter(a.label, a.enabled) { db.setAppEnabled(a.pkg, it) }
@@ -9597,6 +9863,12 @@ val HILFE = listOf(
         "😊 links im Feld öffnet alle Emojis wie bei WhatsApp (zuletzt benutzte oben, Hautton per langem Druck), ⌨ holt die Tastatur zurück.",
         "Discord: „In den Kanal“ schreibt normal in den Kanal bzw. Unterkanal. „@User antworten“ setzt eine Erwähnung davor (mit Ping, wenn Discord die Nutzer-ID mitschickt). Eine echte Antwort mit Zitat geht nur in Discord: „💬 In Discord“ öffnet den Kanal, Text einfügen."
     ),
+    "Automatisch senden" to listOf(
+        "↩ an der Chat-Karte: Antwort geht direkt raus. Nach einem Neustart holt AI Snip das Antwortfeld aus noch vorhandenen Benachrichtigungen zurück.",
+        "💬: AI Snip öffnet den Messenger. WhatsApp-Einzelchats: Mit „📇 Kontakte erlauben“ steht dein Text direkt im Eingabefeld.",
+        "Sende-Helfer: Einstellungen → Apps & Chats → 🤖 pro App „Nur einfügen“ (du drückst nur noch Senden) oder „Einfügen & senden“ (komplett automatisch). Einmal in Android unter Bedienungshilfen einschalten.",
+        "Discord: Kanal/Unterkanal und „@User antworten“ klappen mit dem Helfer, solange die Benachrichtigung noch da ist. Die echte Antwort mit Zitat geht nur in Discord selbst."
+    ),
     "Profile" to listOf(
         "Ein Profil ist deine Anweisung an die KI, z. B. deine ChatGPT-Projektanweisungen.",
         "★ = Standard für Chats und die Schnellkachel, 📰 = Standard für Artikel.",
@@ -9781,7 +10053,8 @@ private val SCHNELLFRAGEN = listOf(
     "Wie installiere ich weitere Stimmen?" to "Weitere Handy-Stimmen installieren",
     "Wie lösche ich einen Chat samt Bildern?" to "Datenschutz",
     "Wie richte ich meinen Regional-Feed ein?" to "Regional-Feed",
-    "Wie antworte ich aus AI Snip?" to "Antworten aus AI Snip"
+    "Wie antworte ich aus AI Snip?" to "Antworten aus AI Snip",
+    "Wie sendet AI Snip automatisch?" to "Automatisch senden"
 )
 
 /** Gesamter Hilfetext – Grundlage für „KI fragen“. */
@@ -10408,8 +10681,9 @@ fun NewsScreen(
 
     // Querformat: Kopfleiste verschwindet beim Scrollen und kommt erst ganz oben wieder
     val amAnfang by remember { derivedStateOf { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 } }
-    val leisteWeg = quer && !amAnfang
-    LaunchedEffect(leisteWeg) { FeedLeiste.versteckt = leisteWeg }
+    // Titelleiste nur ganz oben – in Hoch- und Querformat
+    val leisteWeg = !amAnfang
+    LaunchedEffect(leisteWeg, quer) { FeedLeiste.versteckt = leisteWeg && quer }
     DisposableEffect(Unit) {
         FeedLeiste.neuLaden = { neuLaden() }
         onDispose {
@@ -10837,11 +11111,11 @@ fun GemerktScreen(
         }
     }
 
-    TabGeruest(titel = "Gemerkt", oeffneEinst = { oeffne("einstellungen") }) { pad ->
+    TabGeruest(titel = "Gemerkt", oeffneEinst = { oeffne("einstellungen") }, leisteZeigen = ganzOben(listState)) { pad ->
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding() + 4.dp, bottom = untenFrei()),
+            modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = untenFrei()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
@@ -10904,6 +11178,7 @@ fun VerlaufScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberL
 
     TabGeruest(
         titel = "Verlauf",
+        leisteZeigen = ganzOben(listState),
         oeffneEinst = { oeffne("einstellungen") },
         aktionen = {
             if (liste.isNotEmpty()) {
@@ -10913,8 +11188,8 @@ fun VerlaufScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberL
     ) { pad ->
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding() + 4.dp, bottom = untenFrei()),
+            modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = untenFrei()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (liste.isEmpty()) item {
@@ -11525,6 +11800,12 @@ fun StartScreen(
         contentColor = textFarbe(),
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
+            // Titelleiste nur ganz oben – beim Scrollen blendet sie sich aus (ohne Abdunkeln)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = ganzOben(listState),
+                enter = androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut()
+            ) {
             androidx.compose.foundation.layout.Column {
                 TopAppBar(
                     title = { Text("AI Snip – Chats") },
@@ -11543,14 +11824,16 @@ fun StartScreen(
                 )
                 UpdateLeiste()
             }
+            }
         }
     ) { pad ->
+        // Inhalt endet unter der Statusleiste – die Uhrzeit liegt nie über dem Text
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
             contentPadding = PaddingValues(
                 start = 16.dp, end = 16.dp,
-                top = pad.calculateTopPadding() + 4.dp,
+                top = 4.dp,
                 bottom = pad.calculateBottomPadding() + untenFrei()
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -11939,7 +12222,7 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat, neuKa
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            neueste.chat, style = MaterialTheme.typography.titleSmall,
+                            neueste.chat, style = MaterialTheme.typography.titleMedium,
                             fontWeight = if (hell) FontWeight.ExtraBold else FontWeight.Bold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
                         )
@@ -11954,7 +12237,7 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat, neuKa
                     if (!offen) {
                         Text(
                             (if (neueste.sender != neueste.chat) neueste.sender + ": " else "") + neueste.text,
-                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             fontWeight = if (hell) FontWeight.SemiBold else FontWeight.Normal
                         )
                     }
@@ -11993,7 +12276,7 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat, neuKa
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             if (gruppe && !ich) {
-                                Text(m.sender, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                Text(m.sender, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                             }
                             if (m.bild.isNotBlank() && File(m.bild).exists()) {
                                 AsyncImage(
@@ -12005,8 +12288,8 @@ fun ChatKarte(schluessel: String, liste: List<Msg>, fmt: SimpleDateFormat, neuKa
                                         .clickable { gross = m.bild }
                                 )
                             }
-                            if (m.text != "📷 Foto" || m.bild.isBlank()) Text(m.text, style = MaterialTheme.typography.bodyMedium)
-                            Text(fmt.format(Date(m.ts)), style = MaterialTheme.typography.labelSmall)
+                            if (m.text != "📷 Foto" || m.bild.isBlank()) Text(m.text, style = MaterialTheme.typography.bodyLarge)
+                            Text(fmt.format(Date(m.ts)), style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -12880,6 +13163,15 @@ cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml' <<'AISNIP_EOF'
 </adaptive-icon>
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/res/values/strings.xml")"
+cat > 'app/src/main/res/values/strings.xml' <<'AISNIP_EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sendehelfer_name">AI Snip Sende-Helfer</string>
+    <string name="sendehelfer_beschreibung">Setzt deine in AI Snip geschriebene Antwort im Messenger (WhatsApp, Discord, Telegram, Signal, SMS) ins Eingabefeld und drückt auf Wunsch Senden. Arbeitet nur direkt nachdem du in AI Snip auf Senden getippt hast und nur in den Apps, die du in AI Snip dafür freigegeben hast. Es werden keine Inhalte gespeichert oder weitergegeben.</string>
+</resources>
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/res/values/themes.xml")"
 cat > 'app/src/main/res/values/themes.xml' <<'AISNIP_EOF'
 <resources>
@@ -12903,6 +13195,19 @@ cat > 'app/src/main/res/xml/dateien.xml' <<'AISNIP_EOF'
     <cache-path name="teilen" path="teilen/" />
     <cache-path name="update" path="update/" />
 </paths>
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/res/xml/sendehelfer.xml")"
+cat > 'app/src/main/res/xml/sendehelfer.xml' <<'AISNIP_EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/sendehelfer_beschreibung"
+    android:notificationTimeout="100"
+    android:packageNames="com.whatsapp,com.whatsapp.w4b,com.discord,org.telegram.messenger,org.thoughtcrime.securesms,com.google.android.apps.messaging,com.samsung.android.messaging" />
 AISNIP_EOF
 
 mkdir -p "$(dirname "build.gradle.kts")"
