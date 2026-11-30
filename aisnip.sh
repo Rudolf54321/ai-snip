@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.2 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.3 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,6 +8,13 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.3
+
+- 🎬 **Neuer Video-Player (ExoPlayer):** Kein Hänger und kein Rücksprung mehr beim Wechsel zu Feed, Mini-Player oder Vollbild. Besseres Puffern, auch Streams (Mediatheken).
+- 📺 **Auflösung wählbar:** „HD ▾“ im Player – Auto, 1080p, 720p, 480p, 360p, Wechsel ohne Neustart. Standard getrennt für WLAN und mobil (Einstellungen → 🎬 Video-Player).
+- 🌊 **Weiches Auf- und Zuklappen:** Chats, Zusammenfassungen, Originaltext, Feed-Optionen, Suche und Einstellungen gleiten flott auf statt zu springen, Pfeile drehen mit.
+- ✨ **Player geht sanft:** ✕ lässt die Leiste nach unten gleiten und den Ton ausklingen; der Inhalt rückt weich nach.
+
 ## Neu in AI Snip 3.2
 
 - 🌐 **Echte Websuche im Artikel-Chat:** Mit „Web“ sucht die KI wirklich im Netz (nicht nur im Artikel) und nennt Quellen – jetzt auch kostenlos über Groq. Klappt es nirgends, gibt es trotzdem eine Antwort mit Hinweis.
@@ -83,7 +90,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.2
+3.3
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -154,6 +161,8 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("androidx.media:media:1.7.0")
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
     implementation("androidx.emoji2:emoji2-emojipicker:1.5.0")
 }
 AISNIP_EOF
@@ -4536,6 +4545,9 @@ object Einst {
     var videoMini by BoolP("video_mini", true)
     var videoMerken by BoolP("video_merken", true)
     var videoBenachrichtigung by BoolP("video_benachrichtigung", true)
+    // 3.3: Standard-Auflösung (0 = Auto, sonst Zeilen wie 480)
+    var videoQualiWlan by IntP("video_quali_wlan", 0)
+    var videoQualiMobil by IntP("video_quali_mobil", 480)
 
     // 2.7: Bezahlartikel nicht aufnehmen
     var ohneBezahl by BoolP("ohne_bezahl", false)
@@ -6710,23 +6722,27 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
             }
         }
         // Video-Seite hat die Steuerung auf dem Bild; anderswo erscheint der Mini-Player
-        val leisteZeigen = Sprecher.textId != null && !Video.pip && seite != "video" && seite != "videoeinst"
-        val mini = leisteZeigen && Sprecher.modus == Modus.VIDEO && Einst.videoMini
-        if (mini) {
-            MiniPlayer(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .then(if (aufTabs && !breit) Modifier.padding(bottom = 80.dp) else Modifier)
-                    .navigationBarsPadding()
-            ) { oeffneVideo() }
-        } else if (leisteZeigen) {
-            VorleseLeiste(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .then(if (aufTabs && !breit) Modifier.padding(bottom = 80.dp) else Modifier)
-                    .navigationBarsPadding(),
-                oeffneVideo = if (seite != "video" && Sprecher.modus == Modus.VIDEO) oeffneVideo else null
-            )
+        val leisteZeigen = Sprecher.textId != null && !Sprecher.schliesst && !Video.pip && seite != "video" && seite != "videoeinst"
+        val mini = Sprecher.modus == Modus.VIDEO && Einst.videoMini
+        androidx.compose.animation.AnimatedVisibility(
+            visible = leisteZeigen,
+            enter = androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(300)) { it } +
+                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(300)),
+            exit = androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(300)) { it } +
+                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .then(if (aufTabs && !breit) Modifier.padding(bottom = 80.dp) else Modifier)
+                .navigationBarsPadding()
+        ) {
+            if (mini) {
+                MiniPlayer(Modifier) { oeffneVideo() }
+            } else {
+                VorleseLeiste(
+                    Modifier,
+                    oeffneVideo = if (seite != "video" && Sprecher.modus == Modus.VIDEO) oeffneVideo else null
+                )
+            }
         }
     }
 }
@@ -8015,6 +8031,18 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import java.util.Locale
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 
 /** Was gerade abgespielt wird: Handy-Stimme, KI-Stimme oder ein Video. */
 enum class Modus { GERAET, KI, VIDEO }
@@ -8023,6 +8051,7 @@ enum class Modus { GERAET, KI, VIDEO }
  * Vorlesen und Video-Wiedergabe mit einer gemeinsamen Steuerung:
  * Satz-Markierung, Springen, Tempo, Stimme, Hintergrund, Sperrbildschirm und Kopfhörer.
  */
+@androidx.annotation.OptIn(UnstableApi::class)
 object Sprecher {
     private var tts: TextToSpeech? = null
     private var bereit = false
@@ -8052,6 +8081,15 @@ object Sprecher {
     /** Im Vollbild ausgeblendete Steuerleiste. */
     var leisteAus by mutableStateOf(false)
     private var flaecheAktuell: Surface? = null
+    /** Verfügbare Auflösungen (Zeilen, absteigend) und gewählte Stufe (0 = Auto). */
+    var qualitaeten by mutableStateOf<List<Int>>(emptyList())
+    var qualitaet by mutableIntStateOf(0)
+    /** Tatsächlich laufende Auflösung (Zeilen). */
+    var aktuelleP by mutableIntStateOf(0)
+    /** ✕ gedrückt: Leiste gleitet weg, Ton klingt aus. */
+    var schliesst by mutableStateOf(false)
+    private var standardGesetzt = false
+    private var exo: ExoPlayer? = null
 
     private var player: MediaPlayer? = null
     private var probePlayer: MediaPlayer? = null
@@ -8380,7 +8418,7 @@ object Sprecher {
     fun videoStart(ctx: Context, seite: String, quelle: String, titel: String, bildUrl: String = "") {
         val c = ctx.applicationContext
         app = c
-        if (modus == Modus.VIDEO && videoSeite == seite && player != null) {
+        if (modus == Modus.VIDEO && videoSeite == seite && exo != null) {
             if (!spricht) weiter(c)
             return
         }
@@ -8404,61 +8442,89 @@ object Sprecher {
         laedt = true
         spricht = true
         audioAn(c)
+        qualitaeten = emptyList()
+        qualitaet = 0
+        aktuelleP = 0
+        standardGesetzt = false
+        schliesst = false
         try {
-            val mp = MediaPlayer()
-            mp.setAudioAttributes(
-                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build()
-            )
-            mp.setDataSource(c, Uri.parse(quelle), mapOf("User-Agent" to Net.UA, "Referer" to seite))
-            mp.setOnPreparedListener { p ->
-                if (gen != generation) return@setOnPreparedListener
-                laedt = false
-                dauerMs = p.duration.toLong().coerceAtLeast(0L)
-                val gemerkt = posMs
-                if (gemerkt > 5_000 && (dauerMs <= 0 || gemerkt < dauerMs - 10_000)) p.seekTo(gemerkt.toInt())
-                if (spricht) {
-                    p.start()
-                    tempoAnwenden(p)
-                }
-                sitzungAktualisieren()
-                VorleseService.aktualisieren(c)
-            }
-            mp.setOnVideoSizeChangedListener { _, w, h ->
-                if (w > 0 && h > 0) {
-                    videoBreite = w
-                    videoHoehe = h
-                }
-            }
-            mp.setOnInfoListener { _, was, _ ->
-                when (was) {
-                    MediaPlayer.MEDIA_INFO_BUFFERING_START -> laedt = true
-                    MediaPlayer.MEDIA_INFO_BUFFERING_END, MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> laedt = false
-                }
+            val http = DefaultHttpDataSource.Factory()
+                .setUserAgent(Net.UA)
+                .setAllowCrossProtocolRedirects(true)
+                .setDefaultRequestProperties(mapOf("Referer" to seite))
+            val p = ExoPlayer.Builder(c)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+                .build()
+            p.setAudioAttributes(
+                androidx.media3.common.AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
                 false
-            }
-            mp.setOnCompletionListener {
-                if (gen != generation) return@setOnCompletionListener
-                spricht = false
-                posMs = 0L
-                posSpeicher(c).edit().remove(videoSeite.hashCode().toString()).apply()
-                audioAus()
-                sitzungAktualisieren()
-                VorleseService.aktualisieren(c)
-            }
-            mp.setOnErrorListener { _, was, extra ->
-                if (gen == generation) {
+            )
+            p.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(state: Int) {
+                    if (gen != generation) return
+                    when (state) {
+                        Player.STATE_BUFFERING -> laedt = true
+                        Player.STATE_READY -> {
+                            laedt = false
+                            val d = p.duration
+                            if (d > 0 && d != C.TIME_UNSET) dauerMs = d
+                            sitzungAktualisieren()
+                            VorleseService.aktualisieren(c)
+                        }
+                        Player.STATE_ENDED -> {
+                            laedt = false
+                            spricht = false
+                            p.playWhenReady = false
+                            posMs = 0L
+                            posSpeicher(c).edit().remove(videoSeite.hashCode().toString()).apply()
+                            audioAus()
+                            sitzungAktualisieren()
+                            VorleseService.aktualisieren(c)
+                        }
+                        else -> {}
+                    }
+                }
+
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        videoBreite = videoSize.width
+                        videoHoehe = videoSize.height
+                        aktuelleP = minOf(videoSize.width, videoSize.height)
+                    }
+                }
+
+                override fun onTracksChanged(tracks: Tracks) {
+                    if (gen != generation) return
+                    qualitaeten = stufen(tracks).map { it.first }.distinct().sortedDescending()
+                    if (!standardGesetzt && qualitaeten.isNotEmpty()) {
+                        standardGesetzt = true
+                        val wunsch = if (imWlan(c)) Einst.videoQualiWlan else Einst.videoQualiMobil
+                        if (wunsch > 0 && qualitaeten.size > 1) {
+                            qualitaetSetzen(qualitaeten.filter { it <= wunsch }.maxOrNull() ?: qualitaeten.last())
+                        }
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    if (gen != generation) return
                     laedt = false
                     spricht = false
-                    videoFehler = "Das Video lässt sich hier nicht abspielen (Fehler $was/$extra)."
-                    DevLog.log("E488", "Video-Wiedergabe fehlgeschlagen ($was/$extra)")
+                    videoFehler = "Das Video lässt sich hier nicht abspielen (${error.errorCodeName})."
+                    DevLog.log("E488", "Video-Wiedergabe fehlgeschlagen (${error.errorCodeName})", error)
                     audioAus()
                 }
-                true
-            }
-            flaecheAktuell?.let { mp.setSurface(it) }
-            player = mp
-            mp.prepareAsync()
+            })
+            val item = MediaItem.Builder().setUri(Uri.parse(quelle))
+            if (quelle.contains(".m3u8", true)) item.setMimeType(MimeTypes.APPLICATION_M3U8)
+            p.setMediaItem(item.build())
+            flaecheAktuell?.let { p.setVideoSurface(it) }
+            val gemerkt = posMs
+            if (gemerkt > 5_000) p.seekTo(gemerkt)
+            p.setPlaybackSpeed(Einst.tempo)
+            p.playWhenReady = true
+            exo = p
+            p.prepare()
             tick(gen)
         } catch (e: Exception) {
             laedt = false
@@ -8480,31 +8546,99 @@ object Sprecher {
         flaeche(s)
     }
 
-    /** Eine Video-Fläche ist verschwunden – Bild wandert zur vorherigen, sonst läuft nur der Ton weiter. */
+    /**
+     * Eine Video-Fläche ist verschwunden – Bild wandert ohne Lücke zur vorherigen.
+     * Gibt es keine mehr, läuft nur der Ton weiter (ExoPlayer rendert dann unsichtbar weiter, ohne Ruckler).
+     */
     fun flaecheWeg(s: Surface) {
+        val warAktuell = flaecheAktuell == s
         flaechen.remove(s)
-        flaeche(flaechen.lastOrNull())
+        if (!warAktuell) return
+        val vorher = flaechen.lastOrNull()
+        if (vorher != null) flaeche(vorher) else {
+            flaecheAktuell = null
+            try {
+                exo?.clearVideoSurface(s)
+            } catch (_: Exception) {
+            }
+        }
     }
 
-    /** Bildfläche des Videos (null = nur Ton, z. B. wenn die Seite verlassen wurde). */
-    private fun flaeche(s: Surface?) {
+    /** Bildfläche direkt umhängen – nie über „keine Fläche“, sonst stockt das Bild. */
+    private fun flaeche(s: Surface) {
         flaecheAktuell = s
         if (modus != Modus.VIDEO) return
         try {
-            player?.setSurface(s)
+            exo?.setVideoSurface(s)
         } catch (_: Exception) {
+        }
+    }
+
+    /** Video-Spuren als (Zeilen, Gruppe, Spur). */
+    private fun stufen(tracks: Tracks): List<Triple<Int, Int, Int>> {
+        val liste = mutableListOf<Triple<Int, Int, Int>>()
+        tracks.groups.forEachIndexed { g, gruppe ->
+            if (gruppe.type != C.TRACK_TYPE_VIDEO) return@forEachIndexed
+            for (i in 0 until gruppe.length) {
+                if (!gruppe.isTrackSupported(i)) continue
+                val f = gruppe.getTrackFormat(i)
+                val zeilen = minOf(f.width, f.height)
+                if (zeilen > 0) liste.add(Triple(zeilen, g, i))
+            }
+        }
+        return liste
+    }
+
+    /** Auflösung wechseln (0 = Auto) – an derselben Stelle, ohne Neustart. */
+    fun qualitaetSetzen(zeilen: Int) {
+        val p = exo ?: return
+        qualitaet = zeilen
+        try {
+            val b = p.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            if (zeilen > 0) {
+                val treffer = stufen(p.currentTracks).filter { it.first == zeilen }
+                val g = treffer.firstOrNull()?.second
+                if (g != null) {
+                    val gruppe = p.currentTracks.groups[g].mediaTrackGroup
+                    b.setOverrideForType(TrackSelectionOverride(gruppe, treffer.filter { it.second == g }.map { it.third }))
+                }
+            }
+            p.trackSelectionParameters = b.build()
+        } catch (e: Exception) {
+            DevLog.log("E489", "Auflösung ließ sich nicht wechseln", e)
         }
     }
 
     fun suche(ms: Long) {
-        val p = player ?: return
+        val p = exo ?: return
         val ziel = if (dauerMs > 0) ms.coerceIn(0L, dauerMs - 500L) else ms.coerceAtLeast(0L)
         posMs = ziel
         try {
-            p.seekTo(ziel.toInt())
+            p.seekTo(ziel)
         } catch (_: Exception) {
         }
         sitzungAktualisieren()
+    }
+
+    /** ✕: Leiste gleitet weg, Ton klingt in ~0,3 s aus, dann ist Schluss. */
+    fun ausklingen(ctx: Context) {
+        val c = ctx.applicationContext
+        if (schliesst) return
+        schliesst = true
+        val gen = generation
+        bereich.launch {
+            for (i in 9 downTo 0) {
+                val v = i / 10f
+                try {
+                    exo?.volume = v
+                    if (modus == Modus.KI) player?.setVolume(v, v)
+                } catch (_: Exception) {
+                }
+                delay(30)
+            }
+            if (gen == generation) beenden(c)
+            schliesst = false
+        }
     }
 
     // ---------- Gemeinsame Steuerung ----------
@@ -8521,16 +8655,18 @@ object Sprecher {
         tickJob = bereich.launch {
             var n = 0
             while (gen == generation) {
+                val e = exo
+                if (modus == Modus.VIDEO && e != null) {
+                    if (e.isPlaying) posMs = e.currentPosition
+                    if (++n % 20 == 0) {
+                        posMerken()
+                        sitzungAktualisieren()
+                    }
+                }
                 val p = player
                 if (p != null) {
                     try {
-                        if (modus == Modus.VIDEO) {
-                            if (p.isPlaying) posMs = p.currentPosition.toLong()
-                            if (++n % 20 == 0) {
-                                posMerken()
-                                sitzungAktualisieren()
-                            }
-                        } else if (modus == Modus.KI && p.isPlaying) {
+                        if (modus == Modus.KI && p.isPlaying) {
                             kiIndexNachfuehren(p)
                         }
                     } catch (_: IllegalStateException) {
@@ -8544,21 +8680,17 @@ object Sprecher {
     fun pause() {
         when (modus) {
             Modus.GERAET -> tts?.stop()
+            Modus.VIDEO -> exo?.let {
+                it.playWhenReady = false
+                posMs = it.currentPosition
+            }
             else -> try {
                 if (player?.isPlaying == true) player?.pause()
             } catch (_: Exception) {
             }
         }
         pausiertBei = index
-        if (modus == Modus.VIDEO) {
-            player?.let {
-                try {
-                    posMs = it.currentPosition.toLong()
-                } catch (_: Exception) {
-                }
-            }
-            posMerken()
-        }
+        if (modus == Modus.VIDEO) posMerken()
         spricht = false
         audioAus()
         sitzungAktualisieren()
@@ -8588,17 +8720,14 @@ object Sprecher {
                 }
             }
             Modus.VIDEO -> {
-                val p = player ?: return
+                val p = exo ?: return
                 if (videoFehler != null) return
                 spricht = true
                 audioAn(ctx)
-                try {
-                    if (dauerMs > 0) {
-                        p.start()
-                        tempoAnwenden(p)
-                    }
-                } catch (_: Exception) {
-                }
+                if (p.playbackState == Player.STATE_ENDED) p.seekTo(0L)
+                p.volume = 1f
+                p.setPlaybackSpeed(Einst.tempo)
+                p.playWhenReady = true
                 sitzungAktualisieren()
                 VorleseService.start(ctx)
             }
@@ -8635,6 +8764,7 @@ object Sprecher {
                 tts?.setSpeechRate(wert)
                 if (spricht) geraetAbspielen(ctx, index)
             }
+            Modus.VIDEO -> exo?.setPlaybackSpeed(wert)
             else -> player?.let { tempoAnwenden(it) }
         }
         sitzungAktualisieren()
@@ -8759,6 +8889,16 @@ object Sprecher {
             it.release()
         }
         player = null
+        exo?.let {
+            try {
+                it.stop()
+            } catch (_: Exception) {
+            }
+            it.release()
+        }
+        exo = null
+        qualitaeten = emptyList()
+        aktuelleP = 0
         blockNr = -1
         laedt = false
     }
@@ -9528,6 +9668,8 @@ import java.io.File
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.animation.animateContentSize
 
 val AKZENTE = listOf(
     0xFF6750A4, 0xFF1E88E5, 0xFF00897B, 0xFF43A047, 0xFFF4511E, 0xFFE53935, 0xFFD81B60, 0xFF546E7A
@@ -9776,7 +9918,7 @@ fun Seite(
         containerColor = Color.Transparent,
         contentColor = textFarbe(),
         floatingActionButton = {
-            Box(Modifier.padding(bottom = if (Sprecher.textId != null) 130.dp else 0.dp)) { knopf() }
+            Box(Modifier.padding(bottom = spielerPlatz(130.dp, 0.dp))) { knopf() }
         },
         topBar = {
             Column {
@@ -9812,7 +9954,7 @@ fun Seite(
 @Composable
 fun Karte(titel: String? = null, inhalt: @Composable ColumnScope.() -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weichGroesse().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (titel != null) Text(titel, style = MaterialTheme.typography.titleMedium)
             inhalt()
         }
@@ -10008,7 +10150,16 @@ fun TextAktionen(text: String, titel: String = "Zusammenfassung", id: String = t
 
 /** Platz unten, damit die angeheftete Vorlese-Leiste nichts verdeckt. */
 @Composable
-fun untenFrei(): Dp = if (Sprecher.textId != null) 150.dp else 24.dp
+fun untenFrei(): Dp = spielerPlatz(150.dp, 24.dp)
+
+/** Abstand, der weich mitwandert, wenn die Player-Leiste erscheint oder weggleitet. */
+@Composable
+fun spielerPlatz(an: Dp, aus: Dp): Dp {
+    val da = Sprecher.textId != null && !Sprecher.schliesst
+    return androidx.compose.animation.core.animateDpAsState(
+        if (da) an else aus, androidx.compose.animation.core.tween(300), label = "spielerPlatz"
+    ).value
+}
 
 /** Erkennt eigenes Scrollen/Wischen und pausiert dann das automatische Mitscrollen beim Vorlesen. */
 fun Modifier.wischenErkennen(): Modifier = pointerInput(Unit) {
@@ -10064,7 +10215,7 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
                 if (video && oeffneVideo != null) {
                     TextButton(onClick = oeffneVideo) { Text("Bild", color = akzent) }
                 }
-                IconButton(onClick = { Sprecher.beenden(ctx) }) {
+                IconButton(onClick = { Sprecher.ausklingen(ctx) }) {
                     Icon(Icons.Default.Close, contentDescription = "Beenden", tint = Color.White)
                 }
             }
@@ -10217,6 +10368,51 @@ fun ganzOben(state: androidx.compose.foundation.lazy.LazyListState): Boolean {
     val oben by remember(state) { derivedStateOf { state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0 } }
     return oben
 }
+
+// ---------- 3.3: weiches Auf- und Zuklappen ----------
+
+/** Auf ~0,25 s (gleitet auf und blendet ein), zu ~0,2 s. Respektiert „Animationen entfernen“ von Android. */
+@Composable
+fun Aufklappen(
+    offen: Boolean,
+    abstand: Dp = 8.dp,
+    modifier: Modifier = Modifier,
+    inhalt: @Composable ColumnScope.() -> Unit
+) {
+    androidx.compose.animation.AnimatedVisibility(
+        visible = offen,
+        modifier = modifier,
+        enter = androidx.compose.animation.expandVertically(
+            androidx.compose.animation.core.tween(250, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            expandFrom = Alignment.Top
+        ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(250)),
+        exit = androidx.compose.animation.shrinkVertically(
+            androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            shrinkTowards = Alignment.Top
+        ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
+    ) {
+        androidx.compose.foundation.layout.Column(verticalArrangement = Arrangement.spacedBy(abstand)) { inhalt() }
+    }
+}
+
+/** Pfeil, der sich beim Auf- und Zuklappen weich dreht. */
+@Composable
+fun KlappPfeil(offen: Boolean, farbe: Color, groesse: Dp = 24.dp) {
+    val winkel = androidx.compose.animation.core.animateFloatAsState(
+        if (offen) 180f else 0f, androidx.compose.animation.core.tween(250), label = "pfeil"
+    ).value
+    Icon(
+        androidx.compose.material.icons.Icons.Default.KeyboardArrowDown,
+        contentDescription = if (offen) "Einklappen" else "Ausklappen",
+        tint = farbe,
+        modifier = Modifier.size(groesse).graphicsLayer { rotationZ = winkel }
+    )
+}
+
+/** Größe ändert sich weich statt zu springen. */
+fun Modifier.weichGroesse(): Modifier = this.animateContentSize(
+    androidx.compose.animation.core.tween(250, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+)
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Themen.kt")"
@@ -10921,7 +11117,14 @@ class ShareActivity : ComponentActivity() {
                     ) {
                         Box(Modifier.navigationBarsPadding().imePadding().wischenErkennen()) {
                             ArtikelAnsicht(url = url, text = text, imFenster = true, onSchliessen = { finish() })
-                            if (Sprecher.textId != null) VorleseLeiste(Modifier.align(Alignment.BottomCenter))
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = Sprecher.textId != null && !Sprecher.schliesst,
+                                enter = androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(300)) { it } +
+                                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(300)),
+                                exit = androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(300)) { it } +
+                                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300)),
+                                modifier = Modifier.align(Alignment.BottomCenter)
+                            ) { VorleseLeiste() }
                         }
                     }
                 }
@@ -11257,15 +11460,10 @@ fun OriginalBereich(a: ArtikelText, offen: Boolean, umschalten: () -> Unit) {
                         .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        if (offen) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                        contentDescription = if (offen) "Einklappen" else "Ausklappen",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(28.dp)
-                    )
+                    KlappPfeil(offen, MaterialTheme.colorScheme.onPrimaryContainer, 28.dp)
                 }
             }
-            if (offen) {
+            Aufklappen(offen) {
                 val ctx = LocalContext.current
                 val original = remember(a.text) { Md.ausOriginal(a.text) }
                 Text(
@@ -11515,6 +11713,8 @@ import androidx.core.content.ContextCompat
 import android.content.pm.PackageManager
 import androidx.compose.material3.FilterChip
 import android.widget.Toast
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 
 @Composable
 fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: ScrollState = rememberScrollState()) {
@@ -12418,6 +12618,7 @@ val FEHLERCODES = listOf(
     "E486" to "KI-Stimme ausgefallen – Handy-Stimme liest weiter",
     "E487" to "Kein abspielbares Video auf der Seite gefunden",
     "E488" to "Video-Wiedergabe / Bild-in-Bild fehlgeschlagen",
+    "E489" to "Video-Auflösung ließ sich nicht wechseln",
     "E495" to "Sichern / Wiederherstellen fehlgeschlagen",
     "E496" to "Wöchentliche Sicherung in Downloads fehlgeschlagen",
     "E455" to "Offline-Kopie eines gemerkten Artikels nicht möglich",
@@ -12554,6 +12755,21 @@ fun UeberScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState())
 
 
 /** Einstellungen des Video-Players (erreichbar über ⚙ im Player und unter Einstellungen). */
+val QUALI_STUFEN = listOf(0, 1080, 720, 480, 360)
+
+fun qualiName(p: Int) = if (p == 0) "Auto" else "${p}p"
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QualiWahl(wert: Int, setzen: (Int) -> Unit) {
+    var w by remember { mutableIntStateOf(wert) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        QUALI_STUFEN.forEach { p ->
+            FilterChip(selected = w == p, onClick = { w = p; setzen(p) }, label = { Text(qualiName(p)) })
+        }
+    }
+}
+
 @Composable
 fun VideoPlayerKarte() {
     Karte("🎬 Video-Player") {
@@ -12565,6 +12781,14 @@ fun VideoPlayerKarte() {
         Schalter("Mini-Player beim Verlassen der Seite", Einst.videoMini) { Einst.videoMini = it }
         Schalter("Stelle merken und weiterschauen", Einst.videoMerken) { Einst.videoMerken = it }
         Schalter("Steuerung in Benachrichtigung & Sperrbildschirm", Einst.videoBenachrichtigung) { Einst.videoBenachrichtigung = it }
+        Text("Standard-Auflösung im WLAN", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
+        QualiWahl(Einst.videoQualiWlan) { Einst.videoQualiWlan = it }
+        Text("Standard-Auflösung mobil (spart Datenvolumen)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 4.dp))
+        QualiWahl(Einst.videoQualiMobil) { Einst.videoQualiMobil = it }
+        Text(
+            "Im Player wechselst du jederzeit über „HD ▾“. Manche Seiten bieten nur eine Auflösung an.",
+            style = MaterialTheme.typography.bodySmall
+        )
         Text(
             "Ohne Benachrichtigung kann Android den Ton im Hintergrund beenden.",
             style = MaterialTheme.typography.bodySmall
@@ -12693,7 +12917,7 @@ fun SucheScreen(onBack: () -> Unit, zeigeArtikel: (String) -> Unit) {
                     Text("${t.art} · ${t.quelle} · ${fmt.format(Date(t.ts))}", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(t.titel, style = titelStil())
                 }
-                if (offen == t) {
+                Aufklappen(offen == t) {
                     Formatiert(t.text)
                     TextAktionen(t.text, t.titel)
                     if (t.url.isNotBlank()) Button(onClick = { zeigeArtikel(t.url) }) { Text("Artikel öffnen") }
@@ -12967,7 +13191,9 @@ val HILFE = listOf(
         "▶ Video-Einträge im Feed spielen direkt in AI Snip. YouTube-Videos öffnen sich in der YouTube-App. Der rote Balken auf der Karte zeigt, wie weit du schon geschaut hast.",
         "Steuerung liegt auf dem Video: einmal tippen = ein-/ausblenden. ⏪ ▶ ⏩ in der Mitte, unten Zeitleiste, Tempo und ⛶ Vollbild, oben ▣ Bild-im-Bild und ⚙ Player-Einstellungen.",
         "Gesten: Doppeltippen links/rechts = 10 s zurück/vor (weiter tippen = 20 s, 30 s …). Rechts wischen = Lautstärke, links = Helligkeit. Gedrückt halten = 2×. Nach unten wischen = Mini-Player.",
-        "Mini-Player: Verlässt du die Seite, läuft das Video klein über den Reitern weiter – antippen holt es groß zurück, ✕ beendet.",
+        "Mini-Player: Verlässt du die Seite, läuft das Video klein über den Reitern weiter – antippen holt es groß zurück, ✕ beendet (Ton klingt kurz aus, die Leiste gleitet weg).",
+        "Auflösung: oben im Player „HD ▾“ – Auto oder feste Stufe (1080p, 720p, 480p …), Wechsel ohne Neustart an derselben Stelle. Standard getrennt für WLAN und mobile Daten unter ⚙. Manche Seiten bieten nur eine Auflösung an.",
+        "Wechsel zu Feed, Mini-Player oder Vollbild läuft ohne Hänger und ohne Rücksprung weiter.",
         "Nach ✕ zeigt das Video ein großes ▶ – es geht an derselben Stelle weiter. Die Stelle bleibt auch für später gemerkt.",
         "Home-Taste oder ▣: Das Video schwebt als kleines Fenster über anderen Apps weiter. Steuerung auch in der Benachrichtigung und auf dem Sperrbildschirm.",
         "Jede Funktion lässt sich unter ⚙ im Player (oder Einstellungen → 🎬 Video-Player) einzeln abschalten."
@@ -13093,6 +13319,7 @@ private val SCHNELLFRAGEN = listOf(
     "Wie richte ich das Morgen-Briefing ein?" to "Morgen-Briefing",
     "Wie bekomme ich das Widget?" to "Widget",
     "Wie bediene ich den Video-Player?" to "Videos",
+    "Wie stelle ich die Video-Auflösung ein?" to "Videos",
     "Wie ändere ich Farben und Verzierungen?" to "Aussehen & Sicherheit",
     "Was tun bei Anfragelimit?" to "Ausweich-Anbieter",
     "Wie blende ich Bezahlartikel aus?" to "Reiter „News“"
@@ -13837,8 +14064,8 @@ fun NewsScreen(
                 item(span = voll, key = "feedwahl") {
                     FeedWahlLeiste(optionenOffen) { optionenOffen = !optionenOffen }
                 }
-                if (optionenOffen) item(span = voll, key = "regionoptionen") {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item(span = voll, key = "regionoptionen") {
+                    Aufklappen(optionenOffen, abstand = 10.dp) {
                         RegionOptionen(
                             weitere = { oeffne("quellen") },
                             geaendert = { neuLaden() }
@@ -13931,7 +14158,7 @@ fun NewsScreen(
                 enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(),
                 exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(),
                 modifier = Modifier.align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = if (quer) 12.dp else if (Sprecher.textId != null) 100.dp else 18.dp)
+                    .padding(end = 16.dp, bottom = if (quer) 12.dp else spielerPlatz(100.dp, 18.dp))
             ) {
                 androidx.compose.material3.SmallFloatingActionButton(
                     onClick = {
@@ -13996,17 +14223,13 @@ fun UeberblickKarte(
                         .clickable { umschalten() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        if (offen) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                        contentDescription = if (offen) "Einklappen" else "Ausklappen",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(32.dp)
-                    )
+                    KlappPfeil(offen, MaterialTheme.colorScheme.onPrimaryContainer, 32.dp)
                 }
             }
-            if (!offen) {
+            Aufklappen(!offen) {
                 Text(vorschau, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-            } else {
+            }
+            Aufklappen(offen) {
                 Formatiert(text, id = id) { verweise ->
                     val e = verweise.mapNotNull { artikel.getOrNull(it - 1) }
                         .let { l -> l.firstOrNull { it.bild.isNotBlank() } ?: l.firstOrNull { !it.google } }
@@ -14381,7 +14604,7 @@ fun QuellenVergleich(a: FeedArtikel, zeigeArtikel: (String) -> Unit, schliessen:
         onDismissRequest = schliessen,
         title = { Text("📰 ${alle.size} Quellen") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weichGroesse().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 alle.forEach { x ->
                     Column(Modifier.fillMaxWidth().clickable {
                         val u = adresse(x)
@@ -15408,7 +15631,7 @@ fun StartScreen(
                             }
                             Klappknopf(offen)
                         }
-                        if (offen) {
+                        Aufklappen(offen) {
                             Formatiert(e.text)
                             Text(
                                 when {
@@ -15477,7 +15700,17 @@ fun StartScreen(
                     "inhalt" -> {
                         val c = en.chat!!
                         item(key = en.key) {
-                            Box(Modifier.padding(start = 10.dp)) {
+                            Box(
+                                Modifier
+                                    .animateItem(
+                                        fadeInSpec = androidx.compose.animation.core.tween(250),
+                                        placementSpec = androidx.compose.animation.core.tween(
+                                            250, easing = androidx.compose.animation.core.FastOutSlowInEasing
+                                        ),
+                                        fadeOutSpec = androidx.compose.animation.core.tween(200)
+                                    )
+                                    .padding(start = 10.dp)
+                            ) {
                                 ChatKarte(c.first, c.second, fmt, teil = "inhalt", einklappen = einklappen, naechster = naechster)
                             }
                         }
@@ -15640,11 +15873,7 @@ fun Klappknopf(offen: Boolean) {
             .background(MaterialTheme.colorScheme.primary),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            if (offen) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-            contentDescription = if (offen) "Einklappen" else "Ausklappen",
-            tint = MaterialTheme.colorScheme.onPrimary
-        )
+        KlappPfeil(offen, MaterialTheme.colorScheme.onPrimary)
     }
 }
 
@@ -16711,6 +16940,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 
 /** Bild-in-Bild aus dem Player heraus starten. */
 fun pipStarten(activity: Activity?) {
@@ -16912,6 +17143,7 @@ fun VideoSpieler(
                         Sprecher.titel.ifBlank { "Video" }, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f).padding(start = 8.dp)
                     )
+                    QualiKnopf { beruehrt = System.currentTimeMillis() }
                     TextButton(onClick = { pipStarten(activity) }) { Text("▣", color = Color.White, fontSize = 20.sp) }
                     IconButton(onClick = onEinst) { Icon(Icons.Default.Settings, contentDescription = "Player-Einstellungen", tint = Color.White) }
                 }
@@ -16976,6 +17208,43 @@ fun VideoSpieler(
     }
 }
 
+/** „HD ▾“: verfügbare Auflösungen des laufenden Videos (Auto + Stufen). */
+@Composable
+private fun QualiKnopf(beruehrt: () -> Unit) {
+    var offen by remember { mutableStateOf(false) }
+    val stufen = Sprecher.qualitaeten
+    val jetzt = Sprecher.aktuelleP
+    val text = when {
+        Sprecher.qualitaet > 0 -> qualiName(Sprecher.qualitaet)
+        jetzt >= 720 -> "HD"
+        jetzt > 0 -> "${jetzt}p"
+        else -> "Auto"
+    }
+    Box {
+        TextButton(onClick = { offen = true; beruehrt() }) { Text("$text ▾", color = Color.White) }
+        DropdownMenu(expanded = offen, onDismissRequest = { offen = false }) {
+            val auto = Sprecher.qualitaet == 0
+            DropdownMenuItem(
+                text = { Text((if (auto) "✓ " else "") + "Auto" + (if (auto && jetzt > 0) " (${jetzt}p)" else "")) },
+                onClick = { Sprecher.qualitaetSetzen(0); offen = false; beruehrt() }
+            )
+            stufen.forEach { p ->
+                DropdownMenuItem(
+                    text = { Text((if (Sprecher.qualitaet == p) "✓ " else "") + "${p}p" + (if (p >= 720) " HD" else "")) },
+                    onClick = { Sprecher.qualitaetSetzen(p); offen = false; beruehrt() }
+                )
+            }
+            if (stufen.size <= 1) {
+                DropdownMenuItem(
+                    text = { Text("Diese Seite bietet nur eine Auflösung", style = MaterialTheme.typography.bodySmall) },
+                    onClick = { offen = false },
+                    enabled = false
+                )
+            }
+        }
+    }
+}
+
 /** Startbild nach ✕ oder beim erneuten Öffnen: Vorschaubild mit großem ▶ – spielt an der gemerkten Stelle weiter. */
 @Composable
 fun VideoStartbild(bild: String, fortschritt: Float?, modifier: Modifier, onStart: () -> Unit) {
@@ -17020,7 +17289,7 @@ fun MiniPlayer(modifier: Modifier, oeffnen: () -> Unit) {
                 IconButton(onClick = { if (Sprecher.spricht) Sprecher.pause() else Sprecher.weiter(ctx) }) {
                     WiedergabeSymbol(Sprecher.spricht, Color.White)
                 }
-                IconButton(onClick = { Sprecher.beenden(ctx) }) { Icon(Icons.Default.Close, contentDescription = "Beenden", tint = Color.White) }
+                IconButton(onClick = { Sprecher.ausklingen(ctx) }) { Icon(Icons.Default.Close, contentDescription = "Beenden", tint = Color.White) }
             }
         }
     }
