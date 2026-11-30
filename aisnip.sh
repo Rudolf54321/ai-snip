@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 2.9 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.2 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,6 +8,30 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.2
+
+- 🌐 **Echte Websuche im Artikel-Chat:** Mit „Web“ sucht die KI wirklich im Netz (nicht nur im Artikel) und nennt Quellen – jetzt auch kostenlos über Groq. Klappt es nirgends, gibt es trotzdem eine Antwort mit Hinweis.
+- ⏳ **Viel seltener Anfragelimits:** Nachfragen schicken nur Zusammenfassung + passende Absätze (~⅔ weniger Tokens), bei Limit wird sofort gewechselt, pausierte Anbieter werden übersprungen.
+- ⚡ **Anbieter-Chip überall:** zeigt, wer gerade arbeitet – antippen zum schnellen Wechseln, mit Restzeit bei Limits. Bei Limit-Fehlern: „Zu … wechseln & nochmal“.
+
+## Neu in AI Snip 3.1 – schöner lesen
+
+- 🎨 **Farbstile** Rosé, Salbei, Lavendel und Mokka – hell und dunkel, mit warmen Tönen statt kaltem Blau.
+- 🍃 **Automatisch nach Jahreszeit:** Frühling Salbei, Sommer Rosé, Herbst Mokka, Winter Lavendel (änderbar).
+- 🌊 **Hintergründe mit Tiefe:** Wellen, Lichtpunkte, Hügel, Kreise – bewegen sich beim Scrollen leicht mit.
+- 📖 **Buchschrift** für Titel und Lesetext, rundere Karten, Pastell-Chips.
+- ✨ **Verzierungen:** Begrüßung mit Namen, Zweig-Ornament, Initiale, Zitat-Schmuck, Eckverzierungen, Zier-Trennlinien, Jahreszeiten-Deko (gerade: Schneeflocken und Advents-Sterne) und eine kleine Belohnung bei „Alles gelesen“.
+- ↑ **Sprungpfeil im Feed** mit Zahl der neuen Artikel.
+- Alles unter Einstellungen → Aussehen, mit Live-Vorschau.
+
+## Neu in AI Snip 3.0 – der neue Video-Player
+
+- 🎬 **Steuerung direkt auf dem Video** (antippen = ein/aus): ⏪ ▶ ⏩, Zeitleiste, Tempo, ⛶ Vollbild, ▣ Bild-im-Bild.
+- 👆 **Gesten wie bei PipePipe:** Doppeltippen ±10 s (weiter tippen = 20 s, 30 s …), rechts wischen = Lautstärke, links = Helligkeit, gedrückt halten = 2×, nach unten wischen = Mini-Player.
+- 📺 **Mini-Player** über den Reitern – weiter im Feed stöbern, antippen holt das Video zurück.
+- ▶ **Nach ✕ weiterschauen:** großes ▶ auf dem Startbild, die Stelle bleibt gemerkt. Roter Fortschrittsbalken auf der Feed-Karte.
+- ⚙ **Player-Einstellungen** direkt im Player – jede Funktion einzeln abschaltbar.
+
 ## Neu in AI Snip 2.9
 
 - 💬 **Lange Chats:** Antwortfeld und Knöpfe liegen fest unten – immer erreichbar. ⤒/⤓ springen zu Anfang und Ende, gezeigt werden die letzten 20 Nachrichten („ältere anzeigen“ holt mehr).
@@ -59,7 +83,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-2.9
+3.2
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -589,18 +613,59 @@ object Ai {
     }
 
     /** Artikel-Chat: Fragen zum Artikel und weiterführende Recherche (optional mit Websuche). */
-    suspend fun chat(a: ArtikelText, verlauf: List<ChatNachricht>, frage: String, web: Boolean): Ergebnis = withContext(Dispatchers.IO) {
-        val system = "Du bist ein Recherche-Assistent. Grundlage ist der unten stehende Artikel. Beantworte Fragen dazu und " +
-            "recherchiere auf Wunsch darüber hinaus. Beginne JEDE Antwort mit genau einem Marker: [Artikel], wenn die Antwort " +
-            "aus dem Artikel stammt, [Wissen], wenn sie aus deinem Allgemeinwissen stammt, oder [Web], wenn sie aus der Websuche stammt. " +
+    suspend fun chat(
+        a: ArtikelText, verlauf: List<ChatNachricht>, frage: String, web: Boolean, zusammenfassung: String = ""
+    ): Ergebnis = withContext(Dispatchers.IO) {
+        // Schlank: Zusammenfassung + die passendsten Artikel-Absätze statt des ganzen Artikels (spart ~2/3 der Tokens)
+        val kontext = buildString {
+            if (zusammenfassung.isNotBlank()) append("Zusammenfassung:\n").append(zusammenfassung.take(2_500)).append("\n\n")
+            append("Passende Auszüge aus dem Artikel:\n").append(auszug(a.text, frage, if (web) 1_800 else if (zusammenfassung.isBlank()) 5_000 else 3_000))
+        }
+        val nachrichten = verlauf.takeLast(6).map { (if (it.rolle == "user") "user" else "assistant") to it.text.take(1_200) } + ("user" to frage)
+        fun system(mitWeb: Boolean) = (
+            if (mitWeb) "Du bist ein Recherche-Assistent mit Websuche. Für diese Frage MUSST du im Web suchen und die Antwort auf aktuelle " +
+                "Webquellen stützen – nicht nur auf den Artikel. Der Artikel unten ist nur Hintergrund. Nenne die Quellen mit Link. "
+            else "Du bist ein Recherche-Assistent. Grundlage ist der unten stehende Artikel. Beantworte Fragen dazu und ergänze mit deinem Wissen. "
+            ) +
+            "Beginne JEDE Antwort mit genau einem Marker: [Artikel], wenn die Antwort aus dem Artikel stammt, [Wissen], wenn sie aus " +
+            "deinem Allgemeinwissen stammt, oder [Web], wenn sie aus der Websuche stammt. " +
             "Bei umstrittenen Themen stelle die unterschiedlichen Sichtweisen fair und mit Quellen dar. " +
             "Antworte in kurzen Absätzen, Wichtiges **fett**." + sprachZeile() +
-            "\n\nArtikel „${a.titel}“ (${a.quelle}):\n${a.text.take(12_000)}"
-        val nachrichten = verlauf.takeLast(10).map { (if (it.rolle == "user") "user" else "assistant") to it.text } + ("user" to frage)
-        mitAusweich(web) { id -> rufe(id, system, nachrichten, emptyList(), web) }
+            "\n\nArtikel „${a.titel}“ (${a.quelle}):\n$kontext"
+        if (!web) return@withContext mitAusweich(false) { id -> rufe(id, system(false), nachrichten, emptyList(), false) }
+        try {
+            mitAusweich(true) { id -> rufe(id, system(true), nachrichten, emptyList(), true) }
+        } catch (e: AiFehler) {
+            if (e.code !in setOf("E202", "E203", "E230", "E300", "E204")) throw e
+            // Websuche nirgends möglich → trotzdem antworten, mit klarem Hinweis
+            val r = mitAusweich(false) { id -> rufe(id, system(false), nachrichten, emptyList(), false) }
+            r.copy(text = "⚠ *Ohne Websuche (${e.message?.substringBefore(" (")}) – Antwort aus Artikel und KI-Wissen.*\n\n" + r.text)
+        }
     }
 
-    private val WEB_FAEHIG = setOf("gemini", "claude")
+    /** Die zur Frage passendsten Absätze des Artikels (Anfang immer dabei), in Originalreihenfolge. */
+    private fun auszug(text: String, frage: String, max: Int): String {
+        if (text.length <= max) return text
+        val absaetze = text.split(Regex("\n\\s*\n|\n")).map { it.trim() }.filter { it.length > 30 }
+        if (absaetze.isEmpty()) return text.take(max)
+        val woerter = frage.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 4 }.map { it.take(6) }.toSet()
+        val wertung = absaetze.mapIndexed { i, p ->
+            val l = p.lowercase()
+            i to (woerter.count { l.contains(it) } * 10 + (if (i == 0) 5 else 0))
+        }.sortedByDescending { it.second }
+        val wahl = mutableSetOf<Int>()
+        var laenge = 0
+        for ((i, _) in wertung) {
+            if (laenge + absaetze[i].length > max && wahl.isNotEmpty()) continue
+            wahl += i
+            laenge += absaetze[i].length
+            if (laenge >= max) break
+        }
+        return wahl.sorted().joinToString("\n\n") { absaetze[it] }.take(max)
+    }
+
+    /** Groq sucht über „browser_search“ – nur mit den GPT-OSS-Modellen. */
+    private val WEB_FAEHIG = setOf("gemini", "claude", "groq")
 
     /**
      * Führt einen Aufruf beim gewählten Anbieter aus – bei Limit/Überlastung/Verbindungsfehler automatisch beim nächsten
@@ -634,11 +699,18 @@ object Ai {
     private fun mitAusweich(nurWeb: Boolean = false, aufruf: (String) -> Ergebnis): Ergebnis {
         val erster = Einst.anbieter
         val kandidaten = if (Einst.ausweichAn || nurWeb) (listOf(erster) + Einst.reihenfolge()).distinct() else listOf(erster)
-        val nutzbar = kandidaten.filter { Einst.bereit(it) && (!nurWeb || it in WEB_FAEHIG) }
-        if (nutzbar.isEmpty()) {
-            throw if (nurWeb) AiFehler("E230", "Die Websuche braucht einen Key für Google Gemini oder Claude (Einstellungen)")
+        val alle = kandidaten.filter { Einst.bereit(it) && (!nurWeb || it in WEB_FAEHIG) }
+        if (alle.isEmpty()) {
+            throw if (nurWeb) AiFehler("E230", "Die Websuche braucht einen Key für Groq, Google Gemini oder Claude (Einstellungen)")
             else AiFehler("E200", "Kein API-Key für ${Anbieterliste.get(erster).name} hinterlegt (Einstellungen)")
         }
+        // Anbieter in der Limit-Pause überspringen – außer es bleibt sonst keiner
+        val frei = alle.filter { AiStatus.restSek(it) <= 0 }
+        if (frei.isEmpty()) {
+            val n = alle.minBy { AiStatus.restSek(it) }
+            throw AiFehler("E202", "${Anbieterliste.get(n).name.substringBefore(" (")} am Limit – wieder frei in ${AiStatus.restText(n)}", AiStatus.restSek(n).toInt())
+        }
+        val nutzbar = frei
         var letzter: AiFehler? = null
         for ((nr, id) in nutzbar.withIndex()) {
             // Gibt es noch einen Ausweich-Anbieter, wird bei Anfragelimit nicht gewartet, sondern sofort gewechselt
@@ -649,15 +721,21 @@ object Ai {
                 continue
             }
             try {
+                AiStatus.aktiv = id
                 val r = aufruf(id)
                 val kosten = r.tokensIn / 1_000_000.0 * Einst.preisIn(id) + r.tokensOut / 1_000_000.0 * Einst.preisOut(id)
                 if (kosten > 0) Einst.addAusgaben(kosten)
                 return r.copy(kosten = kosten, anbieter = id, ausweich = id != erster)
             } catch (e: AiFehler) {
-                letzter = e
+                if (e.code == "E202") AiStatus.pause(id, e.warte)
+                // Fehlermeldung nennt den Anbieter („Groq: Anfragelimit …“)
+                val name = Anbieterliste.get(id).name.substringBefore(" (")
+                letzter = if (e.message?.startsWith(name) == true) e else AiFehler(e.code, "$name: ${e.message}", e.warte)
                 val weiter = e.code in setOf("E202", "E203", "E300", "E204")
-                if (!weiter || (!Einst.ausweichAn && !nurWeb)) throw e
-                DevLog.log("E220", "Anbieter ${Anbieterliste.get(id).name} fällt aus (${e.code}) – versuche nächsten")
+                if (!weiter || (!Einst.ausweichAn && !nurWeb)) throw letzter
+                DevLog.log("E220", "Anbieter $name fällt aus (${e.code}) – versuche nächsten")
+            } finally {
+                AiStatus.aktiv = ""
             }
         }
         throw letzter ?: AiFehler("E203", "Kein Anbieter erreichbar")
@@ -741,7 +819,12 @@ object Ai {
         return when (a.typ) {
             "gemini" -> gemini(key, modell, system, nachrichten, bilder, web)
             "claude" -> claude(key, modell, system, nachrichten, bilder, web)
-            else -> openaiKompatibel(basisUrl(id), key, modell, system, nachrichten, if (id == "openai") bilder else emptyList(), a.name)
+            else -> openaiKompatibel(
+                basisUrl(id), key,
+                // Websuche bei Groq nur mit GPT-OSS
+                if (web && id == "groq" && !modell.contains("gpt-oss")) "openai/gpt-oss-120b" else modell,
+                system, nachrichten, if (id == "openai") bilder else emptyList(), a.name, web && id == "groq"
+            )
         }
     }
 
@@ -830,7 +913,7 @@ object Ai {
 
     private fun openaiKompatibel(
         basis: String, key: String, modell: String, system: String,
-        nachrichten: List<Pair<String, String>>, bilder: List<ByteArray>, name: String
+        nachrichten: List<Pair<String, String>>, bilder: List<ByteArray>, name: String, groqWeb: Boolean = false
     ): Ergebnis {
         val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", system))
         nachrichten.forEachIndexed { i, (rolle, text) ->
@@ -846,11 +929,20 @@ object Ai {
             }
         }
         val body = JSONObject().put("model", modell).put("messages", msgs)
+        if (groqWeb) {
+            body.put("tools", JSONArray().put(JSONObject().put("type", "browser_search")))
+            body.put("tool_choice", "required")
+        }
         val j = post("$basis/chat/completions", mapOf("Authorization" to "Bearer $key"), body.toString())
         return try {
             val text = j.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
             val u = j.optJSONObject("usage")
-            Ergebnis(text.trim(), u?.optInt("prompt_tokens") ?: 0, u?.optInt("completion_tokens") ?: 0, 0.0, false, 0)
+            // Quellen-Links aus der Antwort (Groq-Websuche nennt sie im Text)
+            val links = if (groqWeb) Regex("https?://[^\\s)\\]>\"']+").findAll(text).map { m ->
+                val url = m.value.trimEnd('.', ',', ';')
+                (try { java.net.URL(url).host.removePrefix("www.") } catch (_: Exception) { url }) to url
+            }.distinctBy { it.second }.take(8).toList() else emptyList()
+            Ergebnis(text.trim(), u?.optInt("prompt_tokens") ?: 0, u?.optInt("completion_tokens") ?: 0, 0.0, false, 0, links = links)
         } catch (e: JSONException) {
             throw AiFehler("E207", "Unerwartete Antwort von $name (Felder: ${j.keys().asSequence().joinToString()})")
         }
@@ -964,9 +1056,10 @@ object Ai {
                 if (e.code != "E202" && e.code != "E203") throw e
                 letzter = e
                 DevLog.log(e.code, "Versuch ${versuch + 1}/3: ${e.message}")
-                if (e.code == "E202" && (e.warte < 0 || ausweichBereit.get() == true)) throw e
+                // Limit: sofort zum nächsten Anbieter; ohne Ausweich nur kurze Wartezeiten (≤ 15 s) einmal abwarten
+                if (e.code == "E202" && (e.warte < 0 || e.warte > 15 || ausweichBereit.get() == true || versuch >= 1)) throw e
                 if (versuch < 2) {
-                    if (e.code == "E202") warten((if (e.warte > 0) e.warte + 1 else 20).coerceIn(3, 60))
+                    if (e.code == "E202") warten((if (e.warte > 0) e.warte + 1 else 8).coerceIn(3, 16))
                     else Thread.sleep(if (versuch == 0) 2_000L else 5_000L)
                 }
             }
@@ -1300,6 +1393,155 @@ object Anbieterliste {
     )
 
     fun get(id: String): Anbieter = ALLE.firstOrNull { it.id == id } ?: ALLE[1]
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/AnbieterChip.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/AnbieterChip.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import java.util.Calendar
+
+/** Laufzeit-Zustand der KI-Anbieter: wer gerade arbeitet und wer in der Limit-Pause ist. */
+object AiStatus {
+    /** Anbieter → Zeitpunkt, ab dem er wieder gefragt wird. */
+    val pauseBis = mutableStateMapOf<String, Long>()
+    /** Anbieter, der gerade eine Anfrage bearbeitet ("" = keiner). */
+    var aktiv by mutableStateOf("")
+
+    /** Nach HTTP 429: gemeldete Wartezeit merken (Tageslimit → bis Mitternacht, unbekannt → 60 s). */
+    fun pause(id: String, warte: Int) {
+        val jetzt = System.currentTimeMillis()
+        val bis = when {
+            warte < 0 -> Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_MONTH, 1)
+                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 5); set(Calendar.SECOND, 0)
+            }.timeInMillis
+            warte == 0 -> jetzt + 60_000L
+            else -> jetzt + warte * 1000L + 1000L
+        }
+        pauseBis[id] = bis
+    }
+
+    fun restSek(id: String): Long = ((pauseBis[id] ?: 0L) - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L
+
+    fun restText(id: String): String {
+        val s = restSek(id)
+        return when {
+            s >= 3600 -> "${s / 3600} h"
+            s >= 60 -> "${s / 60} min"
+            else -> "$s s"
+        }
+    }
+
+    /** Erster anderer Anbieter mit Key, der gerade nicht pausiert. */
+    fun alternative(ausser: String = Einst.anbieter): String? =
+        (Einst.reihenfolge() + Anbieterliste.ALLE.map { it.id }).distinct()
+            .firstOrNull { it != ausser && Einst.bereit(it) && restSek(it) <= 0 }
+
+    fun kurz(id: String): String = Anbieterliste.get(id).name.substringBefore(" (")
+}
+
+private val MIT_WEB = setOf("gemini", "claude", "groq")
+
+/**
+ * Kleiner Chip „⚡ Groq ▾“: zeigt den aktiven KI-Anbieter, antippen = schnell wechseln.
+ * ⏳ = Anbieter macht gerade Limit-Pause, 🌐 = kann im Web suchen.
+ */
+@Composable
+fun AnbieterChip(modifier: Modifier = Modifier, farbe: Color = textFarbe()) {
+    var offen by remember { mutableStateOf(false) }
+    var takt by remember { mutableLongStateOf(0L) }
+    // Restzeiten sekündlich auffrischen, solange eine Pause läuft
+    LaunchedEffect(AiStatus.pauseBis.size, offen) {
+        while (AiStatus.pauseBis.values.any { it > System.currentTimeMillis() }) {
+            delay(1000)
+            takt++
+        }
+    }
+    val id = Einst.anbieter
+    val pausiert = AiStatus.restSek(id) > 0 && takt >= 0
+    Box(modifier) {
+        TextButton(
+            onClick = { offen = true },
+            contentPadding = PaddingValues(horizontal = 6.dp),
+            modifier = Modifier.height(36.dp)
+        ) {
+            Text(
+                (if (AiStatus.aktiv.isNotEmpty()) "⟳ " else if (pausiert) "⏳ " else "⚡ ") +
+                    AiStatus.kurz(if (AiStatus.aktiv.isNotEmpty()) AiStatus.aktiv else id) + " ▾",
+                style = MaterialTheme.typography.labelMedium, color = farbe, maxLines = 1
+            )
+        }
+        DropdownMenu(expanded = offen, onDismissRequest = { offen = false }) {
+            Text(
+                "KI-Anbieter", style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.primary
+            )
+            Anbieterliste.ALLE.filter { Einst.bereit(it.id) }.forEach { a ->
+                val rest = AiStatus.restSek(a.id)
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            (if (a.id == id) "✓ " else "    ") + a.name.substringBefore(" (") +
+                                (if (a.id in MIT_WEB) "  🌐" else "") +
+                                (if (rest > 0) "  ⏳ ${AiStatus.restText(a.id)}" else "")
+                        )
+                    },
+                    onClick = {
+                        Einst.anbieter = a.id
+                        offen = false
+                    }
+                )
+            }
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text((if (Einst.ausweichAn) "✓ " else "    ") + "Automatisch wechseln bei Limit") },
+                onClick = { Einst.ausweichAn = !Einst.ausweichAn }
+            )
+            if (Anbieterliste.ALLE.count { Einst.bereit(it.id) } < 2) {
+                Text(
+                    "Tipp: Einen zweiten kostenlosen Anbieter (z. B. Groq oder Cerebras) unter Einstellungen eintragen – dann wird bei Limits gewechselt.",
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp).width(240.dp)
+                )
+            }
+        }
+    }
+}
+
+/** Bei Anfragelimit: Knopf „Zu Cerebras wechseln & nochmal“. */
+@Composable
+fun LimitWechsel(fehler: String, nochmal: () -> Unit) {
+    if (!fehler.contains("E202")) return
+    val alt = AiStatus.alternative() ?: return
+    TextButton(onClick = {
+        Einst.anbieter = alt
+        nochmal()
+    }) { Text("⚡ Zu ${AiStatus.kurz(alt)} wechseln & nochmal") }
 }
 AISNIP_EOF
 
@@ -4268,6 +4510,33 @@ object Einst {
     /** Google-Links nur im WLAN auflösen (Bilder & Zusammenfassung für Google-Artikel). */
     var googleNurWlan by BoolP("google_wlan", false)
 
+    // 3.1: Stil & Verzierungen
+    var farbStil by StrP("farb_stil", "jahreszeit")
+    var stilFruehling by StrP("stil_fruehling", "salbei")
+    var stilSommer by StrP("stil_sommer", "rose")
+    var stilHerbst by StrP("stil_herbst", "mokka")
+    var stilWinter by StrP("stil_winter", "lavendel")
+    var hgMuster by StrP("hg_muster", "wellen")
+    var buchSchrift by BoolP("buch_schrift", true)
+    var begruessung by BoolP("begruessung", true)
+    var nutzerName by StrP("nutzer_name", "")
+    var dekoZweig by BoolP("deko_zweig", true)
+    var dekoTrenner by BoolP("deko_trenner", true)
+    var dekoInitiale by BoolP("deko_initiale", true)
+    var dekoZitat by BoolP("deko_zitat", true)
+    var dekoEcken by BoolP("deko_ecken", true)
+    var dekoJahreszeit by BoolP("deko_jahreszeit", true)
+    var dekoBelohnung by BoolP("deko_belohnung", true)
+
+    // 3.0: Video-Player
+    var videoDoppeltipp by BoolP("video_doppeltipp", true)
+    var videoWischen by BoolP("video_wischen", true)
+    var videoHalten by BoolP("video_halten", true)
+    var videoRunter by BoolP("video_runter", true)
+    var videoMini by BoolP("video_mini", true)
+    var videoMerken by BoolP("video_merken", true)
+    var videoBenachrichtigung by BoolP("video_benachrichtigung", true)
+
     // 2.7: Bezahlartikel nicht aufnehmen
     var ohneBezahl by BoolP("ohne_bezahl", false)
     var bildHolenErklaert by BoolP("bild_holen_erklaert", false)
@@ -6373,7 +6642,8 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
             "hilfe" -> HilfeScreen(onBack = zurueck, scroll = sc("hilfe"))
             "quellen" -> QuellenScreen(onBack = zurueck, scroll = sc("quellen"))
             "artikel" -> ArtikelAnsicht(url = artikelUrl, text = null, imFenster = false, onSchliessen = zurueck)
-            "video" -> VideoAnsicht(seite = artikelUrl, onBack = zurueck)
+            "video" -> VideoAnsicht(seite = artikelUrl, onBack = zurueck, oeffneEinst = { oeffne("videoeinst") })
+            "videoeinst" -> Seite("🎬 Video-Player", zurueck, sc("videoeinst")) { VideoPlayerKarte() }
             "suche" -> SucheScreen(onBack = zurueck, zeigeArtikel = zeigeArtikel)
             "briefing" -> BriefingScreen(onBack = zurueck, scroll = sc("briefing"))
             else -> {
@@ -6439,8 +6709,17 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                 }
             }
         }
-        val leisteZeigen = Sprecher.textId != null && !Video.pip && !(seite == "video" && Sprecher.leisteAus)
-        if (leisteZeigen) {
+        // Video-Seite hat die Steuerung auf dem Bild; anderswo erscheint der Mini-Player
+        val leisteZeigen = Sprecher.textId != null && !Video.pip && seite != "video" && seite != "videoeinst"
+        val mini = leisteZeigen && Sprecher.modus == Modus.VIDEO && Einst.videoMini
+        if (mini) {
+            MiniPlayer(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .then(if (aufTabs && !breit) Modifier.padding(bottom = 80.dp) else Modifier)
+                    .navigationBarsPadding()
+            ) { oeffneVideo() }
+        } else if (leisteZeigen) {
             VorleseLeiste(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -6566,6 +6845,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.offset
 
 /** Ein Textabschnitt: h = Überschrift, p = Absatz, li = Aufzählung, ol = nummeriert. */
 data class Block(
@@ -6762,27 +7044,30 @@ fun Formatiert(
     }
     val aktiv = Sprecher.textId == id
     val satz = if (aktiv) Sprecher.bereich() else null
+    // Erster Fließtext-Absatz bekommt die Initiale
+    val ersterAbsatz = bloecke.firstOrNull { it.typ != "h" && it.typ != "li" && it.typ != "ol" }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(abstand)) {
         for ((g, liste) in gruppen) {
+            if (g == "fazit") ZierTrenner()
             when (g) {
                 "blick" -> Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().zierEcken(MaterialTheme.colorScheme.primary)
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        liste.forEach { BlockText(it, satz, aktiv, MaterialTheme.colorScheme.onPrimaryContainer) }
+                        liste.forEach { BlockText(it, satz, aktiv, MaterialTheme.colorScheme.onPrimaryContainer, it === ersterAbsatz) }
                     }
                 }
                 "fazit" -> Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().zierEcken(MaterialTheme.colorScheme.primary)
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        liste.forEach { BlockText(it, satz, aktiv, MaterialTheme.colorScheme.onSecondaryContainer) }
+                        liste.forEach { BlockText(it, satz, aktiv, MaterialTheme.colorScheme.onSecondaryContainer, it === ersterAbsatz) }
                     }
                 }
                 else -> liste.forEach { b ->
-                    BlockText(b, satz, aktiv, null)
+                    BlockText(b, satz, aktiv, null, b === ersterAbsatz)
                     if (b.typ == "h" && b.verweise.isNotEmpty() && nachUeberschrift != null) nachUeberschrift(b.verweise)
                 }
             }
@@ -6791,7 +7076,7 @@ fun Formatiert(
 }
 
 @Composable
-private fun BlockText(b: Block, satz: IntRange?, aktiv: Boolean, ueberschriftFarbe: Color?) {
+private fun BlockText(b: Block, satz: IntRange?, aktiv: Boolean, ueberschriftFarbe: Color?, initiale: Boolean = false) {
     val ctx = LocalContext.current
     val hl = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)
     val ende = b.start + b.text.length
@@ -6805,6 +7090,19 @@ private fun BlockText(b: Block, satz: IntRange?, aktiv: Boolean, ueberschriftFar
         }
     } else {
         b.text
+    }.let { t ->
+        // Initiale: erster Buchstabe groß und verziert, wie im Buch
+        if (initiale && Einst.dekoInitiale && t.text.isNotEmpty() && t.text.first().isLetter()) {
+            buildAnnotatedString {
+                append(t)
+                addStyle(
+                    SpanStyle(
+                        fontSize = 2.2.em, color = MaterialTheme.colorScheme.primary,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Serif, fontWeight = FontWeight.Bold
+                    ), 0, 1
+                )
+            }
+        } else t
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val bringer = remember { BringIntoViewRequester() }
@@ -6827,7 +7125,12 @@ private fun BlockText(b: Block, satz: IntRange?, aktiv: Boolean, ueberschriftFar
                 }
             }
         }
-    val absatz = MaterialTheme.typography.bodyLarge.copy(lineHeight = 1.45.em)
+    val schrift = if (Einst.buchSchrift) androidx.compose.ui.text.font.FontFamily.Serif else androidx.compose.ui.text.font.FontFamily.Default
+    val absatz = MaterialTheme.typography.bodyLarge.copy(lineHeight = 1.5.em, fontFamily = schrift)
+    // Ganzer Absatz ist ein Zitat → mit Schmuck-Anführungszeichen hervorheben
+    val roh = b.text.text.trim()
+    val istZitat = Einst.dekoZitat && b.typ !in setOf("h", "li", "ol") && roh.length in 20..400 &&
+        (roh.first() in "„\"»“" && roh.last() in "“\"«”")
     when (b.typ) {
         "h" -> Text(
             anzeige,
@@ -6838,7 +7141,7 @@ private fun BlockText(b: Block, satz: IntRange?, aktiv: Boolean, ueberschriftFar
         )
         "lead" -> Text(
             anzeige,
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 1.5.em, fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 1.5.em, fontWeight = FontWeight.SemiBold, fontFamily = schrift),
             onTextLayout = { layout = it },
             modifier = mod
         )
@@ -6851,7 +7154,20 @@ private fun BlockText(b: Block, satz: IntRange?, aktiv: Boolean, ueberschriftFar
             Spacer(Modifier.width(10.dp))
             Text(anzeige, style = absatz, onTextLayout = { layout = it }, modifier = mod.weight(1f))
         }
-        else -> Text(anzeige, style = absatz, onTextLayout = { layout = it }, modifier = mod)
+        else -> if (istZitat) {
+            Box(
+                Modifier.fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    .padding(start = 34.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)
+            ) {
+                Text(
+                    "“", fontSize = 44.sp, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                    modifier = Modifier.offset(x = (-28).dp, y = (-12).dp)
+                )
+                Text(anzeige, style = absatz.copy(fontStyle = FontStyle.Italic), onTextLayout = { layout = it }, modifier = mod)
+            }
+        } else Text(anzeige, style = absatz, onTextLayout = { layout = it }, modifier = mod)
     }
 }
 
@@ -8045,11 +8361,18 @@ object Sprecher {
 
     private fun posMerken() {
         val c = app ?: return
-        if (modus != Modus.VIDEO || videoSeite.isEmpty()) return
+        if (modus != Modus.VIDEO || videoSeite.isEmpty() || !Einst.videoMerken) return
         val p = posMs
         val nahEnde = dauerMs > 0 && p > dauerMs - 15_000
+        val k = videoSeite.hashCode().toString()
         posSpeicher(c).edit().apply {
-            if (p < 5_000 || nahEnde) remove(videoSeite.hashCode().toString()) else putLong(videoSeite.hashCode().toString(), p)
+            if (p < 5_000 || nahEnde) {
+                remove(k)
+                remove("d$k")
+            } else {
+                putLong(k, p)
+                if (dauerMs > 0) putLong("d$k", dauerMs)
+            }
         }.apply()
     }
 
@@ -8071,7 +8394,7 @@ object Sprecher {
         bild = null
         videoSeite = seite
         videoFehler = null
-        posMs = posSpeicher(c).getLong(seite.hashCode().toString(), 0L)
+        posMs = if (Einst.videoMerken) posSpeicher(c).getLong(seite.hashCode().toString(), 0L) else 0L
         dauerMs = 0L
         videoBreite = 16
         videoHoehe = 9
@@ -8144,7 +8467,8 @@ object Sprecher {
             DevLog.log("E488", "Video konnte nicht starten", e)
         }
         sitzungAktualisieren()
-        VorleseService.start(c)
+        // Steuerung in Benachrichtigung & Sperrbildschirm (hält auch den Ton im Hintergrund am Leben)
+        if (Einst.videoBenachrichtigung) VorleseService.start(c)
     }
 
     private val flaechen = mutableListOf<Surface>()
@@ -8600,6 +8924,485 @@ class VorleseService : Service() {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Stil.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Stil.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Calendar
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.random.Random
+
+/** Farbstile: Rosé, Salbei, Lavendel, Mokka – je hell und dunkel; „jahreszeit“ wechselt automatisch. */
+object Stil {
+    class Farben(
+        val akzent: Long, val akzentD: Long,
+        val hg: Long, val hgD: Long,
+        val karte: Long, val karteD: Long,
+        val text: Long, val textD: Long,
+        val pastell: Long, val pastellD: Long,
+        val aufPastell: Long, val aufPastellD: Long
+    )
+
+    val FARBEN = mapOf(
+        "rose" to Farben(0xFFB9667B, 0xFFD98FA2, 0xFFFBF4F1, 0xFF24181C, 0xFFFFFFFF, 0xFF332227, 0xFF3D2A2F, 0xFFF7E6EB, 0xFFF4DDE3, 0xFF4A2D36, 0xFF7A3B4C, 0xFFF3D3DC),
+        "salbei" to Farben(0xFF6E8F70, 0xFF8DB38F, 0xFFF5F3EC, 0xFF18201A, 0xFFFFFEFA, 0xFF223025, 0xFF2E3A2F, 0xFFEAF2E8, 0xFFE1EADF, 0xFF2F4432, 0xFF3F5741, 0xFFD7E8D6),
+        "lavendel" to Farben(0xFF8574BF, 0xFFA898DC, 0xFFF5F4F8, 0xFF1C1A28, 0xFFFFFFFF, 0xFF27233A, 0xFF2F2A40, 0xFFEEEBFA, 0xFFE7E2F5, 0xFF363050, 0xFF4A3F73, 0xFFE2DCF7),
+        "mokka" to Farben(0xFFA86A53, 0xFFD99A86, 0xFFF6F0EA, 0xFF221C19, 0xFFFFFDFB, 0xFF352C28, 0xFF3A2C26, 0xFFF3E9E4, 0xFFEFDCD2, 0xFF45372F, 0xFF6B4434, 0xFFF0D5CA)
+    )
+
+    val NAMEN = listOf("jahreszeit" to "🍃 Jahreszeit", "rose" to "🌸 Rosé", "salbei" to "🌿 Salbei", "lavendel" to "💜 Lavendel", "mokka" to "☕ Mokka", "klassik" to "Klassik")
+
+    fun saison(): String {
+        val m = Calendar.getInstance().get(Calendar.MONTH) + 1
+        return when (m) {
+            3, 4, 5 -> "fruehling"
+            6, 7, 8 -> "sommer"
+            9, 10, 11 -> "herbst"
+            else -> "winter"
+        }
+    }
+
+    fun advent(): Boolean {
+        val c = Calendar.getInstance()
+        val m = c.get(Calendar.MONTH)
+        val d = c.get(Calendar.DAY_OF_MONTH)
+        return (m == Calendar.NOVEMBER && d >= 27) || (m == Calendar.DECEMBER && d <= 26)
+    }
+
+    /** Der gerade gültige Farbstil (bei „Jahreszeit“ nach Datum). */
+    fun aktuell(): String = when (val s = Einst.farbStil) {
+        "jahreszeit" -> when (saison()) {
+            "fruehling" -> Einst.stilFruehling
+            "sommer" -> Einst.stilSommer
+            "herbst" -> Einst.stilHerbst
+            else -> Einst.stilWinter
+        }
+        else -> s
+    }
+
+    /** Farbschema eines Stils – baut auf dem abgestimmten Schema auf und setzt warme Flächen. */
+    fun schema(stil: String, dunkel: Boolean): ColorScheme? {
+        val f = FARBEN[stil] ?: return null
+        val a = Color(if (dunkel) f.akzentD else f.akzent)
+        val b = abgestimmt(a, dunkel)
+        val hg = Color(if (dunkel) f.hgD else f.hg)
+        val karte = Color(if (dunkel) f.karteD else f.karte)
+        val text = Color(if (dunkel) f.textD else f.text)
+        val pastell = Color(if (dunkel) f.pastellD else f.pastell)
+        val aufPastell = Color(if (dunkel) f.aufPastellD else f.aufPastell)
+        val etwas = if (dunkel) Color.White.copy(alpha = 0.04f) else Color.Black.copy(alpha = 0.03f)
+        return b.copy(
+            primary = a, onPrimary = if (dunkel) hg else Color.White,
+            primaryContainer = pastell, onPrimaryContainer = aufPastell,
+            secondaryContainer = pastell, onSecondaryContainer = aufPastell,
+            tertiaryContainer = pastell, onTertiaryContainer = aufPastell,
+            background = hg, onBackground = text, surface = hg, onSurface = text,
+            surfaceVariant = pastell, onSurfaceVariant = text.copy(alpha = 0.75f),
+            surfaceContainerLowest = karte, surfaceContainerLow = karte,
+            surfaceContainer = karte, surfaceContainerHigh = mische(etwas, karte),
+            surfaceContainerHighest = karte,
+            outlineVariant = pastell
+        )
+    }
+
+    private fun mische(oben: Color, unten: Color): Color {
+        val a = oben.alpha
+        return Color(
+            red = oben.red * a + unten.red * (1 - a), green = oben.green * a + unten.green * (1 - a),
+            blue = oben.blue * a + unten.blue * (1 - a), alpha = 1f
+        )
+    }
+
+    fun trennZeichen(): String = when (aktuell()) {
+        "salbei" -> "❧  ✿  ☙"
+        "lavendel" -> "✧  ❀  ✧"
+        "mokka" -> "✦  ✧  ✦"
+        else -> "✦  ❦  ✦"
+    }
+
+    fun gruss(): String {
+        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val g = when (h) {
+            in 5..10 -> "Guten Morgen"
+            in 11..16 -> "Hallo"
+            in 17..21 -> "Guten Abend"
+            else -> "Gute Nacht"
+        }
+        val name = Einst.nutzerName.trim()
+        return if (name.isEmpty()) g else "$g, $name"
+    }
+}
+
+// ======================= Hintergründe mit Tiefe =======================
+
+/** Muster über der Hintergrundfarbe: Wellen, Lichtpunkte, Hügel, weiche Kreise oder schlicht. Bewegt sich leicht beim Scrollen. */
+@Composable
+fun StilMuster(scheme: ColorScheme, dunkel: Boolean) {
+    val muster = Einst.hgMuster
+    if (muster == "schlicht") return
+    val a = scheme.primary
+    val b = scheme.tertiary
+    val punkte: List<FloatArray> = remember { Random(7).let { r -> List(18) { floatArrayOf(r.nextFloat(), r.nextFloat(), 0.02f + r.nextFloat() * 0.10f, r.nextFloat()) } } }
+    Canvas(Modifier.fillMaxSize()) {
+        val y = if (Einst.bewegterHg) Parallax.y else 0f
+        val w = size.width
+        val h = size.height
+        val st = if (dunkel) 1.6f else 1f
+        when (muster) {
+            "wellen" -> for (i in 0..2) {
+                val basis = h * (0.60f + 0.12f * i) + sin(y / 1600f + i) * 14f * (i + 1)
+                val p = Path().apply {
+                    moveTo(0f, basis)
+                    cubicTo(w * 0.25f, basis - h * 0.06f, w * 0.55f, basis + h * 0.06f, w, basis - h * 0.02f)
+                    lineTo(w, h)
+                    lineTo(0f, h)
+                    close()
+                }
+                drawPath(p, a.copy(alpha = (0.05f + 0.03f * i) * st))
+            }
+            "lichter" -> punkte.forEachIndexed { i, q ->
+                val tiefe = 0.3f + q[3]
+                var py = (q[1] * h - y * 0.06f * tiefe) % h
+                if (py < 0) py += h
+                drawCircle(
+                    (if (i % 3 == 0) b else a).copy(alpha = (0.04f + 0.08f * q[3]) * st),
+                    radius = w * q[2], center = Offset(q[0] * w, py)
+                )
+            }
+            "huegel" -> {
+                drawCircle(a.copy(alpha = 0.10f * st), radius = w * 0.08f, center = Offset(w * 0.80f, h * 0.14f - y * 0.01f))
+                for (i in 0..2) {
+                    val basis = h * (0.58f + 0.13f * i) - y * 0.015f * (3 - i)
+                    val p = Path().apply {
+                        moveTo(0f, basis)
+                        lineTo(w * 0.22f, basis - h * 0.06f)
+                        lineTo(w * 0.47f, basis + h * 0.01f)
+                        lineTo(w * 0.72f, basis - h * 0.07f)
+                        lineTo(w, basis - h * 0.02f)
+                        lineTo(w, h)
+                        lineTo(0f, h)
+                        close()
+                    }
+                    drawPath(p, a.copy(alpha = (0.05f + 0.035f * i) * st))
+                }
+            }
+            else -> {
+                drawCircle(a.copy(alpha = 0.10f * st), radius = w * 0.75f,
+                    center = Offset(w * (0.15f + 0.10f * sin(y / 2600f)), h * (0.18f + 0.12f * sin(y / 1700f))))
+                drawCircle(b.copy(alpha = 0.08f * st), radius = w * 0.65f,
+                    center = Offset(w * (0.90f - 0.12f * cos(y / 2100f)), h * (0.78f - 0.14f * sin(y / 1900f))))
+            }
+        }
+    }
+}
+
+/** Jahreszeiten-Deko: Blüten, Sonne, Blätter, Schneeflocken (im Advent zusätzlich Sterne). */
+@Composable
+fun JahreszeitDeko(scheme: ColorScheme) {
+    if (!Einst.dekoJahreszeit) return
+    val saison = Stil.saison()
+    val advent = Stil.advent()
+    val teile: List<FloatArray> = remember { Random(11).let { r -> List(14) { floatArrayOf(r.nextFloat(), r.nextFloat() * 0.75f, 0.6f + r.nextFloat() * 0.8f, r.nextFloat() * 360f) } } }
+    val text = scheme.onBackground
+    val akzent = scheme.primary
+    Canvas(Modifier.fillMaxSize()) {
+        val y = if (Einst.bewegterHg) Parallax.y else 0f
+        val w = size.width
+        val h = size.height
+        val e = 7.dp.toPx()
+        if (saison == "sommer") {
+            val m = Offset(w * 0.92f, h * 0.06f)
+            drawCircle(Color(0xFFF2C46D).copy(alpha = 0.18f), radius = e * 3.5f, center = m)
+            for (i in 0 until 10) {
+                val wi = (i / 10f) * 2f * PI.toFloat() + y / 4000f
+                drawLine(Color(0xFFF2C46D).copy(alpha = 0.16f), m + Offset(cos(wi) * e * 5, sin(wi) * e * 5), m + Offset(cos(wi) * e * 9, sin(wi) * e * 9), strokeWidth = 2f)
+            }
+            return@Canvas
+        }
+        teile.forEachIndexed { i, q ->
+            var py = (q[1] * h - y * 0.05f * q[2]) % (h * 0.8f)
+            if (py < 0) py += h * 0.8f
+            val c = Offset(q[0] * w, py)
+            val g = e * q[2]
+            when {
+                advent && i % 3 == 0 -> stern(c, g * 1.1f, Color(0xFFE8C77A).copy(alpha = 0.55f))
+                saison == "winter" -> flocke(c, g, text.copy(alpha = 0.22f))
+                saison == "fruehling" -> bluete(c, g, akzent.copy(alpha = 0.25f))
+                saison == "herbst" -> rotate(q[3] + y / 30f, pivot = c) {
+                    drawOval(Color(0xFFD08A4E).copy(alpha = 0.28f), topLeft = c - Offset(g, g * 0.5f), size = Size(g * 2, g))
+                }
+            }
+        }
+    }
+}
+
+private fun DrawScope.stern(c: Offset, r: Float, farbe: Color) {
+    val p = Path()
+    for (i in 0 until 8) {
+        val wi = i * PI.toFloat() / 4f - PI.toFloat() / 2f
+        val rr = if (i % 2 == 0) r else r * 0.38f
+        val x = c.x + cos(wi) * rr
+        val yy = c.y + sin(wi) * rr
+        if (i == 0) p.moveTo(x, yy) else p.lineTo(x, yy)
+    }
+    p.close()
+    drawPath(p, farbe)
+}
+
+private fun DrawScope.flocke(c: Offset, r: Float, farbe: Color) {
+    for (i in 0 until 3) {
+        val wi = i * PI.toFloat() / 3f
+        drawLine(farbe, c - Offset(cos(wi) * r, sin(wi) * r), c + Offset(cos(wi) * r, sin(wi) * r), strokeWidth = 1.5f)
+    }
+}
+
+private fun DrawScope.bluete(c: Offset, r: Float, farbe: Color) {
+    for (i in 0 until 5) {
+        val wi = i * 2f * PI.toFloat() / 5f
+        drawCircle(farbe, radius = r * 0.45f, center = c + Offset(cos(wi) * r * 0.5f, sin(wi) * r * 0.5f))
+    }
+    drawCircle(Color(0xFFF2C46D).copy(alpha = 0.4f), radius = r * 0.25f, center = c)
+}
+
+// ======================= Verzierungen =======================
+
+/** Feines Linien-Ornament je Stil: Rosenzweig, Blätterranke, Lavendelzweig, Sterne. */
+@Composable
+fun ZierZweig(modifier: Modifier = Modifier) {
+    if (!Einst.dekoZweig) return
+    val stil = Stil.aktuell()
+    val a = MaterialTheme.colorScheme.primary
+    val pastell = MaterialTheme.colorScheme.primaryContainer
+    Canvas(modifier.width(160.dp).height(24.dp)) {
+        val w = size.width
+        val m = size.height / 2
+        val strich = Stroke(width = 1.2.dp.toPx())
+        when (stil) {
+            "salbei" -> {
+                drawLine(a.copy(alpha = 0.7f), Offset(w * 0.06f, m), Offset(w * 0.94f, m), strokeWidth = 1.2.dp.toPx())
+                listOf(0.22f to -1f, 0.34f to 1f, 0.66f to -1f, 0.78f to 1f).forEach { (x, s) ->
+                    val p = Path().apply {
+                        moveTo(w * x, m)
+                        quadraticTo(w * x - 2.dp.toPx(), m + s * 9.dp.toPx(), w * x + 7.dp.toPx(), m + s * 7.dp.toPx())
+                        quadraticTo(w * x + 6.dp.toPx(), m + s * 1.dp.toPx(), w * x, m)
+                    }
+                    drawPath(p, pastell)
+                    drawPath(p, a.copy(alpha = 0.8f), style = strich)
+                }
+                drawCircle(a, radius = 2.5.dp.toPx(), center = Offset(w / 2, m))
+            }
+            "lavendel" -> {
+                drawLine(a.copy(alpha = 0.6f), Offset(w * 0.08f, m), Offset(w * 0.92f, m), strokeWidth = 1.dp.toPx())
+                for (i in -3..3) {
+                    val x = w / 2 + i * 7.dp.toPx()
+                    val g = (4 - kotlin.math.abs(i)) * 0.9f
+                    drawOval(a.copy(alpha = 0.55f), topLeft = Offset(x - 2.dp.toPx(), m - (4 + g).dp.toPx()), size = Size(4.dp.toPx(), 5.dp.toPx()))
+                    drawOval(a.copy(alpha = 0.55f), topLeft = Offset(x - 2.dp.toPx(), m + (g - 1).dp.toPx()), size = Size(4.dp.toPx(), 5.dp.toPx()))
+                }
+            }
+            "mokka" -> {
+                drawLine(a.copy(alpha = 0.6f), Offset(w * 0.06f, m), Offset(w * 0.40f, m), strokeWidth = 1.dp.toPx())
+                drawLine(a.copy(alpha = 0.6f), Offset(w * 0.60f, m), Offset(w * 0.94f, m), strokeWidth = 1.dp.toPx())
+                stern(Offset(w / 2, m), 7.dp.toPx(), a)
+                drawCircle(a.copy(alpha = 0.6f), radius = 1.8.dp.toPx(), center = Offset(w * 0.44f, m))
+                drawCircle(a.copy(alpha = 0.6f), radius = 1.8.dp.toPx(), center = Offset(w * 0.56f, m))
+            }
+            else -> {
+                val p = Path().apply {
+                    moveTo(w * 0.06f, m)
+                    cubicTo(w * 0.27f, m, w * 0.33f, m - 5.dp.toPx(), w / 2, m)
+                    cubicTo(w * 0.67f, m + 5.dp.toPx(), w * 0.73f, m, w * 0.94f, m)
+                }
+                drawPath(p, a.copy(alpha = 0.75f), style = strich)
+                listOf(0.28f to -1f, 0.72f to 1f).forEach { (x, s) ->
+                    val blatt = Path().apply {
+                        moveTo(w * x, m)
+                        quadraticTo(w * x - 3.dp.toPx(), m + s * 8.dp.toPx(), w * x + 5.dp.toPx(), m + s * 8.dp.toPx())
+                        quadraticTo(w * x + 4.dp.toPx(), m + s * 2.dp.toPx(), w * x, m)
+                    }
+                    drawPath(blatt, a.copy(alpha = 0.75f), style = strich)
+                }
+                drawCircle(a, radius = 4.dp.toPx(), center = Offset(w / 2, m), style = strich)
+                drawCircle(a, radius = 1.6.dp.toPx(), center = Offset(w / 2, m))
+            }
+        }
+    }
+}
+
+/** Zier-Trennlinie: ─── ✦ ❦ ✦ ─── (optional mit Text in der Mitte). */
+@Composable
+fun ZierTrenner(text: String? = null, modifier: Modifier = Modifier) {
+    val a = MaterialTheme.colorScheme.primary
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f).height(1.dp).drawWithContent { drawRect(a.copy(alpha = 0.3f)) })
+        Text(
+            if (Einst.dekoTrenner) (if (text != null) "✦  $text  ✦" else Stil.trennZeichen()) else (text ?: ""),
+            color = a, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp)
+        )
+        Box(Modifier.weight(1f).height(1.dp).drawWithContent { drawRect(a.copy(alpha = 0.3f)) })
+    }
+}
+
+/** Zarte Eckverzierung oben links und unten rechts (z. B. „Auf einen Blick“). */
+fun Modifier.zierEcken(farbe: Color): Modifier = drawWithContent {
+    drawContent()
+    if (!Einst.dekoEcken) return@drawWithContent
+    val g = 22.dp.toPx()
+    val r = 6.dp.toPx()
+    val s = Stroke(width = 1.1.dp.toPx())
+    fun ecke() {
+        val p = Path().apply {
+            moveTo(r, r + g)
+            cubicTo(r, r + g * 0.4f, r + g * 0.4f, r, r + g, r)
+        }
+        drawPath(p, farbe.copy(alpha = 0.7f), style = s)
+        drawCircle(farbe.copy(alpha = 0.7f), radius = 1.6.dp.toPx(), center = Offset(r + g, r))
+    }
+    ecke()
+    rotate(180f) { ecke() }
+}
+
+/** Begrüßung je nach Tageszeit, darunter das Zweig-Ornament. */
+@Composable
+fun Begruessung(modifier: Modifier = Modifier) {
+    if (!Einst.begruessung) return
+    Column(modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            Stil.gruss(), fontFamily = if (Einst.buchSchrift) FontFamily.Serif else FontFamily.Default,
+            fontSize = 21.sp, color = textFarbe(), textAlign = TextAlign.Center
+        )
+        ZierZweig(Modifier.padding(top = 2.dp))
+    }
+}
+
+/** Freundliche leere Seite mit Ornament. */
+@Composable
+fun LeerHinweis(titel: String, text: String) {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 28.dp, horizontal = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        ZierZweig()
+        Text(
+            titel, fontFamily = if (Einst.buchSchrift) FontFamily.Serif else FontFamily.Default,
+            fontSize = 20.sp, color = textFarbe(), textAlign = TextAlign.Center
+        )
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = textFarbe().copy(alpha = 0.75f), textAlign = TextAlign.Center)
+    }
+}
+
+/** Kleine Belohnung: Blütenblätter bzw. Sterne rieseln, dazu „Alles gelesen ✨“. [ausloeser] > 0 startet. */
+@Composable
+fun Belohnung(ausloeser: Int) {
+    if (!Einst.dekoBelohnung) return
+    var t by remember { mutableFloatStateOf(-1f) }
+    val teile: List<FloatArray> = remember { Random(3).let { r -> List(28) { floatArrayOf(r.nextFloat(), r.nextFloat() * 0.4f, 0.6f + r.nextFloat() * 0.8f, r.nextFloat() * 6f) } } }
+    LaunchedEffect(ausloeser) {
+        if (ausloeser <= 0) return@LaunchedEffect
+        val start = withFrameMillis { it }
+        while (true) {
+            val jetzt = withFrameMillis { it }
+            t = (jetzt - start) / 2600f
+            if (t >= 1f) break
+        }
+        t = -1f
+    }
+    if (t < 0f) return
+    val saison = Stil.saison()
+    val a = MaterialTheme.colorScheme.primary
+    Box(Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val e = 6.dp.toPx()
+            teile.forEach { q ->
+                val y = (q[1] - 0.4f + t * 1.4f * q[2]) * h
+                val x = q[0] * w + sin(t * 6f + q[3]) * 18.dp.toPx()
+                val c = Offset(x, y)
+                val alpha = (1f - t).coerceIn(0f, 1f)
+                when (saison) {
+                    "winter" -> stern(c, e * q[2], Color(0xFFE8C77A).copy(alpha = 0.8f * alpha))
+                    "herbst" -> rotate(t * 360f * q[2], pivot = c) {
+                        drawOval(Color(0xFFD08A4E).copy(alpha = 0.7f * alpha), topLeft = c - Offset(e, e * 0.5f), size = Size(e * 2, e))
+                    }
+                    else -> rotate(t * 300f * q[2], pivot = c) {
+                        drawOval(a.copy(alpha = 0.6f * alpha), topLeft = c - Offset(e * 0.6f, e), size = Size(e * 1.2f, e * 2f))
+                    }
+                }
+            }
+        }
+        Surface(
+            color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            shape = RoundedCornerShape(24.dp), modifier = Modifier.align(Alignment.TopCenter).padding(top = 120.dp)
+        ) {
+            Text(
+                "Alles gelesen ✨", fontFamily = if (Einst.buchSchrift) FontFamily.Serif else FontFamily.Default,
+                fontSize = 18.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
+            )
+        }
+    }
+}
+
+/** Live-Vorschau für die Aussehen-Seite. */
+@Composable
+fun StilVorschau() {
+    androidx.compose.material3.Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Begruessung()
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Abzeichen("Alle", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
+                Abzeichen("🏛 Politik", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                Abzeichen("⚽ Sport", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+            }
+            Text("Neue Kita-Plätze in Dortmund geplant", style = titelStil())
+            ZierTrenner()
+            Box(Modifier.size(1.dp))
+        }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Theme.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Theme.kt' <<'AISNIP_EOF'
 @file:OptIn(ExperimentalMaterial3Api::class)
@@ -8748,13 +9551,23 @@ fun AiSnipTheme(mitHintergrund: Boolean = true, content: @Composable () -> Unit)
     } else {
         AKZENTE[Einst.akzent.coerceIn(AKZENTE.indices)]
     }
-    val scheme = remember(basis, dunkel) { abgestimmt(basis, dunkel) }
+    // Farbstil (Rosé, Salbei, Lavendel, Mokka – oder automatisch nach Jahreszeit); „Klassik“ = bisherige Akzentfarbe
+    val stil = Stil.aktuell()
+    val scheme = remember(basis, dunkel, stil) { Stil.schema(stil, dunkel) ?: abgestimmt(basis, dunkel) }
+    val formen = androidx.compose.material3.Shapes(
+        extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+        small = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+        medium = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+        large = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+        extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(30.dp)
+    )
     val d = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale * Einst.schrift)) {
-        MaterialTheme(colorScheme = scheme) {
+        MaterialTheme(colorScheme = scheme, shapes = formen) {
             if (mitHintergrund) {
                 Box(Modifier.fillMaxSize()) {
                     Hintergrund(scheme, rev)
+                    JahreszeitDeko(scheme)
                     content()
                 }
             } else {
@@ -8893,7 +9706,8 @@ private fun Hintergrund(scheme: ColorScheme, rev: Int) {
         }
         else -> {
             Box(voll.background(scheme.background))
-            Wolken(scheme.primary, scheme.tertiary)
+            // Muster mit Tiefe: Wellen, Lichtpunkte, Hügel, Kreise oder schlicht
+            StilMuster(scheme, scheme.background.luminance() < 0.3f)
         }
     }
     if (Einst.hgTyp != "standard") {
@@ -8973,7 +9787,8 @@ fun Seite(
                         IconButton(onClick = onBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück")
                         }
-                    }
+                    },
+                    actions = { AnbieterChip() }
                 )
                 UpdateLeiste()
             }
@@ -9112,6 +9927,8 @@ fun TabGeruest(
                     title = { Text(titel) },
                     colors = leisteFarben(),
                     actions = {
+                        // Aktiver KI-Anbieter – antippen = schnell wechseln
+                        AnbieterChip()
                         aktionen()
                         IconButton(onClick = oeffneEinst, modifier = Modifier.size(40.dp)) {
                             Icon(Icons.Default.Settings, contentDescription = "Einstellungen")
@@ -9333,7 +10150,11 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
 
 /** Einheitlicher, größerer Artikeltitel (ein Drittel größer als vorher). */
 @Composable
-fun titelStil(): TextStyle = MaterialTheme.typography.titleSmall.copy(fontSize = 19.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold)
+fun titelStil(): TextStyle = MaterialTheme.typography.titleSmall.copy(
+    fontSize = 19.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold,
+    // Buchschrift für Titel (abschaltbar unter Aussehen)
+    fontFamily = if (Einst.buchSchrift) androidx.compose.ui.text.font.FontFamily.Serif else androidx.compose.ui.text.font.FontFamily.Default
+)
 
 /** Kleines farbiges Abzeichen, z. B. „EIL“ oder „▶ Video“. */
 @Composable
@@ -10213,6 +11034,7 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
     val teilKopf: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("AI Snip", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            AnbieterChip()
             IconButton(onClick = {
                 if (imFenster) Sprecher.beenden(ctx)
                 onSchliessen()
@@ -10339,7 +11161,7 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
         val a = artikel
         if (ergebnis != null && !fasst && a != null) {
             HorizontalDivider()
-            ArtikelChat(a)
+            ArtikelChat(a, ergebnis?.text ?: "")
         }
     }
 
@@ -10492,7 +11314,7 @@ private val MARKER = Regex("^\\s*\\[(Artikel|Wissen|Web)]\\s*", RegexOption.IGNO
 
 /** Artikel-Chat: Gesprächsverlauf, Vorschläge, Websuche per Schalter, Quellenangaben. */
 @Composable
-fun ArtikelChat(a: ArtikelText) {
+fun ArtikelChat(a: ArtikelText, zusammenfassung: String = "") {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val verlauf = remember(a.url, a.titel) { mutableStateListOf<ChatNachricht>().apply { addAll(chatLaden(ctx, a)) } }
@@ -10500,6 +11322,7 @@ fun ArtikelChat(a: ArtikelText) {
     var web by remember { mutableStateOf(false) }
     var fragt by remember { mutableStateOf(false) }
     var fehler by remember { mutableStateOf<String?>(null) }
+    var letzteMitWeb by remember { mutableStateOf(false) }
 
     fun senden(text: String, mitWeb: Boolean) {
         val q = text.trim()
@@ -10510,10 +11333,14 @@ fun ArtikelChat(a: ArtikelText) {
             val bisher = verlauf.toList()
             verlauf.add(ChatNachricht("user", q))
             frage = ""
+            letzteMitWeb = mitWeb
             try {
-                val r = Ai.chat(a, bisher, q, mitWeb || Einst.webImmer)
+                val mitW = mitWeb || Einst.webImmer
+                val r = Ai.chat(a, bisher, q, mitW, zusammenfassung)
                 val art = MARKER.find(r.text)?.groupValues?.get(1)?.lowercase() ?: if (r.links.isNotEmpty()) "web" else ""
-                verlauf.add(ChatNachricht("ki", r.text.replace(MARKER, ""), art, r.links))
+                // Wer hat geantwortet? „— via Gemini 🌐“
+                val via = if (r.anbieter.isNotEmpty()) "\n\n— via ${AiStatus.kurz(r.anbieter)}" + (if (art == "web" || r.links.isNotEmpty()) " 🌐" else "") else ""
+                verlauf.add(ChatNachricht("ki", r.text.replace(MARKER, "") + via, art, r.links))
                 chatSichern(ctx, a, verlauf)
             } catch (e: Exception) {
                 verlauf.removeAt(verlauf.lastIndex)
@@ -10530,6 +11357,7 @@ fun ArtikelChat(a: ArtikelText) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("💬 Chat zum Artikel", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            AnbieterChip(farbe = MaterialTheme.colorScheme.primary)
             if (verlauf.isNotEmpty()) {
                 TextButton(onClick = {
                     verlauf.clear()
@@ -10591,7 +11419,10 @@ fun ArtikelChat(a: ArtikelText) {
         }
         if (fragt) Laedt(if (web) "Sucht im Web …" else "Denkt nach …")
         val f = fehler
-        if (f != null) Text(f, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        if (f != null) {
+            Text(f, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            LimitWechsel(f) { senden(frage, letzteMitWeb) }
+        }
         // Senden sitzt im Feld und auf der Tastatur; 😊 öffnet die Emoji-Auswahl wie bei WhatsApp
         AntwortFeld(
             text = frage,
@@ -10605,7 +11436,7 @@ fun ArtikelChat(a: ArtikelText) {
             onClick = { web = !web },
             label = { Text("🌐 Web") }
         )
-        if (web) Text("Die nächste Frage nutzt die Websuche (etwas teurer, mit Quellen).", style = MaterialTheme.typography.labelSmall)
+        if (web) Text("Die nächste Frage sucht im Web (Groq, Gemini oder Claude) – mit Quellen.", style = MaterialTheme.typography.labelSmall)
     }
 }
 
@@ -10763,6 +11594,8 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: Sc
         }
 
         BriefingKarte(oeffne)
+
+        VideoPlayerKarte()
 
         SicherungKarte()
 
@@ -11443,15 +12276,58 @@ fun AussehenScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState
     }
 
     Seite("Aussehen", onBack, scroll) {
-        Karte("Design") {
+        // Live-Vorschau: zeigt sofort, wie Stil, Schrift und Verzierungen wirken
+        StilVorschau()
+
+        Karte("🎨 Farbstil") {
             Chips(listOf("auto" to "Automatisch", "hell" to "Hell", "dunkel" to "Dunkel"), Einst.designModus) {
                 Einst.designModus = it
             }
-            Schalter("Farben vom Handy übernehmen (Material You)", Einst.dynamisch) { Einst.dynamisch = it }
-            if (!Einst.dynamisch) {
-                Text("Akzentfarbe", style = MaterialTheme.typography.labelLarge)
-                FarbReihe(AKZENTE, Einst.akzent) { Einst.akzent = it }
+            Umbruch(6.dp) {
+                Stil.NAMEN.forEach { (k, n) ->
+                    FilterChip(selected = Einst.farbStil == k, onClick = { Einst.farbStil = k }, label = { Text(n) })
+                }
             }
+            if (Einst.farbStil == "jahreszeit") {
+                Text("Welcher Stil zu welcher Jahreszeit:", style = MaterialTheme.typography.labelLarge)
+                val stile = Stil.NAMEN.filter { it.first in Stil.FARBEN }
+                listOf(
+                    Triple("🌱 Frühling", Einst.stilFruehling) { v: String -> Einst.stilFruehling = v },
+                    Triple("☀️ Sommer", Einst.stilSommer) { v: String -> Einst.stilSommer = v },
+                    Triple("🍂 Herbst", Einst.stilHerbst) { v: String -> Einst.stilHerbst = v },
+                    Triple("❄️ Winter", Einst.stilWinter) { v: String -> Einst.stilWinter = v }
+                ).forEach { (jz, wert, setzen) ->
+                    Text(jz, style = MaterialTheme.typography.bodyMedium)
+                    Umbruch(6.dp) {
+                        stile.forEach { (k, n) -> FilterChip(selected = wert == k, onClick = { setzen(k) }, label = { Text(n) }) }
+                    }
+                }
+            }
+            if (Einst.farbStil == "klassik") {
+                Schalter("Farben vom Handy übernehmen (Material You)", Einst.dynamisch) { Einst.dynamisch = it }
+                if (!Einst.dynamisch) {
+                    Text("Akzentfarbe", style = MaterialTheme.typography.labelLarge)
+                    FarbReihe(AKZENTE, Einst.akzent) { Einst.akzent = it }
+                }
+            }
+        }
+
+        Karte("✨ Verzierungen") {
+            Schalter("Begrüßung je nach Tageszeit", Einst.begruessung) { Einst.begruessung = it }
+            if (Einst.begruessung) {
+                var name by remember { mutableStateOf(Einst.nutzerName) }
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it; Einst.nutzerName = it.take(30) },
+                    label = { Text("Dein Name (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Schalter("Zweig-Ornament", Einst.dekoZweig) { Einst.dekoZweig = it }
+            Schalter("Zier-Trennlinien", Einst.dekoTrenner) { Einst.dekoTrenner = it }
+            Schalter("Initiale (großer erster Buchstabe)", Einst.dekoInitiale) { Einst.dekoInitiale = it }
+            Schalter("Zitate mit Schmuck-Anführungszeichen", Einst.dekoZitat) { Einst.dekoZitat = it }
+            Schalter("Eckverzierungen", Einst.dekoEcken) { Einst.dekoEcken = it }
+            Schalter("Jahreszeiten-Deko (Schnee, Blüten, Blätter …)", Einst.dekoJahreszeit) { Einst.dekoJahreszeit = it }
+            Schalter("Belohnung bei „Alles gelesen“", Einst.dekoBelohnung) { Einst.dekoBelohnung = it }
         }
 
         Karte("Hintergrund") {
@@ -11464,6 +12340,13 @@ fun AussehenScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState
                 } else {
                     Einst.hgTyp = it
                 }
+            }
+            if (Einst.hgTyp == "standard") {
+                Text("Muster mit Tiefe", style = MaterialTheme.typography.labelLarge)
+                Chips(
+                    listOf("wellen" to "Wellen", "lichter" to "Lichtpunkte", "huegel" to "Hügel", "kreise" to "Kreise", "schlicht" to "Schlicht"),
+                    Einst.hgMuster
+                ) { Einst.hgMuster = it }
             }
             if (Einst.hgTyp == "farbe" || Einst.hgTyp == "verlauf") {
                 FarbReihe(HG_FARBEN, Einst.hgFarbe) { Einst.hgFarbe = it }
@@ -11482,7 +12365,11 @@ fun AussehenScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState
         }
 
         Karte("Bewegung") {
-            Schalter("Bewegter Hintergrund beim Scrollen", Einst.bewegterHg) { Einst.bewegterHg = it }
+            Schalter("Bewegter Hintergrund beim Scrollen (Tiefe)", Einst.bewegterHg) { Einst.bewegterHg = it }
+        }
+
+        Karte("Schrift") {
+            Schalter("Buchschrift für Titel und Lesetext", Einst.buchSchrift) { Einst.buchSchrift = it }
         }
 
         Karte("Schriftgröße") {
@@ -11661,6 +12548,26 @@ fun UeberScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState())
                 }) { Text("Löschen") }
             },
             dismissButton = { TextButton(onClick = { loeschenOffen = false }) { Text("Abbrechen") } }
+        )
+    }
+}
+
+
+/** Einstellungen des Video-Players (erreichbar über ⚙ im Player und unter Einstellungen). */
+@Composable
+fun VideoPlayerKarte() {
+    Karte("🎬 Video-Player") {
+        Text("Alles, was der Player kann – einzeln ein- und ausschaltbar.", style = MaterialTheme.typography.bodySmall)
+        Schalter("Doppeltippen links/rechts = ±10 s", Einst.videoDoppeltipp) { Einst.videoDoppeltipp = it }
+        Schalter("Wischen: rechts Lautstärke, links Helligkeit", Einst.videoWischen) { Einst.videoWischen = it }
+        Schalter("Gedrückt halten = 2× Geschwindigkeit", Einst.videoHalten) { Einst.videoHalten = it }
+        Schalter("Nach unten wischen = Mini-Player", Einst.videoRunter) { Einst.videoRunter = it }
+        Schalter("Mini-Player beim Verlassen der Seite", Einst.videoMini) { Einst.videoMini = it }
+        Schalter("Stelle merken und weiterschauen", Einst.videoMerken) { Einst.videoMerken = it }
+        Schalter("Steuerung in Benachrichtigung & Sperrbildschirm", Einst.videoBenachrichtigung) { Einst.videoBenachrichtigung = it }
+        Text(
+            "Ohne Benachrichtigung kann Android den Ton im Hintergrund beenden.",
+            style = MaterialTheme.typography.bodySmall
         )
     }
 }
@@ -11924,7 +12831,9 @@ val HILFE = listOf(
     "Artikel-Chat" to listOf(
         "Unter jeder Artikel-Zusammenfassung: Fragen stellen und weiter recherchieren. Die KI merkt sich das Gespräch.",
         "Jede Antwort zeigt ihre Herkunft: 📄 Artikel, 🧠 Allgemeinwissen oder 🌐 Websuche (mit Quellen-Links).",
-        "„🌐 Web“ neben dem Eingabefeld schaltet die Websuche für die nächste Frage ein (braucht Gemini- oder Claude-Key). Dauerhaft: Einstellungen.",
+        "„🌐 Web“ schaltet die Websuche für die nächste Frage ein: Die KI sucht dann wirklich im Web (nicht nur im Artikel) und nennt Quellen. Geht mit Groq (kostenlos), Gemini oder Claude. Dauerhaft: Einstellungen.",
+        "Ist die Websuche gerade nirgends möglich (Limit), kommt trotzdem eine Antwort – mit dem Hinweis „⚠ Ohne Websuche“.",
+        "Unter jeder Antwort steht, wer geantwortet hat, z. B. „— via Groq 🌐“. Nachfragen schicken nur Zusammenfassung und passende Artikel-Absätze mit – das spart Tokens und Limits.",
         "Der Chat wird gespeichert und beim erneuten Öffnen des Artikels fortgesetzt."
     ),
     "Reiter „Chats“" to listOf(
@@ -12055,12 +12964,13 @@ val HILFE = listOf(
         "Samsung-Handys nutzen oft die Samsung-Sprachausgabe – für mehr deutsche Stimmen auf Google umstellen."
     ),
     "Videos" to listOf(
-        "▶ Video-Einträge im Feed spielen direkt in AI Snip. YouTube-Videos öffnen sich in der YouTube-App.",
-        "Steuerung wie beim Vorlesen: ⏪ 10 / 10 ⏩ springen 10 Sekunden, Schieberegler, Tempo 0,75× bis 2×, ⏸ / ▶.",
-        "Handy quer halten = Vollbild. Ein Tipp aufs Bild blendet die Steuerung aus und ein.",
-        "Seite verlassen: Der Ton läuft weiter (auch gesperrt, Steuerung über die Benachrichtigung und Kopfhörer). „Bild“ in der Leiste holt das Video zurück.",
-        "Home-Taste während das Video läuft: Es schwebt als kleines Fenster (Bild-in-Bild) über anderen Apps weiter.",
-        "AI Snip merkt sich die Stelle – beim nächsten Öffnen geht es dort weiter. Lässt sich ein Video nicht abspielen: „Im Browser öffnen“."
+        "▶ Video-Einträge im Feed spielen direkt in AI Snip. YouTube-Videos öffnen sich in der YouTube-App. Der rote Balken auf der Karte zeigt, wie weit du schon geschaut hast.",
+        "Steuerung liegt auf dem Video: einmal tippen = ein-/ausblenden. ⏪ ▶ ⏩ in der Mitte, unten Zeitleiste, Tempo und ⛶ Vollbild, oben ▣ Bild-im-Bild und ⚙ Player-Einstellungen.",
+        "Gesten: Doppeltippen links/rechts = 10 s zurück/vor (weiter tippen = 20 s, 30 s …). Rechts wischen = Lautstärke, links = Helligkeit. Gedrückt halten = 2×. Nach unten wischen = Mini-Player.",
+        "Mini-Player: Verlässt du die Seite, läuft das Video klein über den Reitern weiter – antippen holt es groß zurück, ✕ beendet.",
+        "Nach ✕ zeigt das Video ein großes ▶ – es geht an derselben Stelle weiter. Die Stelle bleibt auch für später gemerkt.",
+        "Home-Taste oder ▣: Das Video schwebt als kleines Fenster über anderen Apps weiter. Steuerung auch in der Benachrichtigung und auf dem Sperrbildschirm.",
+        "Jede Funktion lässt sich unter ⚙ im Player (oder Einstellungen → 🎬 Video-Player) einzeln abschalten."
     ),
     "News-Überblick" to listOf(
         "„Überblick über die Schlagzeilen“ erstellt eine Übersicht mit einem Foto pro Thema. Ein Tipp aufs Foto öffnet den Artikel.",
@@ -12074,7 +12984,9 @@ val HILFE = listOf(
     "Ausweich-Anbieter" to listOf(
         "Ist ein Anbieter überlastet, am Tageslimit oder nicht erreichbar, wechselt AI Snip automatisch zum nächsten in deiner Reihenfolge (Einstellungen → Ausweich-Anbieter, mit Pfeilen sortieren).",
         "Genutzt werden nur Anbieter mit eingetragenem Key (✓). Unter jeder Zusammenfassung steht, wer sie geschrieben hat.",
-        "Tipp: Mehrere kostenlose Anbieter einrichten (z. B. Gemini → Groq → Cerebras) – dann reicht das Gratis-Kontingent fast immer."
+        "Tipp: Mehrere kostenlose Anbieter einrichten (z. B. Gemini → Groq → Cerebras) – dann reicht das Gratis-Kontingent fast immer.",
+        "Oben in jedem Reiter zeigt der Chip „⚡ Groq ▾“ den aktiven Anbieter (⟳ = arbeitet gerade, ⏳ = Limit-Pause). Antippen: schnell wechseln, 🌐 = kann im Web suchen, ⏳ mit Restzeit.",
+        "Am Limit wechselt AI Snip sofort zum nächsten Anbieter und fragt den pausierten erst nach der gemeldeten Wartezeit wieder. Bei einem Limit-Fehler erscheint „⚡ Zu … wechseln & nochmal“."
     ),
     "Modell wählen" to listOf(
         "Einstellungen → KI-Anbieter → „Verfügbare Modelle anzeigen“ listet alle Modelle, die dein Key nutzen darf. Antippen zum Übernehmen.",
@@ -12124,8 +13036,12 @@ val HILFE = listOf(
         "Mit dem Kostenlimit legst du einen Höchstbetrag pro Monat fest. Danach blockiert die App weitere Anfragen."
     ),
     "Aussehen & Sicherheit" to listOf(
-        "Einstellungen → Aussehen: Hell/Dunkel, Farben, eigenes Hintergrundfoto, bewegter Hintergrund, Schriftgröße.",
-        "Im dunklen Modus sind die Farben gedeckt, im hellen Modus kräftiger.",
+        "Einstellungen → Aussehen: oben die Live-Vorschau. Farbstil Rosé, Salbei, Lavendel, Mokka oder Klassik – jeweils hell und dunkel.",
+        "„🍃 Jahreszeit“ (Standard) wechselt den Stil automatisch: Frühling Salbei, Sommer Rosé, Herbst Mokka, Winter Lavendel – die Zuordnung ist änderbar.",
+        "Hintergrund-Muster mit Tiefe: Wellen, Lichtpunkte, Hügel, Kreise oder schlicht. Mit „Bewegter Hintergrund“ wandert es beim Scrollen leicht mit. Eigenes Foto geht weiterhin.",
+        "Verzierungen (einzeln abschaltbar): Begrüßung mit deinem Namen, Zweig-Ornament, Zier-Trennlinien, Initiale, Zitat-Schmuck, Eckverzierungen, Jahreszeiten-Deko und eine kleine Belohnung bei „Alles gelesen“.",
+        "Buchschrift für Titel und Lesetext – abschaltbar unter Aussehen → Schrift.",
+        "Im Feed erscheint beim Herunterscrollen unten rechts ein ↑ – springt an den Anfang und zeigt neue Artikel als Zahl.",
         "App-Sperre: Fingerabdruck oder PIN. Erneut gesperrt wird erst nach der gewählten Zeit (Standard 2 Min.) – danach bist du wieder genau dort, wo du warst.",
         "Bei aktiver Sperre zeigt die App-Übersicht keine Vorschau deiner Inhalte. API-Keys werden verschlüsselt gespeichert."
     ),
@@ -12176,6 +13092,9 @@ private val SCHNELLFRAGEN = listOf(
     "Wie filtere ich nach Themen?" to "Reiter „News“",
     "Wie richte ich das Morgen-Briefing ein?" to "Morgen-Briefing",
     "Wie bekomme ich das Widget?" to "Widget",
+    "Wie bediene ich den Video-Player?" to "Videos",
+    "Wie ändere ich Farben und Verzierungen?" to "Aussehen & Sicherheit",
+    "Was tun bei Anfragelimit?" to "Ausweich-Anbieter",
     "Wie blende ich Bezahlartikel aus?" to "Reiter „News“"
 )
 
@@ -12511,6 +13430,8 @@ fun FehlerKarte(text: String, nochmal: (() -> Unit)? = null) {
             Text(text, color = MaterialTheme.colorScheme.onErrorContainer)
             if (nochmal != null) {
                 TextButton(onClick = nochmal) { Text("↻ Erneut versuchen") }
+                // Anfragelimit: direkt zu einem freien Anbieter wechseln
+                LimitWechsel(text, nochmal)
             }
         }
     }
@@ -12698,6 +13619,21 @@ fun FeedKarte(
         }
     }
 
+    // Video-Karte: ▶ auf dem Bild und roter Balken, wie weit schon geschaut wurde
+    val videoMarke: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {
+        if (a.video) {
+            Box(
+                Modifier.align(Alignment.Center).size(56.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center
+            ) { Text("▶", color = Color.White, style = MaterialTheme.typography.headlineSmall) }
+            val fort = remember(a.link, Live.rev) { videoFortschritt(ctx, a.link) }
+            if (fort != null) {
+                Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(fort).height(4.dp).background(Color(0xFFE53935)))
+            }
+        }
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -12707,10 +13643,13 @@ fun FeedKarte(
         if (quer) {
             // Querformat: Bild links (zwei Drittel), Text rechts (ein Drittel)
             Row(Modifier.fillMaxSize()) {
-                ArtikelBild(
-                    bildUrl, a.link, a.titel, a.anzeige, hoehe = Dp.Unspecified, nachladen = !a.istGoogle, onKlick = oeffnen,
-                    modifier = Modifier.weight(2f).fillMaxHeight(), ecken = 0.dp
-                )
+                Box(Modifier.weight(2f).fillMaxHeight()) {
+                    ArtikelBild(
+                        bildUrl, a.link, a.titel, a.anzeige, hoehe = Dp.Unspecified, nachladen = !a.istGoogle, onKlick = oeffnen,
+                        modifier = Modifier.fillMaxSize(), ecken = 0.dp
+                    )
+                    videoMarke()
+                }
                 Column(
                     Modifier
                         .weight(1f)
@@ -12729,7 +13668,10 @@ fun FeedKarte(
             }
         } else {
             Column {
-                ArtikelBild(bildUrl, a.link, a.titel, a.anzeige, nachladen = !a.istGoogle, onKlick = oeffnen, ecken = 0.dp)
+                Box {
+                    ArtikelBild(bildUrl, a.link, a.titel, a.anzeige, nachladen = !a.istGoogle, onKlick = oeffnen, ecken = 0.dp)
+                    videoMarke()
+                }
                 Column(Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     kopfzeile()
                     Text(a.titel, style = titelStil(), modifier = Modifier.clickable { oeffnen() })
@@ -12890,6 +13832,8 @@ fun NewsScreen(
             ) {
                 val voll: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
                 // Feed-Auswahl: Alle | 📍 Regionen | ⚙ Optionen
+                // Begrüßung je nach Tageszeit (nicht im Querformat – dort zählt der Platz)
+                if (Einst.begruessung && !quer) item(span = voll, key = "gruss") { Begruessung() }
                 item(span = voll, key = "feedwahl") {
                     FeedWahlLeiste(optionenOffen) { optionenOffen = !optionenOffen }
                 }
@@ -12981,20 +13925,25 @@ fun NewsScreen(
             }
             // Abo-Warteschlange
             AboLeiste(Modifier.align(Alignment.TopEnd).padding(top = 8.dp + leisteJetzt, end = 8.dp))
-            if (neueOben > 0 && gridState.firstVisibleItemIndex > 0) {
-                val hoch: () -> Unit = {
-                    neueOben = 0
-                    scope.launch { gridState.animateScrollToItem(0) }
-                }
-                if (quer) {
-                    // Querformat: klein unten in der Mitte, damit nichts verdeckt wird
-                    Button(
-                        onClick = hoch,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp).height(32.dp)
-                    ) { Text("↑ $neueOben neu", style = MaterialTheme.typography.labelLarge) }
-                } else {
-                    Button(onClick = hoch, modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)) { Text("↑ $neueOben neue Artikel") }
+            // ↑ Sprungpfeil: erscheint beim Herunterscrollen, zeigt neue Artikel als Zahl
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !amAnfang,
+                enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(),
+                exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(),
+                modifier = Modifier.align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = if (quer) 12.dp else if (Sprecher.textId != null) 100.dp else 18.dp)
+            ) {
+                androidx.compose.material3.SmallFloatingActionButton(
+                    onClick = {
+                        neueOben = 0
+                        scope.launch {
+                            if (gridState.firstVisibleItemIndex > 30) gridState.scrollToItem(0) else gridState.animateScrollToItem(0)
+                        }
+                    },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ) {
+                    Text(if (neueOben > 0) "↑ $neueOben" else "↑", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 6.dp))
                 }
             }
         }
@@ -13306,7 +14255,7 @@ fun GemerktScreen(
                     TextAktionen(e.text, "Tagesüberblick")
                 }
             }
-            if (liste.isEmpty()) item { Karte { Text("Noch nichts gemerkt.") } }
+            if (liste.isEmpty()) item { LeerHinweis("Noch nichts gemerkt", "Tippe bei einem Artikel auf ♡ – er wartet dann hier auf dich, auch offline.") }
             items(liste, key = { it.url }) { m ->
                 Karte {
                     ArtikelBild(m.bild, m.url, m.titel, m.quelle, hoehe = 150.dp, nachladen = false)
@@ -14086,6 +15035,13 @@ fun StartScreen(
     var weg by remember { mutableStateOf(setOf<String>()) }
     val hinweis = remember { SnackbarHostState() }
     val neuGesamt = Gelesen.anzahl(ctx, nachrichten)
+    // Kleine Belohnung, wenn gerade der letzte ungelesene Chat gelesen wurde
+    var belohnung by remember { mutableStateOf(0) }
+    var vorherNeu by remember { mutableStateOf(-1) }
+    LaunchedEffect(neuGesamt) {
+        if (vorherNeu > 0 && neuGesamt == 0) belohnung++
+        vorherNeu = neuGesamt
+    }
     var auswahl by remember { mutableStateOf(false) }
     var letztes by remember { mutableStateOf<Profil?>(null) }
     val fmt = remember { SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY) }
@@ -14217,7 +15173,7 @@ fun StartScreen(
                 }
             }
             // Anzahl der Einträge oberhalb der Chats (für die Sprung-Berechnung)
-            val oben = (if (!Einst.bereit(Einst.anbieter)) 1 else 0) + (if (!aktiv) 1 else 0) + 1 + (if (keineNeuen) 1 else 0) +
+            val oben = (if (Einst.begruessung) 1 else 0) + (if (!Einst.bereit(Einst.anbieter)) 1 else 0) + (if (!aktiv) 1 else 0) + 1 + (if (keineNeuen) 1 else 0) +
                 (if (fehler != null) 1 else 0) + (if (ergebnis != null) 1 else 0) + 2
             val einklappen: (String) -> Unit = { k ->
                 // Danach so springen, dass der Chat, der darunter folgte, oben steht
@@ -14334,6 +15290,8 @@ fun StartScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Begrüßung je nach Tageszeit mit Zweig-Ornament
+            if (Einst.begruessung) item(key = "gruss") { Begruessung() }
             val keyFehlt = !Einst.bereit(Einst.anbieter)
             if (keyFehlt) item {
                 Karte("🔑 Noch kein API-Key") {
@@ -14480,7 +15438,7 @@ fun StartScreen(
                 }
             }
             if (nachrichten.isEmpty()) item(key = "leer") {
-                Karte { Text("Noch keine Nachrichten. Sie erscheinen, sobald neue Benachrichtigungen eintreffen.") }
+                LeerHinweis("Noch ganz ruhig hier", "Nachrichten erscheinen, sobald neue Benachrichtigungen eintreffen.")
             } else item(key = "tipp_wisch") {
                 Text("Tipp: nach rechts wischen = löschen (Chat oder ganze App, Profilbilder bleiben). 🗑 oben 1 Sekunde halten = alles löschen.", style = MaterialTheme.typography.bodySmall)
             }
@@ -14565,6 +15523,7 @@ fun StartScreen(
                 ChatKarte(k, aktivChat.second, fmt, teil = "leiste", einklappen = einklappen, naechster = naechster, leisteMax = leisteMax)
             }
         }
+        Belohnung(belohnung)
         }
         }
     }
@@ -14986,7 +15945,8 @@ fun ChatKarte(
                         ) {
                             HorizontalDivider(Modifier.weight(1f), color = akzent)
                             Text(
-                                "  ${neuSeit.size} ungelesene Nachricht" + (if (neuSeit.size == 1) "" else "en") + "  ",
+                                (if (Einst.dekoTrenner) "  ✦ " else "  ") + "${neuSeit.size} ungelesene Nachricht" +
+                                    (if (neuSeit.size == 1) "" else "en") + (if (Einst.dekoTrenner) " ✦  " else "  "),
                                 style = MaterialTheme.typography.labelMedium, color = akzent
                             )
                             HorizontalDivider(Modifier.weight(1f), color = akzent)
@@ -15420,6 +16380,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.URL
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 
 data class VideoFund(val url: String, val youtube: Boolean)
 
@@ -15431,6 +16393,8 @@ object Video {
     /** Video-Ansicht ist gerade zu sehen (nur dann Bild-in-Bild beim Verlassen). */
     var sichtbar = false
     var pip by mutableStateOf(false)
+    /** Gefundene Videodatei je Seite – zum Weiterspielen nach ✕ ohne neue Suche. */
+    val quellen = mutableMapOf<String, String>()
 
     fun auswahl(titel: String, bild: String) {
         this.titel = titel
@@ -15532,7 +16496,7 @@ fun VideoFlaeche(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun VideoAnsicht(seite: String, onBack: () -> Unit) {
+fun VideoAnsicht(seite: String, onBack: () -> Unit, oeffneEinst: () -> Unit = {}) {
     val ctx = LocalContext.current
     val quer = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var sucht by remember(seite) { mutableStateOf(!(Sprecher.modus == Modus.VIDEO && Sprecher.videoSeite == seite)) }
@@ -15541,6 +16505,12 @@ fun VideoAnsicht(seite: String, onBack: () -> Unit) {
     LaunchedEffect(seite) {
         if (Sprecher.modus == Modus.VIDEO && Sprecher.videoSeite == seite) {
             sucht = false
+            return@LaunchedEffect
+        }
+        // Schon einmal gefunden: sofort (an der gemerkten Stelle) weiter
+        Video.quellen[seite]?.let {
+            sucht = false
+            Sprecher.videoStart(ctx, seite, it, Video.titel, Video.bild)
             return@LaunchedEffect
         }
         sucht = true
@@ -15563,7 +16533,10 @@ fun VideoAnsicht(seite: String, onBack: () -> Unit) {
                 Video.youtube(ctx, fund.url)
                 onBack()
             }
-            else -> Sprecher.videoStart(ctx, seite, fund.url, Video.titel, Video.bild)
+            else -> {
+                Video.quellen[seite] = fund.url
+                Sprecher.videoStart(ctx, seite, fund.url, Video.titel, Video.bild)
+            }
         }
     }
 
@@ -15572,6 +16545,8 @@ fun VideoAnsicht(seite: String, onBack: () -> Unit) {
         onDispose {
             Video.sichtbar = false
             Sprecher.leisteAus = false
+            // ⛶ hatte die Drehung festgelegt – beim Verlassen wieder frei
+            (ctx as? Activity)?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
@@ -15589,19 +16564,27 @@ fun VideoAnsicht(seite: String, onBack: () -> Unit) {
     }
 
     val fehlerText = fehler ?: Sprecher.videoFehler.takeIf { Sprecher.videoSeite == seite }
+    val laeuft = Sprecher.modus == Modus.VIDEO && Sprecher.videoSeite == seite
+    fun starten() {
+        val q = Video.quellen[seite] ?: return
+        Sprecher.videoStart(ctx, seite, q, Video.titel, Video.bild)
+    }
 
     if (vollbild && fehlerText == null && !sucht) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .clickable { Sprecher.leisteAus = !Sprecher.leisteAus }
-        ) {
-            VideoFlaeche(Modifier.fillMaxSize())
-            if (!Sprecher.leisteAus && !Video.pip) {
-                IconButton(onClick = onBack, modifier = Modifier.statusBarsPadding().padding(4.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück", tint = Color.White)
-                }
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            when {
+                Video.pip -> VideoFlaeche(Modifier.fillMaxSize())
+                laeuft -> VideoSpieler(
+                    Modifier.fillMaxSize(), vollbild = true,
+                    onVollbild = { vollbildUmschalten(activity, false) },
+                    onKlein = {
+                        vollbildUmschalten(activity, false)
+                        onBack()
+                    },
+                    onEinst = oeffneEinst,
+                    onBack = onBack
+                )
+                else -> VideoStartbild(Video.bild, videoFortschritt(ctx, seite), Modifier.fillMaxSize()) { starten() }
             }
         }
         return
@@ -15633,7 +16616,17 @@ fun VideoAnsicht(seite: String, onBack: () -> Unit) {
             when {
                 sucht -> Laedt("Video wird gesucht …")
                 fehlerText != null -> FehlerKarte(fehlerText, null)
-                else -> VideoFlaeche(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                laeuft -> VideoSpieler(
+                    Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)), vollbild = false,
+                    onVollbild = { vollbildUmschalten(activity, true) },
+                    onKlein = onBack,
+                    onEinst = oeffneEinst
+                )
+                // Nach ✕: Startbild – ▶ spielt an der gemerkten Stelle weiter
+                else -> VideoStartbild(
+                    Video.bild, videoFortschritt(ctx, seite),
+                    Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp))
+                ) { starten() }
             }
             Text(
                 Sprecher.titel.takeIf { Sprecher.videoSeite == seite && it.isNotBlank() } ?: Video.titel,
@@ -15643,14 +16636,400 @@ fun VideoAnsicht(seite: String, onBack: () -> Unit) {
                 Button(onClick = { oeffneUrl(ctx, seite) }) { Text("Im Browser öffnen") }
             } else if (!sucht) {
                 Text(
-                    "Handy quer halten = Vollbild. Verlässt du die Seite, läuft der Ton weiter. " +
-                        "Mit der Home-Taste schwebt das Video als kleines Fenster (Bild-in-Bild) weiter.",
+                    "Tippen = Steuerung · Doppeltippen links/rechts = ±10 s · rechts wischen = Lautstärke, links = Helligkeit · " +
+                        "gedrückt halten = 2× · nach unten wischen = Mini-Player · ⛶ = Vollbild · ▣ = Bild-im-Bild · ⚙ = Einstellungen.",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
-            Spacer(Modifier.height(untenFrei() + 120.dp))
+            Spacer(Modifier.height(untenFrei() + 40.dp))
         }
     }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/VideoSpieler.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/VideoSpieler.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.media.AudioManager
+import android.util.Rational
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import kotlinx.coroutines.delay
+
+/** Bild-in-Bild aus dem Player heraus starten. */
+fun pipStarten(activity: Activity?) {
+    activity ?: return
+    try {
+        val w = Sprecher.videoBreite.coerceAtLeast(1)
+        val h = Sprecher.videoHoehe.coerceAtLeast(1)
+        val verh = (w.toFloat() / h).coerceIn(0.42f, 2.39f)
+        val r = if (verh == w.toFloat() / h) Rational(w, h) else Rational((verh * 1000).toInt(), 1000)
+        activity.enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(r).build())
+    } catch (e: Exception) {
+        DevLog.log("E488", "Bild-in-Bild nicht möglich", e)
+    }
+}
+
+/** Gespeicherter Fortschritt eines Videos (0..1) – für den Balken auf der Feed-Karte. */
+fun videoFortschritt(ctx: Context, seite: String): Float? {
+    if (!Einst.videoMerken) return null
+    val sp = ctx.getSharedPreferences("videopos", Context.MODE_PRIVATE)
+    val pos = sp.getLong(seite.hashCode().toString(), 0L)
+    val dauer = sp.getLong("d" + seite.hashCode(), 0L)
+    if (pos <= 0L || dauer <= 0L) return null
+    return (pos.toFloat() / dauer).coerceIn(0.02f, 1f)
+}
+
+/**
+ * Player wie bei PipePipe: Steuerung liegt auf dem Video, Gesten (Doppeltippen ±10 s, Wischen für Lautstärke/Helligkeit,
+ * Halten = 2×, nach unten wischen = Mini-Player). Alles einzeln abschaltbar unter ⚙.
+ */
+@Composable
+fun VideoSpieler(
+    modifier: Modifier,
+    vollbild: Boolean,
+    onVollbild: () -> Unit,
+    onKlein: () -> Unit,
+    onEinst: () -> Unit,
+    onBack: (() -> Unit)? = null
+) {
+    val ctx = LocalContext.current
+    val activity = ctx as? Activity
+    var steuerung by remember { mutableStateOf(true) }
+    var beruehrt by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var hinweis by remember { mutableStateOf<String?>(null) }
+    var hinweisSeite by remember { mutableIntStateOf(0) } // -1 links, 1 rechts, 0 Mitte
+    var hinweisZeit by remember { mutableLongStateOf(0L) }
+    var serieSeite by remember { mutableIntStateOf(0) }
+    var serieAnzahl by remember { mutableIntStateOf(0) }
+    var serieZeit by remember { mutableLongStateOf(0L) }
+    var tempoVorher by remember { mutableStateOf<Float?>(null) }
+    var ziehMs by remember { mutableStateOf<Float?>(null) }
+
+    fun zeige(text: String, seite: Int) {
+        hinweis = text
+        hinweisSeite = seite
+        hinweisZeit = System.currentTimeMillis()
+    }
+
+    fun springen(seite: Int) {
+        val jetzt = System.currentTimeMillis()
+        serieAnzahl = if (serieSeite == seite && jetzt - serieZeit < 900) serieAnzahl + 1 else 1
+        serieSeite = seite
+        serieZeit = jetzt
+        Sprecher.suche(Sprecher.posMs + seite * 10_000L)
+        zeige(if (seite < 0) "⏪ ${serieAnzahl * 10} s" else "${serieAnzahl * 10} s ⏩", seite)
+    }
+
+    // Steuerung nach 3 s ausblenden (nicht während Pause oder beim Ziehen)
+    LaunchedEffect(steuerung, beruehrt, Sprecher.spricht, ziehMs) {
+        if (steuerung && Sprecher.spricht && ziehMs == null) {
+            delay(3_000)
+            steuerung = false
+        }
+    }
+    LaunchedEffect(hinweisZeit) {
+        if (hinweisZeit > 0) {
+            delay(800)
+            hinweis = null
+        }
+    }
+
+    Box(modifier.background(Color.Black)) {
+        VideoFlaeche(Modifier.fillMaxSize())
+
+        // ---- Gesten ----
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(Einst.videoDoppeltipp, Einst.videoHalten) {
+                    detectTapGestures(
+                        onTap = { o ->
+                            val seite = if (o.x < size.width / 3f) -1 else if (o.x > size.width * 2f / 3f) 1 else 0
+                            // Weiter tippen nach einem Doppeltipp: jeweils weitere 10 s (wie PipePipe)
+                            if (Einst.videoDoppeltipp && seite != 0 && seite == serieSeite && System.currentTimeMillis() - serieZeit < 900) {
+                                springen(seite)
+                            } else {
+                                steuerung = !steuerung
+                                beruehrt = System.currentTimeMillis()
+                            }
+                        },
+                        onDoubleTap = if (Einst.videoDoppeltipp) { o ->
+                            val seite = if (o.x < size.width / 2f) -1 else 1
+                            springen(seite)
+                        } else null,
+                        onLongPress = if (Einst.videoHalten) { _ ->
+                            if (Sprecher.spricht && tempoVorher == null) {
+                                tempoVorher = Einst.tempo
+                                Sprecher.tempoSetzen(ctx, 2f)
+                                zeige("2× ⏩⏩", 0)
+                            }
+                        } else null,
+                        onPress = {
+                            tryAwaitRelease()
+                            tempoVorher?.let {
+                                Sprecher.tempoSetzen(ctx, it)
+                                tempoVorher = null
+                            }
+                        }
+                    )
+                }
+                .pointerInput(Einst.videoWischen, Einst.videoRunter) {
+                    var art = 0 // -1 Helligkeit, 1 Lautstärke, 2 Mini-Player
+                    var summe = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { o ->
+                            summe = 0f
+                            art = when {
+                                o.x < size.width / 3f && Einst.videoWischen -> -1
+                                o.x > size.width * 2f / 3f && Einst.videoWischen -> 1
+                                Einst.videoRunter -> 2
+                                else -> 0
+                            }
+                        },
+                        onDragEnd = {
+                            if (art == 2 && summe > size.height * 0.25f) onKlein()
+                            art = 0
+                        },
+                        onVerticalDrag = { change, d ->
+                            summe += d
+                            when (art) {
+                                -1 -> {
+                                    val w = activity?.window ?: return@detectVerticalDragGestures
+                                    val lp = w.attributes
+                                    val alt = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
+                                    val neu = (alt - d / size.height).coerceIn(0.02f, 1f)
+                                    lp.screenBrightness = neu
+                                    w.attributes = lp
+                                    zeige("☀ ${(neu * 100).toInt()} %", -1)
+                                    change.consume()
+                                }
+                                1 -> {
+                                    val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                                    val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                    // Ein Bildschirmdrittel = ganze Lautstärke
+                                    val schritte = (-summe / (size.height / 3f) * max).toInt()
+                                    if (schritte != 0) {
+                                        val neu = (am.getStreamVolume(AudioManager.STREAM_MUSIC) + schritte).coerceIn(0, max)
+                                        am.setStreamVolume(AudioManager.STREAM_MUSIC, neu, 0)
+                                        summe = 0f
+                                        zeige("🔊 $neu / $max", 1)
+                                    }
+                                    change.consume()
+                                }
+                                2 -> change.consume()
+                            }
+                        }
+                    )
+                }
+        )
+
+        if (Sprecher.laedt) CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
+
+        // ---- Kurzer Hinweis (⏪ 20 s, 🔊 7/15, 2×) ----
+        val h = hinweis
+        if (h != null) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.55f), contentColor = Color.White, shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.align(
+                    when (hinweisSeite) {
+                        -1 -> Alignment.CenterStart
+                        1 -> Alignment.CenterEnd
+                        else -> Alignment.TopCenter
+                    }
+                ).padding(24.dp)
+            ) { Text(h, fontSize = 18.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+        }
+
+        // ---- Steuerung auf dem Video ----
+        AnimatedVisibility(steuerung || !Sprecher.spricht, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.40f))) {
+                // oben: zurück (Vollbild), Titel, Bild-in-Bild, ⚙
+                Row(
+                    Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück", tint = Color.White) }
+                    }
+                    Text(
+                        Sprecher.titel.ifBlank { "Video" }, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f).padding(start = 8.dp)
+                    )
+                    TextButton(onClick = { pipStarten(activity) }) { Text("▣", color = Color.White, fontSize = 20.sp) }
+                    IconButton(onClick = onEinst) { Icon(Icons.Default.Settings, contentDescription = "Player-Einstellungen", tint = Color.White) }
+                }
+                // Mitte: ⏪ ▶ ⏩
+                Row(
+                    Modifier.align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(28.dp)
+                ) {
+                    TextButton(onClick = { Sprecher.zurueck(ctx); beruehrt = System.currentTimeMillis() }) {
+                        Text("⏪", color = Color.White, fontSize = 26.sp)
+                    }
+                    Box(
+                        Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .clickable {
+                                if (Sprecher.spricht) Sprecher.pause() else Sprecher.weiter(ctx)
+                                beruehrt = System.currentTimeMillis()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) { WiedergabeSymbol(Sprecher.spricht, MaterialTheme.colorScheme.onPrimary) }
+                    TextButton(onClick = { Sprecher.vor(ctx); beruehrt = System.currentTimeMillis() }) {
+                        Text("⏩", color = Color.White, fontSize = 26.sp)
+                    }
+                }
+                // unten: Zeit, Leiste, Tempo, Vollbild
+                Column(Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(horizontal = 10.dp)) {
+                    val dauer = Sprecher.dauerMs.toFloat()
+                    if (dauer > 0f) {
+                        Slider(
+                            value = (ziehMs ?: Sprecher.posMs.toFloat()).coerceIn(0f, dauer),
+                            onValueChange = { ziehMs = it; beruehrt = System.currentTimeMillis() },
+                            onValueChangeFinished = {
+                                ziehMs?.let { Sprecher.suche(it.toLong()) }
+                                ziehMs = null
+                            },
+                            valueRange = 0f..dauer,
+                            colors = SliderDefaults.colors(
+                                thumbColor = MaterialTheme.colorScheme.primary,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                            ),
+                            modifier = Modifier.height(28.dp)
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            Sprecher.zeit(ziehMs?.toLong() ?: Sprecher.posMs) + " / " + Sprecher.zeit(Sprecher.dauerMs),
+                            color = Color.White, style = MaterialTheme.typography.labelMedium
+                        )
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { Sprecher.tempoSetzen(ctx, Sprecher.naechstesTempo()); beruehrt = System.currentTimeMillis() }) {
+                            Text(tempoText(Einst.tempo), color = Color.White)
+                        }
+                        TextButton(onClick = onVollbild) { Text(if (vollbild) "⛶ ✕" else "⛶", color = Color.White, fontSize = 18.sp) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Startbild nach ✕ oder beim erneuten Öffnen: Vorschaubild mit großem ▶ – spielt an der gemerkten Stelle weiter. */
+@Composable
+fun VideoStartbild(bild: String, fortschritt: Float?, modifier: Modifier, onStart: () -> Unit) {
+    Box(modifier.background(Color.Black).clickable { onStart() }, contentAlignment = Alignment.Center) {
+        if (bild.isNotBlank()) {
+            AsyncImage(model = bild, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
+        Box(
+            Modifier.size(72.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+            contentAlignment = Alignment.Center
+        ) { WiedergabeSymbol(false, MaterialTheme.colorScheme.onPrimary) }
+        if (fortschritt != null) {
+            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(fortschritt).height(4.dp).background(Color(0xFFE53935)))
+        }
+    }
+}
+
+/** Mini-Player über den Reitern: kleines Live-Bild, Titel, ⏯, ✕ – Antippen holt das Video groß zurück. */
+@Composable
+fun MiniPlayer(modifier: Modifier, oeffnen: () -> Unit) {
+    val ctx = LocalContext.current
+    Surface(
+        color = Color(0xF214161C), contentColor = Color.White, shape = RoundedCornerShape(14.dp), shadowElevation = 8.dp,
+        modifier = modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Column {
+            val dauer = Sprecher.dauerMs
+            if (dauer > 0) {
+                Box(Modifier.fillMaxWidth().height(2.dp).background(Color.White.copy(alpha = 0.2f))) {
+                    Box(
+                        Modifier.fillMaxWidth((Sprecher.posMs.toFloat() / dauer).coerceIn(0f, 1f)).fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                }
+            }
+            Row(Modifier.clickable { oeffnen() }.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                VideoFlaeche(Modifier.width(112.dp).height(63.dp).clip(RoundedCornerShape(8.dp)))
+                Text(
+                    Sprecher.titel.ifBlank { "Video" }, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
+                )
+                IconButton(onClick = { if (Sprecher.spricht) Sprecher.pause() else Sprecher.weiter(ctx) }) {
+                    WiedergabeSymbol(Sprecher.spricht, Color.White)
+                }
+                IconButton(onClick = { Sprecher.beenden(ctx) }) { Icon(Icons.Default.Close, contentDescription = "Beenden", tint = Color.White) }
+            }
+        }
+    }
+}
+
+/** Querformat erzwingen (⛶) bzw. zurück ins Hochformat. */
+fun vollbildUmschalten(activity: Activity?, an: Boolean) {
+    activity?.requestedOrientation =
+        if (an) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
 }
 AISNIP_EOF
 
