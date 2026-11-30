@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 2.6.2 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 2.7 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,6 +8,13 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 2.7
+
+- 🔓 **Ohne Bezahlartikel:** hervorgehobener Schalter im Feed. SPIEGEL+, Z+, BILDplus, WELTplus & Co. werden gar nicht erst aufgenommen – spart Bilder, KI und Speicher. Ausschalten holt die der letzten 24 Stunden zurück.
+- 📍 **Aufklappen springt zu den neuen Nachrichten** – die Trennlinie steht oben, direkt weiterlesen.
+- 🔤 **Nachrichtentext kräftiger**, Ungelesenes halbfett.
+- ⟳ **Kein Ladekreis mehr** beim Aktualisieren – nur noch die schmale Anzeige unter der Uhr.
+
 ## Neu in AI Snip 2.6.2
 
 - 🛠 **Keine zweite Gruppe „com.whatsapp“ mehr:** Android verriet den App-Namen manchmal nicht – jetzt wird er zuverlässig ermittelt. Bereits getrennte Nachrichten werden beim Start wieder in den richtigen Chat einsortiert.
@@ -30,7 +37,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-2.6.2
+2.7
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1207,7 +1214,7 @@ class AlarmWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
         if (!Einst.alarmAn && !Einst.eilAlarm) return Result.success()
         return try {
             val neu = Feeds.aktualisieren(applicationContext)
-            val treffer = neu.filter { (Einst.alarmAn && Feeds.istAlarm(it)) || (Einst.eilAlarm && Feeds.istEil(it)) }
+            val treffer = neu.filter { !(it.bezahl && Einst.ohneBezahl) }.filter { (Einst.alarmAn && Feeds.istAlarm(it)) || (Einst.eilAlarm && Feeds.istEil(it)) }
             Alarm.melden(applicationContext, treffer)
             Result.success()
         } catch (e: Exception) {
@@ -1604,7 +1611,7 @@ object ArtikelLeser {
 
     /** Lädt den Artikel – klappt das nicht, wird die Offline-Kopie eines gemerkten Artikels genutzt. */
     suspend fun lade(url: String): ArtikelText = try {
-        ladeOnline(url)
+        ladeOnline(url).also { if (it.paywall) Bezahl.gefunden(url, ausblenden = false) }
     } catch (e: Exception) {
         Offline.kopie(url) ?: throw e
     }
@@ -2103,6 +2110,90 @@ object Backup {
         Alarm.planen(ctx)
         Live.rev++
         return "$n Einstellungen, ${quellen.length()} Quellen und ${apps.length()} Apps übernommen"
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Bezahl.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Bezahl.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.ContentValues
+import android.content.Context
+
+/**
+ * Bezahlartikel erkennen (SPIEGEL+, Z+, BILDplus, WELTplus, F+, SZ Plus …).
+ * 1. Beim Einlesen: Markierung in Adresse, Titel oder Rubrik – ohne die Seite zu laden.
+ * 2. Beim Vorschaubild: Seitenkopf meldet „isAccessibleForFree: false“ (Standard, den fast alle Verlage nutzen).
+ * 3. Beim Öffnen: Bezahlschranke erkannt → gemerkt.
+ * Bei eingeschaltetem Schalter werden sie nicht angezeigt (weg = 2). Beim Ausschalten kommen nur die der letzten 24 h zurück.
+ */
+object Bezahl {
+    private val I = RegexOption.IGNORE_CASE
+    private val ADRESSE = listOf(
+        Regex("/bild-plus/", I), Regex("/plus\\d{4,}", I), Regex("[/_.-]z-?plus\\b", I), Regex("/zplus/", I),
+        Regex("/(faz|sz|hb|tsp|spiegel|welt|rp|ksta|haz|mopo|abendblatt|noz|nw|waz)[-_]?plus\\b", I),
+        Regex("/plus/", I), Regex("/premium/", I), Regex("[?&]reduced=true", I), Regex("/abo-?artikel", I)
+    )
+    private val TITEL = listOf(
+        Regex("^\\s*(Z\\+|S\\+|F\\+|T\\+|SZ\\s*Plus|SPIEGEL\\s*\\+|WELT\\s*plus|BILD\\s*plus|Handelsblatt\\s*\\+|FAZ\\s*\\+)\\s*[:\\-–|]?\\s", I),
+        Regex("\\((S|Z|F|T|SZ)\\+\\)"), Regex("\\[(Plus|Premium|Abo|Paywall)\\]", I), Regex("^\\s*(Plus|Premium|Abo)\\s*[:|]", I)
+    )
+    private val RUBRIK = Regex("(^|\\s)(\\w*plus|\\w+\\+|premium|abo-?inhalt|paid|paywall)(\\s|$)", I)
+    private val KOPF = Regex("[\"']isAccessibleForFree[\"']\\s*:\\s*[\"']?(false|0)\\b", I)
+
+    fun beimEinlesen(titel: String, link: String, rubrik: String): Boolean =
+        ADRESSE.any { it.containsMatchIn(link) } || TITEL.any { it.containsMatchIn(titel) } ||
+            (rubrik.isNotBlank() && RUBRIK.containsMatchIn(rubrik.trim()))
+
+    fun imSeitenkopf(html: String): Boolean = KOPF.containsMatchIn(html)
+
+    /** Nachträglich erkannt (Seitenkopf oder beim Öffnen). */
+    fun gefunden(link: String, ausblenden: Boolean) {
+        try {
+            val db = Db.get(App.ctx).writableDatabase
+            val cv = ContentValues().apply {
+                put("bezahl", 1)
+                if (ausblenden && Einst.ohneBezahl) put("weg", 2)
+            }
+            val n = db.update("feed", cv, "(link = ? OR original = ?) AND weg != 1", arrayOf(link, link))
+            if (n > 0 && ausblenden && Einst.ohneBezahl) Live.rev++
+        } catch (e: Exception) {
+            DevLog.log("E465", "Bezahlartikel nicht gemerkt", e)
+        }
+    }
+
+    /** Schalter umgelegt. An: erkannte Bezahlartikel verstecken. Aus: nur die der letzten 24 h zurückholen. */
+    fun umschalten(ctx: Context, an: Boolean) {
+        Einst.ohneBezahl = an
+        val db = Db.get(ctx).writableDatabase
+        if (an) {
+            db.execSQL("UPDATE feed SET weg = 2 WHERE weg = 0 AND bezahl = 1")
+        } else {
+            val grenze = System.currentTimeMillis() - 24 * 3_600_000L
+            db.execSQL("UPDATE feed SET weg = 0 WHERE weg = 2 AND ts >= $grenze")
+            // Ältere bleiben dauerhaft weg (kommen auch beim Aktualisieren nicht wieder)
+            db.execSQL("UPDATE feed SET weg = 1 WHERE weg = 2")
+        }
+        Live.rev++
+    }
+
+    /** Übersprungene älter als 24 h endgültig ausblenden – sie sollen beim Ausschalten nicht mehr auftauchen. */
+    fun aufraeumen(ctx: Context) {
+        try {
+            val grenze = System.currentTimeMillis() - 24 * 3_600_000L
+            Db.get(ctx).writableDatabase.execSQL("UPDATE feed SET weg = 1 WHERE weg = 2 AND ts < $grenze")
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Zahl der übersprungenen Bezahlartikel der letzten 24 Stunden. */
+    fun uebersprungen(ctx: Context): Int = try {
+        val grenze = System.currentTimeMillis() - 24 * 3_600_000L
+        Db.get(ctx).readableDatabase.rawQuery("SELECT COUNT(*) FROM feed WHERE weg = 2 AND ts >= ?", arrayOf(grenze.toString()))
+            .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+    } catch (_: Exception) {
+        0
     }
 }
 AISNIP_EOF
@@ -3127,6 +3218,8 @@ data class FeedArtikel(
     val original: String = "",
     /** Thema (Politik, Sport …); leer = noch nicht eingeordnet. */
     val thema: String = "",
+    /** Bezahlartikel (SPIEGEL+, Z+ …). */
+    val bezahl: Boolean = false,
     /** Gleiche Meldung aus anderen Quellen (nur zur Anzeige, nicht gespeichert). */
     val weitere: List<FeedArtikel> = emptyList()
 ) {
@@ -3166,7 +3259,7 @@ object Bekannt {
 fun sha(s: String): String =
     MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 8) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 9) {
 
     companion object {
         @Volatile
@@ -3225,6 +3318,13 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
             } catch (_: Exception) {
             }
         }
+        if (oldVersion < 9) {
+            // 2.7: Bezahlartikel
+            try {
+                db.execSQL("ALTER TABLE feed ADD COLUMN bezahl INTEGER DEFAULT 0")
+            } catch (_: Exception) {
+            }
+        }
         if (oldVersion < 8) {
             // 2.5: Themen-Filter, Offline-Kopie gemerkter Artikel, Bilder erneut versuchen
             for (sql in listOf(
@@ -3248,7 +3348,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         db.execSQL("CREATE TABLE IF NOT EXISTS verlauf(id INTEGER PRIMARY KEY AUTOINCREMENT, schluessel TEXT UNIQUE, url TEXT, titel TEXT, quelle TEXT, text TEXT, ts INTEGER)")
         db.execSQL("CREATE TABLE IF NOT EXISTS merk(url TEXT PRIMARY KEY, titel TEXT, quelle TEXT, ts INTEGER, bild TEXT DEFAULT '', text TEXT DEFAULT '')")
         db.execSQL("CREATE TABLE IF NOT EXISTS quellen(url TEXT PRIMARY KEY, name TEXT, aktiv INTEGER, fav INTEGER DEFAULT 0)")
-        db.execSQL("CREATE TABLE IF NOT EXISTS feed(link TEXT PRIMARY KEY, titel TEXT, quelle TEXT, beschreibung TEXT, ts INTEGER, gelesen INTEGER DEFAULT 0, bild TEXT DEFAULT '', herkunft TEXT DEFAULT '', herkunft_url TEXT DEFAULT '', video INTEGER DEFAULT 0, weg INTEGER DEFAULT 0, region TEXT DEFAULT '', interesse TEXT DEFAULT '', original TEXT DEFAULT '', thema TEXT DEFAULT '')")
+        db.execSQL("CREATE TABLE IF NOT EXISTS feed(link TEXT PRIMARY KEY, titel TEXT, quelle TEXT, beschreibung TEXT, ts INTEGER, gelesen INTEGER DEFAULT 0, bild TEXT DEFAULT '', herkunft TEXT DEFAULT '', herkunft_url TEXT DEFAULT '', video INTEGER DEFAULT 0, weg INTEGER DEFAULT 0, region TEXT DEFAULT '', interesse TEXT DEFAULT '', original TEXT DEFAULT '', thema TEXT DEFAULT '', bezahl INTEGER DEFAULT 0)")
     }
 
     fun insertMsg(m: Msg, schluessel: String): Boolean {
@@ -3518,6 +3618,9 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
             put("beschreibung", a.beschreibung); put("ts", a.ts); put("gelesen", 0); put("bild", a.bild)
             put("herkunft", a.herkunft); put("herkunft_url", a.herkunftUrl); put("video", if (a.video) 1 else 0)
             put("region", a.region); put("interesse", a.interesse); put("thema", a.thema)
+            put("bezahl", if (a.bezahl) 1 else 0)
+            // Schalter „Ohne Bezahlartikel“: gar nicht erst zeigen (kein Bild, keine KI) – 24 h zurückholbar
+            put("weg", if (a.bezahl && Einst.ohneBezahl) 2 else 0)
         }
         return writableDatabase.insertWithOnConflict("feed", null, cv, SQLiteDatabase.CONFLICT_IGNORE) != -1L
     }
@@ -3957,6 +4060,9 @@ object Einst {
     var feedWahl by StrP("feed_wahl", "")
     /** Google-Links nur im WLAN auflösen (Bilder & Zusammenfassung für Google-Artikel). */
     var googleNurWlan by BoolP("google_wlan", false)
+
+    // 2.7: Bezahlartikel nicht aufnehmen
+    var ohneBezahl by BoolP("ohne_bezahl", false)
 
     // 2.6: Gelesene Chats
     /** Stunden, nach denen gelesene Chats gelöscht werden: -1 = nie, 0 = sofort nach dem Zuklappen. */
@@ -4681,11 +4787,12 @@ object Feeds {
             FeedStand.laeuft = false
         }
         for (artikel in ergebnisse) for (a in artikel) if (db.feedEinfuegen(a)) neu += a
-        FeedStand.neu = neu.size
+        FeedStand.neu = neu.count { !(it.bezahl && Einst.ohneBezahl) }
         FeedStand.ende = System.currentTimeMillis()
         db.feedAlteLoeschen(System.currentTimeMillis() - Einst.loeschTage * 86_400_000L)
         Einst.letzteAktualisierung = System.currentTimeMillis()
         Live.rev++
+        Bezahl.aufraeumen(ctx)
         // Themen im Hintergrund einordnen (Rubrik → Adresse → KI), Widget auffrischen
         Themen.imHintergrund(ctx)
         SnipWidget.auffrischen(ctx)
@@ -4709,7 +4816,8 @@ object Feeds {
                 link = loc, titel = ArtikelLeser.ohneHtml(titel), quelle = quelle, beschreibung = "",
                 ts = datum(datum, jetzt - i * 60_000L), bild = if (bild.startsWith("http")) bild else "",
                 video = istVideo(loc, ""),
-                thema = Themen.ausQuelle(feld(b, "news:keywords") ?: "", loc)
+                thema = Themen.ausQuelle(feld(b, "news:keywords") ?: "", loc),
+                bezahl = Bezahl.beimEinlesen(titel, loc, feld(b, "news:keywords") ?: "")
             )
         }
         return out
@@ -4962,7 +5070,8 @@ object Feeds {
                                 herkunft = hk,
                                 herkunftUrl = herkunftUrl,
                                 video = istVideoEintrag || istVideo(l, ""),
-                                thema = Themen.ausQuelle(ArtikelLeser.ohneHtml(kat.toString()), l)
+                                thema = Themen.ausQuelle(ArtikelLeser.ohneHtml(kat.toString()), l),
+                                bezahl = Bezahl.beimEinlesen(ti, l, ArtikelLeser.ohneHtml(kat.toString()))
                             )
                         }
                     }
@@ -4983,7 +5092,13 @@ object Feeds {
         var leer = false
         if (host !in Net.gesperrt) {
             val r = sperre.withPermit {
-                withContext(Dispatchers.IO) { Net.kopf(link)?.let { ArtikelLeser.ogBild(it, link) ?: "" } }
+                withContext(Dispatchers.IO) {
+                    Net.kopf(link)?.let {
+                        // Seitenkopf verrät Bezahlartikel („isAccessibleForFree: false“)
+                        if (Bezahl.imSeitenkopf(it)) Bezahl.gefunden(link, ausblenden = true)
+                        ArtikelLeser.ogBild(it, link) ?: ""
+                    }
+                }
             }
             if (!r.isNullOrEmpty()) return r
             leer = r != null
@@ -11106,6 +11221,7 @@ val FEHLERCODES = listOf(
     "E496" to "Wöchentliche Sicherung in Downloads fehlgeschlagen",
     "E455" to "Offline-Kopie eines gemerkten Artikels nicht möglich",
     "E471" to "Themen-Einordnung (KI) fehlgeschlagen",
+    "E465" to "Bezahlartikel konnte nicht gemerkt werden",
     "E500" to "Update-Prüfung fehlgeschlagen",
     "E501" to "Update-Download oder Installation fehlgeschlagen",
     "E600" to "Keine Displaysperre für App-Sperre",
@@ -11513,7 +11629,8 @@ val HILFE = listOf(
         "Eine Karte pro Messenger, eine pro Chat. Aufklappen = gelesen: der Chat wird blass, rutscht nach unten, und seine Android-Benachrichtigung verschwindet (abschaltbar unter Einstellungen → Speicher).",
         "Gelesene Chats löschen: Sofort, nach 24 h (Standard), nach 3 Tagen oder Nie – Einstellungen → Speicher. Offene Chats und Profilbilder bleiben.",
         "Auch im Messenger als gelesen markieren (blaue Haken): Einstellungen → Apps & Chats, pro App. Standard aus.",
-        "Beim Tippen einer Antwort rückt das Feld über die Tastatur, die Reiter unten machen solange Platz."
+        "Beim Tippen einer Antwort rückt das Feld über die Tastatur, die Reiter unten machen solange Platz.",
+        "Aufklappen springt direkt zur Linie „x ungelesene Nachrichten“ – darunter sofort weiterlesen."
     ),
     "Antworten aus AI Snip" to listOf(
         "Chat aufklappen → unten „Antwort …“ eintippen und senden. ↩ an der Karte = die Antwort geht direkt raus (über das Antwortfeld der Benachrichtigung, wie bei einer Smartwatch).",
@@ -11553,7 +11670,9 @@ val HILFE = listOf(
         "🏷 Themen-Leiste (unter Alle/Regionen): Politik, Wirtschaft, Sport … mit Anzahl – mehrere antippbar, gilt je Reiter. Blasse Themen haben gerade keine Artikel. Einordnung: Rubrik der Seite → Adresse → KI (50 Titel je Anfrage, einmalig).",
         "Themen ausblenden, sortieren oder eigene anlegen (z. B. Bitcoin): ⚙ neben den Reitern → „🏷 Themen“. Dort auch der Schalter „KI-Einordnung“.",
         "📰 „3 Quellen · vergleichen“: Gleiche Meldung aus mehreren Seiten wird zu einer Karte gebündelt. Antippen zeigt alle Berichte und „Berichte vergleichen“ (was jede Quelle betont oder weglässt).",
-        "🔍 Suche oben in News, Gemerkt und Verlauf: findet Schlagzeilen, gemerkte Artikel und alte Zusammenfassungen."
+        "🔍 Suche oben in News, Gemerkt und Verlauf: findet Schlagzeilen, gemerkte Artikel und alte Zusammenfassungen.",
+        "🔓 „Ohne Bezahlartikel“ (vorne in der Themen-Leiste): Artikel mit SPIEGEL+, Z+, BILDplus, WELTplus, F+, SZ Plus usw. werden gar nicht erst aufgenommen – kein Bild, keine KI. Erkannt an Adresse, Titel, Rubrik und am Seitenkopf. Ausschalten holt die übersprungenen der letzten 24 Stunden zurück, ältere nicht.",
+        "Aktualisieren: nach unten ziehen – den Fortschritt zeigt die schmale Anzeige unter der Uhr."
     ),
     "Artikel aus anderen Apps" to listOf(
         "Im Browser oder Google-Feed einen Artikel öffnen → ⋮ → Teilen → AI Snip. Die Zusammenfassung erscheint als Fenster über dem Artikel.",
@@ -11733,7 +11852,8 @@ private val SCHNELLFRAGEN = listOf(
     "Wie sendet AI Snip automatisch?" to "Automatisch senden",
     "Wie filtere ich nach Themen?" to "Reiter „News“",
     "Wie richte ich das Morgen-Briefing ein?" to "Morgen-Briefing",
-    "Wie bekomme ich das Widget?" to "Widget"
+    "Wie bekomme ich das Widget?" to "Widget",
+    "Wie blende ich Bezahlartikel aus?" to "Reiter „News“"
 )
 
 /** Gesamter Hilfetext – Grundlage für „KI fragen“. */
@@ -12422,12 +12542,8 @@ fun NewsScreen(
             onRefresh = { neuLaden() },
             modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
             state = ziehen,
-            indicator = {
-                androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
-                    state = ziehen, isRefreshing = laedt,
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = leisteJetzt)
-                )
-            }
+            // Kein Ladekreis – den Fortschritt zeigt die schmale Anzeige unter der Uhr
+            indicator = {}
         ) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
             val kartenHoehe = maxHeight - 16.dp
@@ -13095,6 +13211,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.draw.alpha
+import androidx.compose.material3.FilterChipDefaults
 
 /** Feed-Auswahl oben: Alle | 📍 Region … und rechts ⚙ für die Optionen. */
 @Composable
@@ -13405,6 +13522,22 @@ fun ThemenLeiste(artikel: List<FeedArtikel>) {
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        // Hervorgehoben: Bezahlartikel gar nicht erst aufnehmen
+        val ctx = LocalContext.current
+        val ohne = Einst.ohneBezahl
+        val uebersprungen = remember(Live.rev, ohne) { if (ohne) Bezahl.uebersprungen(ctx) else 0 }
+        FilterChip(
+            selected = ohne,
+            onClick = { Bezahl.umschalten(ctx, !ohne) },
+            label = { Text(if (ohne) "🔓 Ohne Bezahlartikel · $uebersprungen übersprungen" else "🔓 Ohne Bezahlartikel") },
+            colors = FilterChipDefaults.filterChipColors(
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                labelColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                selectedContainerColor = MaterialTheme.colorScheme.tertiary,
+                selectedLabelColor = MaterialTheme.colorScheme.onTertiary
+            ),
+            border = null
+        )
         FilterChip(selected = wahl.isEmpty(), onClick = { Themen.setzeWahl(tab, emptySet()) }, label = { Text("Alle Themen") })
         Themen.sichtbar().forEach { t ->
             val n = zaehler[t] ?: 0
@@ -13555,6 +13688,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 
 @Composable
 fun StartScreen(
@@ -13739,16 +13874,43 @@ fun StartScreen(
                     Gelesen.markiere(ctx, zChat.second)
                     ChatPflege.gelesen(ctx, zChat.second)
                     ChatZustand.offen[zChat.first] = true
-                    ChatZustand.springen = "kopf:${zChat.first}"
+                    ChatZustand.trennY.remove(zChat.first)
+                    ChatZustand.inhaltY.remove(zChat.first)
+                    ChatZustand.springen = "neu:${zChat.first}"
                 }
             }
             // Nach Einklappen / „Nächster ungelesener“: zum Chat springen, sobald die Liste neu aufgebaut ist
             val sprungZiel = ChatZustand.springen
+            val dichte = androidx.compose.ui.platform.LocalDensity.current.density
             LaunchedEffect(sprungZiel) {
                 if (sprungZiel != null) {
                     kotlinx.coroutines.delay(80)
-                    val i = eintraege.indexOfFirst { it.key == sprungZiel }
-                    if (i >= 0) listState.animateScrollToItem(oben + i)
+                    if (sprungZiel.startsWith("neu:")) {
+                        // Erst zum Chat-Inhalt, dann so weit, dass die Trennlinie direkt unter der Kopfzeile steht
+                        val k = sprungZiel.removePrefix("neu:")
+                        val i = eintraege.indexOfFirst { it.key == "inhalt:$k" }
+                        if (i >= 0) {
+                            listState.scrollToItem(oben + i)
+                            var versuche = 0
+                            while ((ChatZustand.trennY[k] == null || ChatZustand.inhaltY[k] == null) && versuche < 10) {
+                                kotlinx.coroutines.delay(30)
+                                versuche++
+                            }
+                            kotlinx.coroutines.delay(30)
+                            val t = ChatZustand.trennY[k]
+                            val o = ChatZustand.inhaltY[k]
+                            val y = if (t != null && o != null) t - o else null
+                            if (y != null) {
+                                val abstand = (y - ChatZustand.kopfHoehe - 8 * dichte).toInt().coerceAtLeast(0)
+                                listState.animateScrollToItem(oben + i, abstand)
+                            } else {
+                                listState.animateScrollToItem((oben + i - 1).coerceAtLeast(0))
+                            }
+                        }
+                    } else {
+                        val i = eintraege.indexOfFirst { it.key == sprungZiel }
+                        if (i >= 0) listState.animateScrollToItem(oben + i)
+                    }
                     ChatZustand.springen = null
                 }
             }
@@ -14060,6 +14222,12 @@ fun SperrScreen(onZurueck: () -> Unit = {}, onEntsperren: () -> Unit) {
 /** Merkt sich offene Chats/Messenger-Gruppen und was beim Öffnen noch ungelesen war. */
 object ChatZustand {
     val offen = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+    /** Abstand der Trennlinie „x ungelesene Nachrichten“ vom oberen Rand des Chat-Inhalts (Pixel). */
+    val trennY = mutableMapOf<String, Float>()
+    /** Oberer Rand des Chat-Inhalts (Pixel, gleiche Messung wie [trennY]). */
+    val inhaltY = mutableMapOf<String, Float>()
+    /** Höhe der mitlaufenden Kopfzeile (Pixel). */
+    var kopfHoehe = 0
     /** Gelesen-Marke vor dem Aufklappen – zeigt im offenen Chat, was neu war, und fasst nur das zusammen. */
     val vorher = mutableMapOf<String, Long>()
     /** Nach Einklappen / „Nächster ungelesener“: Ziel, zu dem die Liste springt. */
@@ -14184,7 +14352,10 @@ fun ChatKarte(
         Gelesen.markiere(ctx, liste)
         ChatPflege.gelesen(ctx, liste)
         ChatZustand.offen[schluessel] = true
-        ChatZustand.springen = "kopf:$schluessel"
+        ChatZustand.trennY.remove(schluessel)
+        ChatZustand.inhaltY.remove(schluessel)
+        // Neue Nachrichten da: direkt zur Trennlinie springen, sonst zum Anfang des Chats
+        ChatZustand.springen = if (neu > 0) "neu:$schluessel" else "kopf:$schluessel"
     }
 
     /** Waren beim Öffnen neue Nachrichten da, werden nur diese zusammengefasst – sonst der ganze Chat. */
@@ -14217,6 +14388,10 @@ fun ChatKarte(
         shape = form,
         modifier = Modifier
             .fillMaxWidth()
+            .onGloballyPositioned { c ->
+                if (teil == "inhalt") ChatZustand.inhaltY[schluessel] = c.positionInRoot().y
+                if (teil == "kopf") ChatZustand.kopfHoehe = c.size.height
+            }
             // Gelesene Chats (zugeklappt) treten zurück
             .then(if (teil == "ganz" && neu == 0) Modifier.alpha(0.6f) else Modifier)
             .then(if (hell) Modifier.border(2.dp, akzent, form) else Modifier),
@@ -14298,7 +14473,13 @@ fun ChatKarte(
                 liste.take(30).reversed().forEach { m ->
                     // Trennlinie wie bei WhatsApp vor der ersten neuen Nachricht
                     if (m.id == ersteNeue) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            // Lage der Trennlinie im Chat merken – beim Aufklappen springt die Liste genau dorthin
+                            modifier = Modifier.onGloballyPositioned { c ->
+                                ChatZustand.trennY[schluessel] = c.positionInRoot().y
+                            }
+                        ) {
                             HorizontalDivider(Modifier.weight(1f), color = akzent)
                             Text(
                                 "  ${neuSeit.size} ungelesene Nachricht" + (if (neuSeit.size == 1) "" else "en") + "  ",
@@ -14340,7 +14521,9 @@ fun ChatKarte(
                                         .clickable { gross = m.bild }
                                 )
                             }
-                            if (m.text != "📷 Foto" || m.bild.isBlank()) Text(m.text, style = MaterialTheme.typography.bodyLarge)
+                            if (m.text != "📷 Foto" || m.bild.isBlank()) {
+                                Text(m.text, style = MaterialTheme.typography.bodyLarge, fontWeight = if (istNeu) FontWeight.SemiBold else FontWeight.Medium)
+                            }
                             Text(fmt.format(Date(m.ts)), style = MaterialTheme.typography.labelMedium)
                         }
                     }
