@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 2.7 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 2.8 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,6 +8,20 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 2.8
+
+- 🔓 **Bezahlartikel-Filter deutlich zuverlässiger:** Artikel von Verlagen mit Abo-Angebot werden vor dem Anzeigen kurz geprüft – Bezahlartikel blitzen nicht mehr auf. Kürzel wie (k+), RN+, WAZ+ werden erkannt, Seiten mit Bezahlschranke lernt die App dazu.
+- ▶ **Videos:** Videoseiten werden erkannt und direkt in AI Snip abgespielt – statt „Kein Artikeltext gefunden“.
+- ⟳ **Fortschritt im Aktualisieren-Knopf** („25/26“), Symbole enger – nichts verdeckt mehr die Anzeige.
+- ⬆ **Updates schneller bemerkt:** Prüfung beim Zurückholen der App und alle 6 Stunden mit Benachrichtigung.
+
+## Neu in AI Snip 2.8
+
+- 🔓 **Bezahlartikel-Filter deutlich zuverlässiger:** Artikel von Verlagen mit Abo-Angebot werden vor dem Anzeigen kurz geprüft – Bezahlartikel blitzen nicht mehr auf. Kürzel wie (k+), RN+, WAZ+ werden erkannt, Seiten mit Bezahlschranke lernt die App dazu.
+- ▶ **Videos:** Videoseiten werden erkannt und direkt in AI Snip abgespielt – statt „Kein Artikeltext gefunden“.
+- ⟳ **Fortschritt im Aktualisieren-Knopf** („25/26“), Symbole enger – nichts verdeckt mehr die Anzeige.
+- ⬆ **Updates schneller bemerkt:** Prüfung beim Zurückholen der App und alle 6 Stunden mit Benachrichtigung.
+
 ## Neu in AI Snip 2.7
 
 - 🔓 **Ohne Bezahlartikel:** hervorgehobener Schalter im Feed. SPIEGEL+, Z+, BILDplus, WELTplus & Co. werden gar nicht erst aufgenommen – spart Bilder, KI und Speicher. Ausschalten holt die der letzten 24 Stunden zurück.
@@ -37,7 +51,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-2.7
+2.8
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1539,6 +1553,7 @@ class App : Application() {
         }.start()
         Sicherung.planen(this)
         Briefing.planen(this)
+        UpdateWorker.planen(this)
     }
 }
 AISNIP_EOF
@@ -1611,8 +1626,9 @@ object ArtikelLeser {
 
     /** Lädt den Artikel – klappt das nicht, wird die Offline-Kopie eines gemerkten Artikels genutzt. */
     suspend fun lade(url: String): ArtikelText = try {
-        ladeOnline(url).also { if (it.paywall) Bezahl.gefunden(url, ausblenden = false) }
+        ladeOnline(url).also { if (it.paywall) Bezahl.gefunden(url, ausblenden = true) }
     } catch (e: Exception) {
+        if (e is AiFehler && e.code == "E451") Bezahl.gefunden(url, ausblenden = true)
         Offline.kopie(url) ?: throw e
     }
 
@@ -2120,6 +2136,16 @@ package com.mishkarockheart.aisnip
 
 import android.content.ContentValues
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Bezahlartikel erkennen (SPIEGEL+, Z+, BILDplus, WELTplus, F+, SZ Plus …).
@@ -2136,20 +2162,70 @@ object Bezahl {
         Regex("/plus/", I), Regex("/premium/", I), Regex("[?&]reduced=true", I), Regex("/abo-?artikel", I)
     )
     private val TITEL = listOf(
-        Regex("^\\s*(Z\\+|S\\+|F\\+|T\\+|SZ\\s*Plus|SPIEGEL\\s*\\+|WELT\\s*plus|BILD\\s*plus|Handelsblatt\\s*\\+|FAZ\\s*\\+)\\s*[:\\-–|]?\\s", I),
-        Regex("\\((S|Z|F|T|SZ)\\+\\)"), Regex("\\[(Plus|Premium|Abo|Paywall)\\]", I), Regex("^\\s*(Plus|Premium|Abo)\\s*[:|]", I)
+        Regex("^\\s*(SZ\\s*Plus|SPIEGEL\\s*\\+|WELT\\s*plus|BILD\\s*plus|Handelsblatt\\s*\\+|FAZ\\s*\\+)\\s*[:\\-–|]?\\s", I),
+        // Kürzel mit Plus am Anfang: „Z+“, „RN+“, „WAZ+“, „k+“ – nur Großbuchstaben (sonst wäre „Disney+“ betroffen)
+        Regex("^\\s*\\(?([A-ZÄÖÜ]{1,7}|k)\\+\\)?\\s*[:\\-–|]?\\s"),
+        // „(k+)“, „(S+)“, „(RN+)“ irgendwo im Titel
+        Regex("\\(([A-ZÄÖÜ]{1,7}|k)\\+\\)"),
+        Regex("\\[(Plus|Premium|Abo|Paywall)\\]", I), Regex("^\\s*(Plus|Premium|Abo)\\s*[:|]", I)
     )
     private val RUBRIK = Regex("(^|\\s)(\\w*plus|\\w+\\+|premium|abo-?inhalt|paid|paywall)(\\s|$)", I)
-    private val KOPF = Regex("[\"']isAccessibleForFree[\"']\\s*:\\s*[\"']?(false|0)\\b", I)
+    private val KOPF = listOf(
+        Regex("[\"']isAccessibleForFree[\"']\\s*:\\s*[\"']?(false|0)\\b", I),
+        Regex("<meta[^>]+(article:content_tier|content_tier)[\"'][^>]*content=[\"']locked", I),
+        Regex("<meta[^>]+content=[\"']locked[\"'][^>]*(article:content_tier|content_tier)", I)
+    )
+
+    /** Verlage mit Bezahlangebot – deren neue Artikel werden im Hintergrund geprüft. Kostenlose Seiten nicht (spart Daten). */
+    private val VERLAGE = setOf(
+        "spiegel.de", "zeit.de", "faz.net", "sueddeutsche.de", "sz.de", "welt.de", "bild.de", "handelsblatt.com",
+        "tagesspiegel.de", "stern.de", "kicker.de", "ruhrnachrichten.de", "waz.de", "wr.de", "nrz.de", "wp.de", "ikz-online.de",
+        "rp-online.de", "ksta.de", "rundschau-online.de", "haz.de", "neuepresse.de", "mopo.de", "abendblatt.de",
+        "nordsee-zeitung.de", "noz.de", "nwzonline.de", "weser-kurier.de", "shz.de", "ln-online.de", "kn-online.de",
+        "lvz.de", "saechsische.de", "mz.de", "volksstimme.de", "freiepresse.de", "augsburger-allgemeine.de",
+        "stuttgarter-zeitung.de", "stuttgarter-nachrichten.de", "badische-zeitung.de", "morgenpost.de", "wa.de",
+        "westfalen-blatt.de", "nw.de", "mt.de", "wn.de", "heise.de", "manager-magazin.de", "capital.de", "wiwo.de",
+        "businessinsider.de", "nzz.ch", "derstandard.at", "diepresse.com", "kurier.at", "tagesanzeiger.ch", "focus.de",
+        "berliner-zeitung.de", "rheinpfalz.de", "allgemeine-zeitung.de", "hna.de", "mainpost.de", "nordbayern.de", "pnp.de"
+    )
+
+    private fun host(link: String): String = try {
+        (android.net.Uri.parse(link).host ?: "").removePrefix("www.").lowercase()
+    } catch (_: Exception) {
+        ""
+    }
+
+    private fun gelernt(): Set<String> = Einst.bezahlSeiten.split("|").filter { it.isNotBlank() }.toSet()
+
+    /** Gehört der Artikel zu einer Seite mit Bezahlangebot (bekannt oder gelernt)? */
+    fun pruefSeite(link: String): Boolean {
+        val h = host(link)
+        if (h.isEmpty() || h.contains("news.google.")) return false
+        return (VERLAGE + gelernt()).any { h == it || h.endsWith(".$it") }
+    }
+
+    /** Hier wurde eine Bezahlschranke gefunden → Seite kommt auf die Prüfliste. */
+    private fun lerneSeite(link: String) {
+        val h = host(link)
+        if (h.isEmpty() || h.contains("news.google.") || pruefSeite(link)) return
+        Einst.bezahlSeiten = (gelernt() + h).joinToString("|")
+    }
+
+    /** Videoseite? (Seitentyp „video“ oder ein Video als Hauptinhalt) */
+    fun istVideoSeite(html: String): Boolean =
+        Regex("<meta[^>]+property=[\"']og:type[\"'][^>]*content=[\"']video", I).containsMatchIn(html) ||
+            Regex("<meta[^>]+content=[\"']video[^\"']*[\"'][^>]*property=[\"']og:type", I).containsMatchIn(html) ||
+            Regex("<meta[^>]+property=[\"']og:video(:url|:secure_url)?[\"']", I).containsMatchIn(html)
 
     fun beimEinlesen(titel: String, link: String, rubrik: String): Boolean =
         ADRESSE.any { it.containsMatchIn(link) } || TITEL.any { it.containsMatchIn(titel) } ||
             (rubrik.isNotBlank() && RUBRIK.containsMatchIn(rubrik.trim()))
 
-    fun imSeitenkopf(html: String): Boolean = KOPF.containsMatchIn(html)
+    fun imSeitenkopf(html: String): Boolean = KOPF.any { it.containsMatchIn(html) }
 
     /** Nachträglich erkannt (Seitenkopf oder beim Öffnen). */
     fun gefunden(link: String, ausblenden: Boolean) {
+        lerneSeite(link)
         try {
             val db = Db.get(App.ctx).writableDatabase
             val cv = ContentValues().apply {
@@ -2171,6 +2247,7 @@ object Bezahl {
             db.execSQL("UPDATE feed SET weg = 2 WHERE weg = 0 AND bezahl = 1")
         } else {
             val grenze = System.currentTimeMillis() - 24 * 3_600_000L
+            db.execSQL("UPDATE feed SET weg = 0 WHERE weg = 3")
             db.execSQL("UPDATE feed SET weg = 0 WHERE weg = 2 AND ts >= $grenze")
             // Ältere bleiben dauerhaft weg (kommen auch beim Aktualisieren nicht wieder)
             db.execSQL("UPDATE feed SET weg = 1 WHERE weg = 2")
@@ -2178,11 +2255,74 @@ object Bezahl {
         Live.rev++
     }
 
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val laeuft = AtomicBoolean(false)
+
+    /**
+     * Neue Artikel von Seiten mit Bezahlangebot warten kurz (weg = 3), bis ihr Seitenanfang geprüft ist –
+     * so blitzen Bezahlartikel gar nicht erst im Feed auf. Kostenlose kommen nach wenigen Sekunden dazu.
+     */
+    fun imHintergrund(ctx: Context) {
+        if (!laeuft.compareAndSet(false, true)) return
+        val app = ctx.applicationContext
+        bereich.launch {
+            try {
+                pruefen(app)
+            } catch (e: Exception) {
+                DevLog.log("E465", "Bezahl-Prüfung fehlgeschlagen", e)
+            } finally {
+                // Was nicht geprüft werden konnte, trotzdem zeigen
+                try {
+                    Db.get(app).writableDatabase.execSQL("UPDATE feed SET weg = 0 WHERE weg = 3")
+                } catch (_: Exception) {
+                }
+                laeuft.set(false)
+                Live.rev++
+            }
+        }
+    }
+
+    private suspend fun pruefen(ctx: Context) {
+        val db = Db.get(ctx)
+        val offen = mutableListOf<String>()
+        db.readableDatabase.rawQuery("SELECT link FROM feed WHERE weg = 3 ORDER BY ts DESC LIMIT 120", null).use { c ->
+            while (c.moveToNext()) offen += c.getString(0)
+        }
+        if (offen.isEmpty()) return
+        val wlan = imWlan(ctx)
+        val sperre = Semaphore(4)
+        coroutineScope {
+            offen.map { link ->
+                async(Dispatchers.IO) {
+                    sperre.withPermit {
+                        val html = try {
+                            Net.kopf(link, if (wlan) 200_000 else 120_000)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        val w = db.writableDatabase
+                        when {
+                            html != null && imSeitenkopf(html) -> {
+                                w.execSQL("UPDATE feed SET bezahl = 1, weg = ${if (Einst.ohneBezahl) 2 else 0} WHERE link = ?", arrayOf(link))
+                            }
+                            else -> {
+                                if (html != null && istVideoSeite(html)) w.execSQL("UPDATE feed SET video = 1 WHERE link = ?", arrayOf(link))
+                                w.execSQL("UPDATE feed SET weg = 0 WHERE link = ? AND weg = 3", arrayOf(link))
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
     /** Übersprungene älter als 24 h endgültig ausblenden – sie sollen beim Ausschalten nicht mehr auftauchen. */
     fun aufraeumen(ctx: Context) {
         try {
             val grenze = System.currentTimeMillis() - 24 * 3_600_000L
             Db.get(ctx).writableDatabase.execSQL("UPDATE feed SET weg = 1 WHERE weg = 2 AND ts < $grenze")
+            // Hängengebliebene Prüfungen (App beendet) freigeben
+            if (!laeuft.get()) Db.get(ctx).writableDatabase.execSQL("UPDATE feed SET weg = 0 WHERE weg = 3")
         } catch (_: Exception) {
         }
     }
@@ -3620,7 +3760,14 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
             put("region", a.region); put("interesse", a.interesse); put("thema", a.thema)
             put("bezahl", if (a.bezahl) 1 else 0)
             // Schalter „Ohne Bezahlartikel“: gar nicht erst zeigen (kein Bild, keine KI) – 24 h zurückholbar
-            put("weg", if (a.bezahl && Einst.ohneBezahl) 2 else 0)
+            put(
+                "weg", when {
+                    a.bezahl && Einst.ohneBezahl -> 2
+                    // Seite mit Bezahlangebot: kurz zurückhalten, bis der Seitenanfang geprüft ist
+                    Einst.ohneBezahl && !a.istGoogle && Bezahl.pruefSeite(a.link) -> 3
+                    else -> 0
+                }
+            )
         }
         return writableDatabase.insertWithOnConflict("feed", null, cv, SQLiteDatabase.CONFLICT_IGNORE) != -1L
     }
@@ -3653,6 +3800,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
             arrayOf(limit.toString())
         ).use { c -> while (c.moveToNext()) out += Triple(c.getString(0), c.getString(1), c.getString(2)) }
         return out
+    }
+
+    fun setVideo(link: String) {
+        writableDatabase.update("feed", ContentValues().apply { put("video", 1) }, "link = ? OR original = ?", arrayOf(link, link))
     }
 
     fun setThema(link: String, thema: String) {
@@ -4063,6 +4214,10 @@ object Einst {
 
     // 2.7: Bezahlartikel nicht aufnehmen
     var ohneBezahl by BoolP("ohne_bezahl", false)
+    /** Gelernte Seiten mit Bezahlschranke (| getrennt). */
+    var bezahlSeiten by StrP("bezahl_seiten", "")
+    /** Zuletzt per Benachrichtigung gemeldete Version. */
+    var updateGemeldet by StrP("update_gemeldet", "")
 
     // 2.6: Gelesene Chats
     /** Stunden, nach denen gelesene Chats gelöscht werden: -1 = nie, 0 = sofort nach dem Zuklappen. */
@@ -4793,6 +4948,7 @@ object Feeds {
         Einst.letzteAktualisierung = System.currentTimeMillis()
         Live.rev++
         Bezahl.aufraeumen(ctx)
+        Bezahl.imHintergrund(ctx)
         // Themen im Hintergrund einordnen (Rubrik → Adresse → KI), Widget auffrischen
         Themen.imHintergrund(ctx)
         SnipWidget.auffrischen(ctx)
@@ -4823,7 +4979,7 @@ object Feeds {
         return out
     }
 
-    private val VIDEO = Regex("/video|/videos/|/mediathek|/multimedia/video|_20_uhr|tagesthemen/|/sendung|/podcast", RegexOption.IGNORE_CASE)
+    private val VIDEO = Regex("/video|/videos/|[-_]video[-_./]|/mediathek|/multimedia/video|_20_uhr|tagesthemen/|/sendung|/podcast", RegexOption.IGNORE_CASE)
 
     fun istVideo(link: String, typ: String): Boolean = typ.contains("video", ignoreCase = true) || VIDEO.containsMatchIn(link)
 
@@ -5096,6 +5252,7 @@ object Feeds {
                     Net.kopf(link)?.let {
                         // Seitenkopf verrät Bezahlartikel („isAccessibleForFree: false“)
                         if (Bezahl.imSeitenkopf(it)) Bezahl.gefunden(link, ausblenden = true)
+                        if (Bezahl.istVideoSeite(it)) Db.get(App.ctx).setVideo(link)
                         ArtikelLeser.ogBild(it, link) ?: ""
                     }
                 }
@@ -5960,9 +6117,18 @@ class MainActivity : FragmentActivity() {
         weg = System.currentTimeMillis()
     }
 
+    private val vorne = kotlinx.coroutines.MainScope()
+
     override fun onResume() {
         super.onResume()
         Live.rev++
+        // Wieder nach vorne geholt: nach Updates sehen (höchstens alle 15 Minuten)
+        vorne.launch {
+            try {
+                UpdateStand.pruefen()
+            } catch (_: Exception) {
+            }
+        }
         vorschauSchuetzen()
         if (Einst.sperreAn && entsperrt && weg > 0 && System.currentTimeMillis() - weg > Einst.sperreZeit * 1000L) {
             entsperrt = false
@@ -8862,7 +9028,7 @@ fun TabGeruest(
                     colors = leisteFarben(),
                     actions = {
                         aktionen()
-                        IconButton(onClick = oeffneEinst) {
+                        IconButton(onClick = oeffneEinst, modifier = Modifier.size(40.dp)) {
                             Icon(Icons.Default.Settings, contentDescription = "Einstellungen")
                         }
                     }
@@ -9872,6 +10038,26 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
             }
             if (url != null) Db.get(ctx).gelesen(url)
         } catch (e: Exception) {
+            // Kein Text, aber vielleicht eine Videoseite → direkt im AI-Snip-Player abspielen
+            val video = if (url != null && e is AiFehler && e.code == "E452") {
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Video.finde(url) }
+                } catch (_: Exception) {
+                    null
+                }
+            } else null
+            if (video != null && url != null) {
+                Db.get(ctx).setVideo(url)
+                Video.auswahl("Video", "")
+                onSchliessen()
+                ctx.startActivity(
+                    android.content.Intent(ctx, MainActivity::class.java)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra("artikel", "video:$url")
+                )
+                laedt = false
+                return@LaunchedEffect
+            }
             meldeFehler(e)
         } finally {
             laedt = false
@@ -11225,6 +11411,7 @@ val FEHLERCODES = listOf(
     "E500" to "Update-Prüfung fehlgeschlagen",
     "E501" to "Update-Download oder Installation fehlgeschlagen",
     "E600" to "Keine Displaysperre für App-Sperre",
+    "E610" to "Update-Prüfung im Hintergrund fehlgeschlagen",
     "E601" to "Entsperren abgebrochen",
     "E700" to "Hintergrundbild-Fehler",
     "E800" to "Schnellkachel-Fehler",
@@ -11672,7 +11859,10 @@ val HILFE = listOf(
         "📰 „3 Quellen · vergleichen“: Gleiche Meldung aus mehreren Seiten wird zu einer Karte gebündelt. Antippen zeigt alle Berichte und „Berichte vergleichen“ (was jede Quelle betont oder weglässt).",
         "🔍 Suche oben in News, Gemerkt und Verlauf: findet Schlagzeilen, gemerkte Artikel und alte Zusammenfassungen.",
         "🔓 „Ohne Bezahlartikel“ (vorne in der Themen-Leiste): Artikel mit SPIEGEL+, Z+, BILDplus, WELTplus, F+, SZ Plus usw. werden gar nicht erst aufgenommen – kein Bild, keine KI. Erkannt an Adresse, Titel, Rubrik und am Seitenkopf. Ausschalten holt die übersprungenen der letzten 24 Stunden zurück, ältere nicht.",
-        "Aktualisieren: nach unten ziehen – den Fortschritt zeigt die schmale Anzeige unter der Uhr."
+        "Aktualisieren: nach unten ziehen – den Fortschritt zeigt die schmale Anzeige unter der Uhr.",
+        "Bezahlartikel: Neue Artikel von Verlagen mit Abo-Angebot (SPIEGEL, kicker, Ruhr Nachrichten …) werden vor dem Anzeigen kurz geprüft. Kürzel wie (k+), RN+ oder Z+ werden erkannt. Wo einmal eine Bezahlschranke war, prüft die App künftig automatisch.",
+        "▶ Videoseiten erkennt die App und spielt sie direkt ab – auch, wenn ein Artikel statt Text nur ein Video enthält.",
+        "Beim Aktualisieren zeigt der ⟳-Knopf oben den Fortschritt („25/26“), weggescrollt die schmale Anzeige unter der Uhr."
     ),
     "Artikel aus anderen Apps" to listOf(
         "Im Browser oder Google-Feed einen Artikel öffnen → ⋮ → Teilen → AI Snip. Die Zusammenfassung erscheint als Fenster über dem Artikel.",
@@ -11831,7 +12021,8 @@ val HILFE = listOf(
         "Gibt es eine neue Version, erscheint oben in allen Bereichen die Leiste „⬆ Update verfügbar“.",
         "„Installieren“ lädt das Update direkt in der App und öffnet die Installation. Beim ersten Mal fragt Android nach der Erlaubnis „Apps aus dieser Quelle installieren“.",
         "„Neu ▾“ zeigt, was sich geändert hat. ✕ blendet den Hinweis bis zur nächsten Version aus.",
-        "Die neue Version installiert sich über die alte, alle Daten bleiben erhalten."
+        "Die neue Version installiert sich über die alte, alle Daten bleiben erhalten.",
+        "AI Snip sucht beim Zurückholen der App (höchstens alle 15 Minuten) und alle 6 Stunden im Hintergrund nach Updates – eine neue Version meldet eine Benachrichtigung. Nach dem Hochladen braucht GitHub etwa 5–10 Minuten zum Bauen."
     )
 )
 
@@ -12529,9 +12720,11 @@ fun NewsScreen(
         leisteZeigen = !leisteWeg,
         hinweis = hinweis,
         aktionen = {
-            IconButton(onClick = { oeffne("suche") }) { Icon(Icons.Default.Search, contentDescription = "Suchen") }
-            IconButton(onClick = { oeffne("quellen") }) { Icon(Icons.Default.Edit, contentDescription = "Quellen") }
-            IconButton(onClick = { neuLaden() }, enabled = !laedt) { Icon(Icons.Default.Refresh, contentDescription = "Aktualisieren") }
+            // Enger zusammen: mehr Platz für lange Ortsnamen
+            IconButton(onClick = { oeffne("suche") }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Search, contentDescription = "Suchen") }
+            IconButton(onClick = { oeffne("quellen") }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Edit, contentDescription = "Quellen") }
+            // Fortschritt direkt im ⟳-Knopf
+            FeedFortschritt(kompakt = true, aktualisieren = { if (!laedt) neuLaden() })
         }
     ) { pad ->
         Box(Modifier.fillMaxSize()) {
@@ -12667,7 +12860,7 @@ fun NewsScreen(
             }
         }
         // Live-Fortschritt: schmal, halbtransparent, direkt unter der Statusleiste
-        FeedFortschritt(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 2.dp))
+        FeedFortschritt(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 2.dp), zeigen = leisteWeg)
         }
     }
 }
@@ -13212,6 +13405,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.draw.alpha
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material.icons.filled.Refresh
 
 /** Feed-Auswahl oben: Alle | 📍 Region … und rechts ⚙ für die Optionen. */
 @Composable
@@ -13392,7 +13588,14 @@ fun RegionOptionen(weitere: () -> Unit, geaendert: () -> Unit) {
 
 /** „⟳ 4/34 Quellen“ während des Aktualisierens, danach kurz das Ergebnis. */
 @Composable
-fun FeedFortschritt(modifier: Modifier = Modifier) {
+fun FeedFortschritt(
+    modifier: Modifier = Modifier,
+    /** In der Titelleiste: kleiner Ring mit „25/26“ an Stelle des ⟳-Knopfs. */
+    kompakt: Boolean = false,
+    /** Schwebende Anzeige nur, wenn die Titelleiste weggescrollt ist. */
+    zeigen: Boolean = true,
+    aktualisieren: () -> Unit = {}
+) {
     var ergebnisZeigen by remember { mutableStateOf(false) }
     var liste by remember { mutableStateOf(false) }
     val ende = FeedStand.ende
@@ -13402,7 +13605,33 @@ fun FeedFortschritt(modifier: Modifier = Modifier) {
         delay(if (FeedStand.fehler.isEmpty()) 3_000 else 6_000)
         ergebnisZeigen = false
     }
-    AnimatedVisibility(FeedStand.laeuft || ergebnisZeigen, modifier = modifier, enter = fadeIn(), exit = fadeOut()) {
+    if (kompakt) {
+        when {
+            FeedStand.laeuft -> Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = modifier.padding(horizontal = 6.dp)
+            ) {
+                val anteil = if (FeedStand.gesamt > 0) FeedStand.fertig.toFloat() / FeedStand.gesamt else 0f
+                androidx.compose.material3.CircularProgressIndicator(
+                    progress = { anteil }, modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp
+                )
+                Text(" ${FeedStand.fertig}/${FeedStand.gesamt}", style = MaterialTheme.typography.labelMedium)
+            }
+            ergebnisZeigen -> TextButton(
+                onClick = { if (FeedStand.fehler.isNotEmpty()) liste = true else aktualisieren() },
+                modifier = modifier,
+                contentPadding = PaddingValues(horizontal = 6.dp)
+            ) {
+                Text(
+                    "✓ ${FeedStand.neu}" + if (FeedStand.fehler.isNotEmpty()) " · ${FeedStand.fehler.size}⚠" else "",
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+            else -> IconButton(onClick = aktualisieren, modifier = modifier.size(40.dp)) {
+                Icon(Icons.Default.Refresh, contentDescription = "Aktualisieren")
+            }
+        }
+    } else AnimatedVisibility(zeigen && (FeedStand.laeuft || ergebnisZeigen), modifier = modifier, enter = fadeIn(), exit = fadeOut()) {
         Surface(
             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f),
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -14710,12 +14939,14 @@ object UpdateStand {
     var info by mutableStateOf<UpdateInfo?>(null)
     var fortschritt by mutableFloatStateOf(-1f)
     var datei: File? = null
-    private var geprueft = false
+    private var zuletzt = 0L
 
+    /** Prüft höchstens alle 15 Minuten (beim Start und immer, wenn die App wieder nach vorne kommt). */
     suspend fun pruefen(erzwingen: Boolean = false) {
-        if (geprueft && !erzwingen) return
-        geprueft = true
-        info = Updater.pruefe()
+        val jetzt = System.currentTimeMillis()
+        if (!erzwingen && jetzt - zuletzt < 15 * 60_000L) return
+        zuletzt = jetzt
+        Updater.pruefe()?.let { info = it }
     }
 
     fun sichtbar(): Boolean {
@@ -14800,6 +15031,62 @@ fun UpdateLeiste() {
                 ) {
                     Text(Md.ohneVerweise(u.neues.replace(Regex("(?m)^#+\\s*"), "").replace("**", "")), style = MaterialTheme.typography.bodySmall)
                 }
+            }
+        }
+    }
+}
+
+
+/** Prüft alle 6 Stunden im Hintergrund und meldet eine neue Version per Benachrichtigung. */
+class UpdateWorker(ctx: Context, params: androidx.work.WorkerParameters) : androidx.work.CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result {
+        try {
+            val u = Updater.pruefe() ?: return Result.success()
+            UpdateStand.info = u
+            val kennung = u.tag.ifBlank { u.version }
+            if (kennung == Einst.updateGemeldet || kennung == Einst.updateWeg) return Result.success()
+            val ctx = applicationContext
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) return Result.success()
+            val nm = androidx.core.app.NotificationManagerCompat.from(ctx)
+            nm.createNotificationChannel(
+                androidx.core.app.NotificationChannelCompat.Builder("update", androidx.core.app.NotificationManagerCompat.IMPORTANCE_DEFAULT)
+                    .setName("Updates").build()
+            )
+            val i = android.content.Intent(ctx, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            val pi = android.app.PendingIntent.getActivity(ctx, 1600, i, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+            try {
+                nm.notify(
+                    1600,
+                    androidx.core.app.NotificationCompat.Builder(ctx, "update")
+                        .setSmallIcon(R.drawable.ic_tile)
+                        .setContentTitle("⬆ AI Snip ${u.version} verfügbar")
+                        .setContentText("Antippen – oben in der App auf „Installieren“.")
+                        .setContentIntent(pi)
+                        .setAutoCancel(true)
+                        .build()
+                )
+                Einst.updateGemeldet = kennung
+            } catch (_: SecurityException) {
+            }
+        } catch (e: Exception) {
+            DevLog.log("E610", "Update-Prüfung im Hintergrund fehlgeschlagen", e)
+        }
+        return Result.success()
+    }
+
+    companion object {
+        fun planen(ctx: Context) {
+            try {
+                val req = androidx.work.PeriodicWorkRequestBuilder<UpdateWorker>(6, java.util.concurrent.TimeUnit.HOURS)
+                    .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
+                    .build()
+                androidx.work.WorkManager.getInstance(ctx)
+                    .enqueueUniquePeriodicWork("aisnip_update", androidx.work.ExistingPeriodicWorkPolicy.KEEP, req)
+            } catch (e: Exception) {
+                DevLog.log("E610", "Update-Prüfung nicht planbar", e)
             }
         }
     }
