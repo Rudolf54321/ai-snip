@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 2.8 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 2.9 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,6 +8,14 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 2.9
+
+- 💬 **Lange Chats:** Antwortfeld und Knöpfe liegen fest unten – immer erreichbar. ⤒/⤓ springen zu Anfang und Ende, gezeigt werden die letzten 20 Nachrichten („ältere anzeigen“ holt mehr).
+- 📷 **Fotos richtig zugeordnet:** Keine alten Fotos mehr an neuen Nachrichten. Fehlt ein Foto oder Video, führt eine Kachel direkt in den Messenger.
+- 🧹 **Gelesene Chats** werden standardmäßig nach 1 Stunde gelöscht (einstellbar).
+- 📷 **„Mit Bild holen“** statt „Abonnieren“ – und keine Doppel mehr aus Google News und direktem Feed.
+- 🏷 **Themen genauer:** Fachseiten (z. B. GaloppOnline, kicker, heise) bestimmen das Thema, die KI sieht zusätzlich die Quelle.
+
 ## Neu in AI Snip 2.8
 
 - 🔓 **Bezahlartikel-Filter deutlich zuverlässiger:** Artikel von Verlagen mit Abo-Angebot werden vor dem Anzeigen kurz geprüft – Bezahlartikel blitzen nicht mehr auf. Kürzel wie (k+), RN+, WAZ+ werden erkannt, Seiten mit Bezahlschranke lernt die App dazu.
@@ -51,7 +59,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-2.8
+2.9
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -402,13 +410,13 @@ object AboSchlange {
 
     fun knopfText(e: AboEintrag?, name: String): String = when (e?.stand) {
         "wartet" -> "⏳ Wartet (Platz ${eintraege.filter { it.stand == "wartet" }.indexOf(e) + 1})"
-        "laeuft" -> "⟳ Wird abonniert …"
-        "ok" -> "✓ Abonniert"
+        "laeuft" -> "⟳ Wird eingerichtet …"
+        "ok" -> "✓ Kommt jetzt direkt mit Bild"
         "google" -> "✓ Über Google"
         "frage" -> "❔ Wartet auf deine Wahl"
         "skip" -> "– Übersprungen"
         "fehler" -> "✗ Nicht möglich – nochmal"
-        else -> "+ $name abonnieren"
+        else -> "📷 Mit Bild holen"
     }
 }
 
@@ -3204,6 +3212,7 @@ object ChatPflege {
                 db.endTransaction()
             }
             umbenannt.forEach { (alt, neu) -> Gelesen.umbenennen(ctx, alt, neu) }
+            bilderBereinigen(ctx)
             Einst.chatsBereinigt = BuildConfig.VERSION_NAME
             if (umbenannt.isNotEmpty()) Live.rev++
         } catch (e: Exception) {
@@ -3248,6 +3257,34 @@ object ChatPflege {
                 "((IFNULL(o.bild, '') != '' AND IFNULL(msg.bild, '') = '') OR " +
                 "((IFNULL(o.bild, '') != '') = (IFNULL(msg.bild, '') != '') AND o.id < msg.id)))"
         )
+    }
+
+    /** Dasselbe Foto mehrfach im Chat (WhatsApp hatte ein altes Foto erneut geschickt): nur das erste behalten. */
+    private fun bilderBereinigen(ctx: Context) {
+        try {
+            val dbo = Db.get(ctx)
+            val db = dbo.writableDatabase
+            val zeilen = mutableListOf<Array<String>>()
+            db.rawQuery("SELECT id, pkg, chat, bild FROM msg WHERE IFNULL(bild, '') != '' ORDER BY ts ASC", null).use { c ->
+                while (c.moveToNext()) zeilen += arrayOf(c.getLong(0).toString(), c.getString(1), c.getString(2), c.getString(3))
+            }
+            val gesehen = HashSet<String>()
+            var geaendert = false
+            for (z in zeilen) {
+                val id = z[0]
+                val h = dbo.dateiHash(z[3])
+                if (h == null || !gesehen.add(z[1] + "|" + z[2] + "|" + h)) {
+                    db.execSQL("UPDATE msg SET bild = '' WHERE id = ?", arrayOf<Any>(id))
+                    geaendert = true
+                }
+            }
+            if (geaendert) {
+                ChatBilder.aufraeumen(ctx)
+                Live.rev++
+            }
+        } catch (e: Exception) {
+            DevLog.log("E130", "Doppelte Fotos bereinigen fehlgeschlagen", e)
+        }
     }
 
     /** Gelesene Chats nach der eingestellten Zeit löschen (Profilbilder bleiben, offene Chats nie). */
@@ -3537,36 +3574,47 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
      * Rückgabe: "ok" = zugeordnet, "doppelt" = dieses Foto hängt schon an, "warten" = passende Nachricht fehlt noch.
      * Mit [notfall] geht es wie früher an die jüngste Nachricht ohne Bild.
      */
-    fun bildZuordnen(pkg: String, chat: String, pfad: String, notfall: Boolean): String {
-        val seit = (System.currentTimeMillis() - 30 * 60_000L).toString()
-        val inhalt = dateiHash(pfad)
+    /**
+     * Großes Benachrichtigungs-Foto einer Foto-Nachricht zuordnen.
+     * WhatsApp schickt bei Gruppen auch ältere Fotos erneut mit – schon bekannte Fotos (im ganzen Chat) werden verworfen,
+     * und ein Foto kommt nur an eine Foto-Nachricht, die zeitlich passt (±10 Minuten), nie an eine Textnachricht.
+     */
+    fun bildZuordnen(pkg: String, chat: String, pfad: String, zeit: Long): String {
+        val inhalt = dateiHash(pfad) ?: return "doppelt"
         readableDatabase.rawQuery(
-            "SELECT bild FROM msg WHERE pkg = ? AND chat = ? AND ts >= ? AND bild != '' AND bild != ?",
-            arrayOf(pkg, chat, seit, pfad)
+            "SELECT bild FROM msg WHERE pkg = ? AND chat = ? AND bild != '' AND bild != ?",
+            arrayOf(pkg, chat, pfad)
         ).use { c ->
-            while (c.moveToNext()) if (inhalt != null && dateiHash(c.getString(0)) == inhalt) return "doppelt"
+            while (c.moveToNext()) if (dateiHash(c.getString(0)) == inhalt) return "doppelt"
         }
         var ziel: Long? = null
-        var juengsteOhne: Long? = null
         readableDatabase.rawQuery(
-            "SELECT id, text FROM msg WHERE pkg = ? AND chat = ? AND ts >= ? AND (bild IS NULL OR bild = '') ORDER BY ts DESC LIMIT 15",
-            arrayOf(pkg, chat, seit)
+            "SELECT id, text FROM msg WHERE pkg = ? AND chat = ? AND ABS(ts - ?) <= 600000 AND (bild IS NULL OR bild = '') ORDER BY ABS(ts - ?) LIMIT 15",
+            arrayOf(pkg, chat, zeit.toString(), zeit.toString())
         ).use { c ->
             while (c.moveToNext()) {
-                if (juengsteOhne == null) juengsteOhne = c.getLong(0)
                 val t = c.getString(1) ?: ""
-                if (ziel == null && Regex("📷|📸|🖼|\\b(Foto|Photo|Bild|Image)\\b", RegexOption.IGNORE_CASE).containsMatchIn(t)) ziel = c.getLong(0)
+                if (ziel == null && FOTO_TEXT.containsMatchIn(t)) ziel = c.getLong(0)
             }
         }
-        val id = ziel ?: (if (notfall) juengsteOhne else null) ?: return "warten"
+        val id = ziel ?: return "warten"
         writableDatabase.execSQL("UPDATE msg SET bild = ? WHERE id = ?", arrayOf<Any>(pfad, id))
         return "ok"
     }
 
-    private fun dateiHash(pfad: String): String? = try {
-        java.io.File(pfad).takeIf { it.exists() }?.readBytes()?.let { sha(String(it, Charsets.ISO_8859_1)) }
-    } catch (_: Exception) {
-        null
+    /** Ist diese Nachricht schon gespeichert? (Spart erneutes Speichern von Bildern bei jeder WhatsApp-Aktualisierung.) */
+    fun kennt(schluessel: String): Boolean =
+        readableDatabase.rawQuery("SELECT 1 FROM msg WHERE hash = ? LIMIT 1", arrayOf(sha(schluessel))).use { it.moveToFirst() }
+
+    private val hashes = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun dateiHash(pfad: String): String? {
+        hashes[pfad]?.let { return it }
+        return try {
+            java.io.File(pfad).takeIf { it.exists() }?.readBytes()?.let { sha(String(it, Charsets.ISO_8859_1)) }?.also { hashes[pfad] = it }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**
@@ -3793,12 +3841,13 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
     }
 
     /** Noch nicht eingeordnete Artikel (Link, Titel, Beschreibung) – neueste zuerst. */
-    fun ohneThema(limit: Int): List<Triple<String, String, String>> {
-        val out = mutableListOf<Triple<String, String, String>>()
+    fun ohneThema(limit: Int): List<OhneThema> {
+        val out = mutableListOf<OhneThema>()
         readableDatabase.rawQuery(
-            "SELECT link, titel, IFNULL(beschreibung, '') FROM feed WHERE weg = 0 AND IFNULL(thema, '') = '' ORDER BY ts DESC LIMIT ?",
+            "SELECT link, titel, IFNULL(beschreibung, ''), IFNULL(NULLIF(herkunft, ''), quelle), IFNULL(herkunft_url, '') FROM feed " +
+                "WHERE weg = 0 AND IFNULL(thema, '') = '' ORDER BY ts DESC LIMIT ?",
             arrayOf(limit.toString())
-        ).use { c -> while (c.moveToNext()) out += Triple(c.getString(0), c.getString(1), c.getString(2)) }
+        ).use { c -> while (c.moveToNext()) out += OhneThema(c.getString(0), c.getString(1), c.getString(2), c.getString(3) ?: "", c.getString(4)) }
         return out
     }
 
@@ -3887,6 +3936,13 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         Live.rev++
     }
 }
+
+/** Text einer Foto- oder Video-Nachricht („📷 Foto“, „Hat ein Bild gesendet“, „🎥 Video“ …). */
+val FOTO_TEXT = Regex("📷|📸|🖼|\\b(Foto|Photo|Bild|Image)\\b", RegexOption.IGNORE_CASE)
+val VIDEO_TEXT = Regex("🎥|🎬|📹|\\b(Video|GIF)\\b", RegexOption.IGNORE_CASE)
+
+/** Artikel ohne Thema – für die Einordnung. */
+data class OhneThema(val link: String, val titel: String, val beschreibung: String, val quelle: String, val herkunftUrl: String)
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/DevLog.kt")"
@@ -4214,6 +4270,7 @@ object Einst {
 
     // 2.7: Bezahlartikel nicht aufnehmen
     var ohneBezahl by BoolP("ohne_bezahl", false)
+    var bildHolenErklaert by BoolP("bild_holen_erklaert", false)
     /** Gelernte Seiten mit Bezahlschranke (| getrennt). */
     var bezahlSeiten by StrP("bezahl_seiten", "")
     /** Zuletzt per Benachrichtigung gemeldete Version. */
@@ -4221,7 +4278,7 @@ object Einst {
 
     // 2.6: Gelesene Chats
     /** Stunden, nach denen gelesene Chats gelöscht werden: -1 = nie, 0 = sofort nach dem Zuklappen. */
-    var gelesenLoeschen by IntP("gelesen_loeschen", 24)
+    var gelesenLoeschen by IntP("gelesen_loeschen", 1)
     /** Beim Aufklappen die Android-Benachrichtigung des Chats entfernen. */
     var benachrichtigungWeg by BoolP("benachrichtigung_weg", true)
     /** Apps, in denen Aufklappen auch im Messenger „als gelesen“ markiert (Paketnamen, | getrennt). */
@@ -4232,6 +4289,7 @@ object Einst {
     var themenReihe by StrP("themen_reihe", "")
     var themenAus by StrP("themen_aus", "")
     var kiThemen by BoolP("ki_themen", true)
+    var themenGeprueft by StrP("themen_geprueft", "")
 
     // 2.5: Morgen-Briefing
     var briefingAn by BoolP("briefing_an", false)
@@ -5066,7 +5124,7 @@ object Feeds {
         val alle = roh.filter { a ->
             (region != null || passt(a)) && (!Einst.nurUngelesen || !a.gelesen) &&
                 !(region == null && a.istGoogle && a.herkunftUrl.isNotBlank() && domain(a.herkunftUrl) in abo)
-        }.let { buendeln(begrenzen(it)) }
+        }.let { buendeln(ohneGoogleDoppel(begrenzen(it))) }
         val tag = System.currentTimeMillis() - 86_400_000L
         val eil = alle.filter { istEil(it) }.sortedByDescending { it.ts }
         val favNeu = alle.filter { it !in eil && it.quelle in fav && !it.gelesen && it.ts > tag }
@@ -5086,6 +5144,24 @@ object Feeds {
             .filter { it.length >= 4 && it !in FUELL }
             .map { it.take(6) }
             .toSet()
+
+    private fun hostVon(a: FeedArtikel): String {
+        val u = if (a.istGoogle) a.original.ifBlank { a.herkunftUrl } else a.link
+        return try {
+            (android.net.Uri.parse(if (u.startsWith("http")) u else "https://$u").host ?: "").removePrefix("www.").lowercase()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun titelKey(t: String): String = t.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim().take(80)
+
+    /** Derselbe Artikel über Google News und direkt von der Seite (z. B. nach „Mit Bild holen“) → nur die direkte Version. */
+    private fun ohneGoogleDoppel(liste: List<FeedArtikel>): List<FeedArtikel> {
+        val direkt = liste.asSequence().filter { !it.istGoogle }.map { titelKey(it.titel) + "|" + hostVon(it) }.toHashSet()
+        if (direkt.isEmpty()) return liste
+        return liste.filter { a -> !a.istGoogle || (titelKey(a.titel) + "|" + hostVon(a)) !in direkt }
+    }
 
     /** Gleiche Meldung aus mehreren Quellen (ähnlicher Titel, höchstens 36 Stunden auseinander) zu einer Karte bündeln. */
     private fun buendeln(liste: List<FeedArtikel>): List<FeedArtikel> {
@@ -5226,7 +5302,7 @@ object Feeds {
                                 herkunft = hk,
                                 herkunftUrl = herkunftUrl,
                                 video = istVideoEintrag || istVideo(l, ""),
-                                thema = Themen.ausQuelle(ArtikelLeser.ohneHtml(kat.toString()), l),
+                                thema = Themen.ausQuelle(ArtikelLeser.ohneHtml(kat.toString()), l, "$quelle $herkunftUrl $herkunft"),
                                 bezahl = Bezahl.beimEinlesen(ti, l, ArtikelLeser.ohneHtml(kat.toString()))
                             )
                         }
@@ -5897,6 +5973,8 @@ class Listener : NotificationListenerService() {
                 if (ChatName.istSystem(label, chat, text)) continue
                 val sender = m.person?.name?.toString() ?: "Ich"
                 val schluessel = "$pkg|$chat|$sender|$text|${m.timestamp}"
+                // Schon gespeichert: nichts neu schreiben (WhatsApp schickt bei jeder Aktualisierung den ganzen Verlauf)
+                if (db.kennt(schluessel)) continue
                 val bild = ChatBilder.ausUri(this, m.dataUri, m.dataMimeType, "b_" + sha(schluessel).take(16)) ?: ""
                 val avatar = if (m.person != null) ChatBilder.avatar(this, m.person?.icon, "$pkg|$sender") else ""
                 val msg = Msg(pkg = pkg, app = label, chat = chat, sender = sender, text = text, ts = m.timestamp, bild = bild, avatar = avatar)
@@ -5930,7 +6008,7 @@ class Listener : NotificationListenerService() {
             val key = "$pkg|$lc"
             if (ex.containsKey(Notification.EXTRA_PICTURE) || ex.containsKey(Notification.EXTRA_PICTURE_ICON)) {
                 ChatBilder.ausExtras(this, ex, "p_" + sha("$key|${sbn.postTime}").take(16))?.let {
-                    wartend.getOrPut(key) { mutableListOf() }.add(WartendesBild(it))
+                    wartend.getOrPut(key) { mutableListOf() }.add(WartendesBild(it, zeit = sbn.postTime))
                 }
             }
             val liste = wartend[key]
@@ -5938,7 +6016,7 @@ class Listener : NotificationListenerService() {
                 val iter = liste.iterator()
                 while (iter.hasNext()) {
                     val w = iter.next()
-                    when (db.bildZuordnen(pkg, lc, w.pfad, notfall = w.versuche >= 2)) {
+                    when (db.bildZuordnen(pkg, lc, w.pfad, w.zeit)) {
                         "ok" -> {
                             neu = true
                             iter.remove()
@@ -5947,7 +6025,14 @@ class Listener : NotificationListenerService() {
                             java.io.File(w.pfad).delete()
                             iter.remove()
                         }
-                        else -> w.versuche++
+                        else -> {
+                            // Nach 3 Versuchen ohne passende Foto-Nachricht verwerfen (nie an Textnachrichten hängen)
+                            w.versuche++
+                            if (w.versuche >= 3) {
+                                java.io.File(w.pfad).delete()
+                                iter.remove()
+                            }
+                        }
                     }
                 }
                 if (liste.isEmpty()) wartend.remove(key)
@@ -5965,7 +6050,7 @@ class Listener : NotificationListenerService() {
 }
 
 /** Foto, dessen Nachricht noch nicht da ist. */
-class WartendesBild(val pfad: String, var versuche: Int = 0)
+class WartendesBild(val pfad: String, var versuche: Int = 0, val zeit: Long = System.currentTimeMillis())
 
 /** Wartende Fotos pro Chat (solange der Dienst läuft). */
 private val wartend = mutableMapOf<String, MutableList<WartendesBild>>()
@@ -9398,8 +9483,34 @@ object Themen {
         speichern(reihe() - t)
     }
 
-    /** Thema aus Rubrik und Adresse – leer, wenn nichts passt (dann entscheidet die KI). */
-    fun ausQuelle(kategorie: String, link: String): String {
+    // Reine Fachseiten: die Seite selbst verrät das Thema (geht vor Rubrik und KI)
+    private val SEITEN: List<Pair<String, List<String>>> = listOf(
+        "Sport" to listOf(
+            "galopp", "trabrenn", "pferdesport", "reitsport", "reiter", "kicker", "sportschau", "sport1", "sport.de", "spox", "ran.de",
+            "transfermarkt", "fussball", "fußball", "bvb", "schwatzgelb", "reviersport", "11freunde", "motorsport", "formel1",
+            "laola", "handball", "eishockey", "basketball", "tennis", "radsport", "leichtathletik", "sportbild"
+        ),
+        "Wissen & Technik" to listOf("heise", "golem", "t3n", "computerbase", "chip.de", "netzwelt", "spektrum", "scinexx", "wissenschaft"),
+        "Wirtschaft" to listOf("finanzen.net", "boerse", "börse", "handelsblatt", "wiwo", "manager-magazin", "capital.de", "finanztip"),
+        "Gesundheit" to listOf("aerzteblatt", "ärzteblatt", "apotheken-umschau", "gesundheit", "netdoktor")
+    )
+
+    private fun ausSeite(text: String): String? {
+        val t = text.lowercase()
+        if (t.isBlank()) return null
+        for ((thema, woerter) in SEITEN) if (woerter.any { t.contains(it) }) return thema
+        return null
+    }
+
+    /** Thema aus Seite, Rubrik und Adresse – leer, wenn nichts passt (dann entscheidet die KI). */
+    fun ausQuelle(kategorie: String, link: String, seite: String = ""): String {
+        val host = try {
+            android.net.Uri.parse(link).host ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        if (!host.contains("news.google.")) ausSeite(host)?.let { return it }
+        ausSeite(seite)?.let { return it }
         val k = kategorie.lowercase().trim()
         if (k.isNotEmpty()) suche(k, false)?.let { return it }
         val pfad = try {
@@ -9459,17 +9570,33 @@ object Themen {
         }
     }
 
+    /** Einmal pro Version: Artikel von Fachseiten (z. B. GaloppOnline → Sport) neu einordnen. */
+    private fun nachpruefen(ctx: Context) {
+        if (Einst.themenGeprueft == BuildConfig.VERSION_NAME) return
+        val db = Db.get(ctx)
+        val w = db.writableDatabase
+        w.rawQuery("SELECT link, IFNULL(quelle, '') || ' ' || IFNULL(herkunft, '') || ' ' || IFNULL(herkunft_url, ''), IFNULL(thema, '') FROM feed WHERE weg = 0", null).use { c ->
+            while (c.moveToNext()) {
+                val t = ausQuelle("", c.getString(0), c.getString(1))
+                if (t.isNotEmpty() && t != c.getString(2)) db.setThema(c.getString(0), t)
+            }
+        }
+        Einst.themenGeprueft = BuildConfig.VERSION_NAME
+        Live.rev++
+    }
+
     private fun einordnen(ctx: Context) {
+        nachpruefen(ctx)
         val db = Db.get(ctx)
         var offen = db.ohneThema(300)
         if (offen.isEmpty()) return
         // 1. Ältere Artikel über die Adresse einordnen (kostenlos)
         var geaendert = false
-        val rest = mutableListOf<Triple<String, String, String>>()
+        val rest = mutableListOf<OhneThema>()
         for (o in offen) {
-            val t = ausQuelle("", o.first)
+            val t = ausQuelle("", o.link, o.quelle + " " + o.herkunftUrl)
             if (t.isNotEmpty()) {
-                db.setThema(o.first, t)
+                db.setThema(o.link, t)
                 geaendert = true
             } else {
                 rest += o
@@ -9482,12 +9609,13 @@ object Themen {
         val themen = reihe()
         for (block in offen.chunked(50)) {
             val zuordnung = try {
-                Ai.themenEinordnen(block.map { it.second }, themen)
+                // Mit Quelle – „150k Umsatz in Wambel“ ist bei GaloppOnline Sport, nicht Wirtschaft
+                Ai.themenEinordnen(block.map { "${it.titel} (${it.quelle})" }, themen)
             } catch (e: Exception) {
                 DevLog.log("E471", "KI-Themen: ${e.message}")
                 return
             }
-            block.forEachIndexed { i, o -> db.setThema(o.first, zuordnung[i] ?: SONST) }
+            block.forEachIndexed { i, o -> db.setThema(o.link, zuordnung[i] ?: SONST) }
             Live.rev++
         }
     }
@@ -10646,7 +10774,7 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: Sc
             Text("Gespeicherte Nachrichten: $anzahl", style = MaterialTheme.typography.bodySmall)
             Text("Gelesene Chats löschen", style = MaterialTheme.typography.labelLarge)
             Chips(
-                listOf("0" to "Sofort", "24" to "Nach 24 h", "72" to "Nach 3 Tagen", "-1" to "Nie"),
+                listOf("0" to "Sofort", "1" to "Nach 1 h", "24" to "Nach 24 h", "72" to "Nach 3 Tagen", "-1" to "Nie"),
                 Einst.gelesenLoeschen.toString()
             ) { Einst.gelesenLoeschen = it.toInt() }
             Text("„Sofort“ = nach dem Zuklappen. Offene Chats und Profilbilder bleiben.", style = MaterialTheme.typography.bodySmall)
@@ -11814,10 +11942,13 @@ val HILFE = listOf(
         "In einer Neu-Karte fasst „Neue Nachrichten zusammenfassen“ nur das Ungelesene zusammen, in der normalen Karte „Diesen Chat zusammenfassen“ den ganzen Chat. Die Zusammenfassung oben lässt sich mit dem Pfeil einklappen.",
         "Welche Apps und Chats gesammelt werden, stellst du unter Einstellungen → Apps & Chats ein.",
         "Eine Karte pro Messenger, eine pro Chat. Aufklappen = gelesen: der Chat wird blass, rutscht nach unten, und seine Android-Benachrichtigung verschwindet (abschaltbar unter Einstellungen → Speicher).",
-        "Gelesene Chats löschen: Sofort, nach 24 h (Standard), nach 3 Tagen oder Nie – Einstellungen → Speicher. Offene Chats und Profilbilder bleiben.",
+        "Gelesene Chats löschen: Sofort, nach 1 h (Standard), 24 h, 3 Tagen oder Nie – Einstellungen → Speicher. Offene Chats und Profilbilder bleiben.",
         "Auch im Messenger als gelesen markieren (blaue Haken): Einstellungen → Apps & Chats, pro App. Standard aus.",
         "Beim Tippen einer Antwort rückt das Feld über die Tastatur, die Reiter unten machen solange Platz.",
-        "Aufklappen springt direkt zur Linie „x ungelesene Nachrichten“ – darunter sofort weiterlesen."
+        "Aufklappen springt direkt zur Linie „x ungelesene Nachrichten“ – darunter sofort weiterlesen.",
+        "Offener Chat: Antwortfeld und Knöpfe (Zusammenfassen, ▲ Zu, Nächster ▶) liegen fest unten – egal wie lang der Chat ist. ⤒/⤓ am Rand springen zum Anfang bzw. Ende.",
+        "Lange Chats zeigen die letzten 20 Nachrichten – „⤒ ältere anzeigen“ holt mehr.",
+        "Fotos/Videos, die WhatsApp nicht mitliefert, erscheinen als Kachel „im Messenger ansehen“ – antippen öffnet den Chat."
     ),
     "Antworten aus AI Snip" to listOf(
         "Chat aufklappen → unten „Antwort …“ eintippen und senden. ↩ an der Karte = die Antwort geht direkt raus (über das Antwortfeld der Benachrichtigung, wie bei einer Smartwatch).",
@@ -11862,7 +11993,8 @@ val HILFE = listOf(
         "Aktualisieren: nach unten ziehen – den Fortschritt zeigt die schmale Anzeige unter der Uhr.",
         "Bezahlartikel: Neue Artikel von Verlagen mit Abo-Angebot (SPIEGEL, kicker, Ruhr Nachrichten …) werden vor dem Anzeigen kurz geprüft. Kürzel wie (k+), RN+ oder Z+ werden erkannt. Wo einmal eine Bezahlschranke war, prüft die App künftig automatisch.",
         "▶ Videoseiten erkennt die App und spielt sie direkt ab – auch, wenn ein Artikel statt Text nur ein Video enthält.",
-        "Beim Aktualisieren zeigt der ⟳-Knopf oben den Fortschritt („25/26“), weggescrollt die schmale Anzeige unter der Uhr."
+        "Beim Aktualisieren zeigt der ⟳-Knopf oben den Fortschritt („25/26“), weggescrollt die schmale Anzeige unter der Uhr.",
+        "📷 „Mit Bild holen“ (bei Artikeln über Google News): Die Seite wird als eigene Quelle aufgenommen – ihre Artikel kommen danach direkt, mit Bild und schneller. Doppelte (Google + direkt) blendet die App aus."
     ),
     "Artikel aus anderen Apps" to listOf(
         "Im Browser oder Google-Feed einen Artikel öffnen → ⋮ → Teilen → AI Snip. Die Zusammenfassung erscheint als Fenster über dem Artikel.",
@@ -12553,7 +12685,14 @@ fun FeedKarte(
         if (a.istGoogle && a.herkunftUrl.isNotBlank() && !schonAbo) {
             val e = AboSchlange.stand(a.herkunftUrl)
             TextButton(
-                onClick = { AboSchlange.hinzu(ctx, a.herkunftUrl, a.anzeige) },
+                onClick = {
+                    AboSchlange.hinzu(ctx, a.herkunftUrl, a.anzeige)
+                    // Beim ersten Mal kurz erklären, was der Knopf macht
+                    if (!Einst.bildHolenErklaert) {
+                        Einst.bildHolenErklaert = true
+                        android.widget.Toast.makeText(ctx, "Ab jetzt kommen alle Artikel von ${a.anzeige} direkt – mit Bild und schneller.", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                },
                 enabled = e == null || e.stand == "fehler"
             ) { Text(AboSchlange.knopfText(e, a.anzeige)) }
         }
@@ -13919,6 +14058,9 @@ import java.util.Locale
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.layout.onSizeChanged
 
 @Composable
 fun StartScreen(
@@ -14083,6 +14225,7 @@ fun StartScreen(
                 val danach = eintraege.getOrNull(i + 1)?.key
                 ChatZustand.offen[k] = false
                 ChatZustand.vorher.remove(k)
+                if (ChatZustand.aktiv == k) ChatZustand.aktiv = null
                 ChatZustand.springen = danach ?: "zu:$k"
             }
             val naechster: (String) -> Unit = { k ->
@@ -14094,6 +14237,7 @@ fun StartScreen(
                 ChatZustand.offen[k] = false
                 ChatZustand.vorher.remove(k)
                 if (ziel == null) {
+                    if (ChatZustand.aktiv == k) ChatZustand.aktiv = null
                     ChatZustand.springen = "zu:$k"
                     scope.launch { hinweis.showSnackbar("Keine weiteren ungelesenen Chats ✓") }
                 } else {
@@ -14103,6 +14247,7 @@ fun StartScreen(
                     Gelesen.markiere(ctx, zChat.second)
                     ChatPflege.gelesen(ctx, zChat.second)
                     ChatZustand.offen[zChat.first] = true
+                    ChatZustand.aktiv = zChat.first
                     ChatZustand.trennY.remove(zChat.first)
                     ChatZustand.inhaltY.remove(zChat.first)
                     ChatZustand.springen = "neu:${zChat.first}"
@@ -14170,6 +14315,13 @@ fun StartScreen(
                 )
                 UpdateLeiste()
         }) {
+        // Aktiver offener Chat → feste Antwort-Leiste unten
+        val aktivKey = ChatZustand.aktiv?.takeIf { ChatZustand.offen[it] == true }
+        val aktivChat = aktivKey?.let { k -> appGruppen.flatMap { it.second }.firstOrNull { it.first == k } }
+        var leisteHoehe by remember { mutableStateOf(0) }
+        val dichteL = androidx.compose.ui.platform.LocalDensity.current
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val leisteMax = maxHeight * 0.5f
         // Inhalt endet unter der Statusleiste – die Uhrzeit liegt nie über dem Text
         LazyColumn(
             state = listState,
@@ -14177,7 +14329,8 @@ fun StartScreen(
             contentPadding = PaddingValues(
                 start = 16.dp, end = 16.dp,
                 top = 4.dp + LocalLeisteFrei.current,
-                bottom = pad.calculateBottomPadding() + untenFrei()
+                bottom = pad.calculateBottomPadding() + untenFrei() +
+                    (if (aktivChat != null) with(dichteL) { leisteHoehe.toDp() } else 0.dp)
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -14374,6 +14527,45 @@ fun StartScreen(
                 }
             }
         }
+        if (aktivChat != null) {
+            val k = aktivChat.first
+            // Sprungknöpfe: Anfang / Ende des offenen Chats
+            Column(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 10.dp, bottom = with(dichteL) { leisteHoehe.toDp() } + 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                androidx.compose.material3.SmallFloatingActionButton(onClick = {
+                    scope.launch {
+                        val i = eintraege.indexOfFirst { it.key == "inhalt:$k" }
+                        if (i >= 0) listState.animateScrollToItem(oben + i)
+                    }
+                }) { Text("⤒", style = MaterialTheme.typography.titleLarge) }
+                androidx.compose.material3.SmallFloatingActionButton(onClick = {
+                    scope.launch {
+                        val i = eintraege.indexOfFirst { it.key == "inhalt:$k" }
+                        if (i < 0) return@launch
+                        listState.scrollToItem(oben + i)
+                        kotlinx.coroutines.delay(50)
+                        val info = listState.layoutInfo
+                        val item = info.visibleItemsInfo.firstOrNull { it.index == oben + i }
+                        if (item != null) {
+                            val sicht = info.viewportSize.height - info.beforeContentPadding - info.afterContentPadding
+                            listState.animateScrollToItem(oben + i, (item.size - sicht).coerceAtLeast(0))
+                        }
+                    }
+                }) { Text("⤓", style = MaterialTheme.typography.titleLarge) }
+            }
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .onSizeChanged { leisteHoehe = it.height }
+            ) {
+                ChatKarte(k, aktivChat.second, fmt, teil = "leiste", einklappen = einklappen, naechster = naechster, leisteMax = leisteMax)
+            }
+        }
+        }
         }
     }
 
@@ -14461,6 +14653,8 @@ object ChatZustand {
     val vorher = mutableMapOf<String, Long>()
     /** Nach Einklappen / „Nächster ungelesener“: Ziel, zu dem die Liste springt. */
     var springen by androidx.compose.runtime.mutableStateOf<String?>(null)
+    /** Chat, dessen Antwort-Leiste unten angezeigt wird. */
+    var aktiv by androidx.compose.runtime.mutableStateOf<String?>(null)
 
     /** Offene Messenger-Gruppen (bleiben gespeichert). */
     fun appOffen(app: String): Boolean = app in Einst.offeneApps.split('\u0001')
@@ -14559,7 +14753,8 @@ fun ChatKarte(
     fmt: SimpleDateFormat,
     teil: String = "ganz",
     einklappen: (String) -> Unit = {},
-    naechster: (String) -> Unit = {}
+    naechster: (String) -> Unit = {},
+    leisteMax: androidx.compose.ui.unit.Dp = 400.dp
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -14581,6 +14776,7 @@ fun ChatKarte(
         Gelesen.markiere(ctx, liste)
         ChatPflege.gelesen(ctx, liste)
         ChatZustand.offen[schluessel] = true
+        ChatZustand.aktiv = schluessel
         ChatZustand.trennY.remove(schluessel)
         ChatZustand.inhaltY.remove(schluessel)
         // Neue Nachrichten da: direkt zur Trennlinie springen, sonst zum Anfang des Chats
@@ -14604,6 +14800,75 @@ fun ChatKarte(
                 laeuft = false
             }
         }
+    }
+
+    // Feste Leiste unten: Antworten & Aktionen – immer erreichbar, egal wie lang der Chat ist
+    if (teil == "leiste") {
+        androidx.compose.material3.Surface(
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 3.dp,
+            shadowElevation = 10.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                Modifier
+                    .heightIn(max = leisteMax)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    "↩ " + neueste.chat, style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                AntwortBereich(schluessel, liste)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = { zusammenfassen() }, enabled = !laeuft,
+                        contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.weight(1.2f)
+                    ) {
+                        Text(
+                            when {
+                                laeuft -> "📝 …"
+                                neuSeit.isNotEmpty() -> "📝 Neue (${neuSeit.size})"
+                                else -> "📝 Zusammenf."
+                            },
+                            maxLines = 1
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { einklappen(schluessel) },
+                        contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.weight(0.8f)
+                    ) { Text("▲ Zu", maxLines = 1) }
+                    Button(
+                        onClick = { naechster(schluessel) },
+                        contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.weight(1f)
+                    ) { Text("Nächster ▶", maxLines = 1) }
+                }
+                val f = fehler
+                if (f != null) Text(f, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        val e = ergebnis
+        if (e != null) {
+            AlertDialog(
+                onDismissRequest = { ergebnis = null },
+                title = { Text("Zusammenfassung: " + neueste.chat, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Formatiert(e.text)
+                        Text(
+                            if (e.ausCache) "Aus Cache (kostenlos)" else "${e.tokensIn + e.tokensOut} Tokens · ca. ${"%.4f".format(e.kosten)} $" + e.herkunft,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        TextAktionen(e.text, "Chat: " + neueste.chat)
+                    }
+                },
+                confirmButton = { TextButton(onClick = { ergebnis = null }) { Text("Schließen") } }
+            )
+        }
+        return
     }
 
     val hell = teil == "ganz" && neu > 0
@@ -14699,7 +14964,17 @@ fun ChatKarte(
             if (teil == "inhalt") {
                 val gruppe = liste.map { it.sender }.distinct().size > 1
                 val ersteNeue = neuSeit.minByOrNull { it.ts }?.id
-                liste.take(30).reversed().forEach { m ->
+                // Nur die letzten 20 (mindestens alle neuen) – ältere auf Wunsch
+                var anzahl by remember(schluessel) { mutableStateOf(maxOf(20, neuSeit.size + 3)) }
+                if (liste.size > anzahl) {
+                    TextButton(onClick = { anzahl += 30 }) {
+                        Text("⤒ ${minOf(30, liste.size - anzahl)} ältere anzeigen (${liste.size - anzahl} insgesamt)")
+                    }
+                }
+                if (ChatZustand.aktiv != schluessel) {
+                    TextButton(onClick = { ChatZustand.aktiv = schluessel }) { Text("↩ Hier antworten") }
+                }
+                liste.take(anzahl).reversed().forEach { m ->
                     // Trennlinie wie bei WhatsApp vor der ersten neuen Nachricht
                     if (m.id == ersteNeue) {
                         Row(
@@ -14750,38 +15025,31 @@ fun ChatKarte(
                                         .clickable { gross = m.bild }
                                 )
                             }
+                            val ohneBild = m.bild.isBlank() || !File(m.bild).exists()
+                            val istVideo = VIDEO_TEXT.containsMatchIn(m.text)
+                            if (ohneBild && (istVideo || FOTO_TEXT.containsMatchIn(m.text))) {
+                                // WhatsApp liefert das Foto/Video nicht mit → Kachel öffnet den Chat im Messenger
+                                androidx.compose.material3.Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        val meldung = Antworten.ueberMessenger(ctx, schluessel, "", m.pkg, null)
+                                        if (meldung.isNotBlank()) android.widget.Toast.makeText(ctx, meldung, android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                ) {
+                                    Text(
+                                        (if (istVideo) "🎬 Video" else "📷 Foto") + " – im Messenger ansehen ›",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
+                                    )
+                                }
+                            }
                             if (m.text != "📷 Foto" || m.bild.isBlank()) {
                                 Text(m.text, style = MaterialTheme.typography.bodyLarge, fontWeight = if (istNeu) FontWeight.SemiBold else FontWeight.Medium)
                             }
                             Text(fmt.format(Date(m.ts)), style = MaterialTheme.typography.labelMedium)
                         }
                     }
-                }
-                AntwortBereich(schluessel, liste)
-                Button(onClick = { zusammenfassen() }, enabled = !laeuft, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        when {
-                            laeuft -> warteText("Wird zusammengefasst …")
-                            neuSeit.isNotEmpty() -> "Neue Nachrichten zusammenfassen (${neuSeit.size})"
-                            else -> "Diesen Chat zusammenfassen"
-                        }
-                    )
-                }
-                val f = fehler
-                if (f != null) Text(f, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                val e = ergebnis
-                if (e != null) {
-                    Formatiert(e.text)
-                    Text(
-                        if (e.ausCache) "Aus Cache (kostenlos)" else "${e.tokensIn + e.tokensOut} Tokens · ca. ${"%.4f".format(e.kosten)} $" + e.herkunft,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    TextAktionen(e.text, "Chat: " + neueste.chat)
-                }
-                // Unten: einklappen (Liste springt so, dass der nächste Chat direkt darunter steht) oder weiter
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { einklappen(schluessel) }, modifier = Modifier.weight(1f)) { Text("▲ Einklappen") }
-                    Button(onClick = { naechster(schluessel) }, modifier = Modifier.weight(1f)) { Text("Nächster ungelesener ▶", maxLines = 1) }
                 }
             }
         }
