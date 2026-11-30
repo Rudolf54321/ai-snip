@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.3 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.3.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,6 +8,12 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.3.1
+
+- 🎯 **Richtiger Clip:** Bei WDR, ARD-Mediathek und tagesschau liest AI Snip den Player der Seite aus – jede Karte spielt ihren eigenen Beitrag statt der ganzen Sendung. Titel und Bild kommen von der Seite.
+- 🧭 **Kein falsches Video mehr:** Mehrere Videos auf einer Seite und unklar, welches gemeint ist? Dann öffnet sich die Seite im Browser.
+- 🧩 **Doppel-Schutz:** Zwei Karten, die zum selben Video oder zur selben Seite führen, werden zu einer Karte (📰 2 Quellen).
+
 ## Neu in AI Snip 3.3
 
 - 🎬 **Neuer Video-Player (ExoPlayer):** Kein Hänger und kein Rücksprung mehr beim Wechsel zu Feed, Mini-Player oder Vollbild. Besseres Puffern, auch Streams (Mediatheken).
@@ -90,7 +96,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.3
+3.3.1
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -5405,7 +5411,7 @@ object Feeds {
         val alle = roh.filter { a ->
             (region != null || passt(a)) && (!Einst.nurUngelesen || !a.gelesen) &&
                 !(region == null && a.istGoogle && a.herkunftUrl.isNotBlank() && domain(a.herkunftUrl) in abo)
-        }.let { buendeln(ohneGoogleDoppel(begrenzen(it))) }
+        }.let { gleichesZiel(buendeln(ohneGoogleDoppel(begrenzen(it)))) }
         val tag = System.currentTimeMillis() - 86_400_000L
         val eil = alle.filter { istEil(it) }.sortedByDescending { it.ts }
         val favNeu = alle.filter { it !in eil && it.quelle in fav && !it.gelesen && it.ts > tag }
@@ -5442,6 +5448,37 @@ object Feeds {
         val direkt = liste.asSequence().filter { !it.istGoogle }.map { titelKey(it.titel) + "|" + hostVon(it) }.toHashSet()
         if (direkt.isEmpty()) return liste
         return liste.filter { a -> !a.istGoogle || (titelKey(a.titel) + "|" + hostVon(a)) !in direkt }
+    }
+
+    /**
+     * Zwei Karten, die auf dieselbe Seite bzw. dasselbe Video führen (z. B. zwei Google-Links auf eine WDR-Seite),
+     * werden zu einer Karte – die zweite steht unter „📰 N Quellen“.
+     */
+    private fun gleichesZiel(liste: List<FeedArtikel>): List<FeedArtikel> {
+        fun ziel(a: FeedArtikel): String? {
+            val seite = a.original.ifBlank { GoogleAufloeser.original(a.link) ?: "" }.ifBlank { a.link }
+            VideoQuellen.von(seite)?.let { return "v:$it" }
+            if (seite != a.link) VideoQuellen.von(a.link)?.let { return "v:$it" }
+            return if (a.original.isNotBlank() || GoogleAufloeser.original(a.link) != null) "s:" + seite.substringBefore('#').trimEnd('/') else null
+        }
+        val erster = HashMap<String, Int>()
+        val out = ArrayList<FeedArtikel>(liste.size)
+        for (a in liste) {
+            val z = try {
+                ziel(a)
+            } catch (_: Exception) {
+                null
+            }
+            val i = z?.let { erster[it] }
+            if (i == null) {
+                if (z != null) erster[z] = out.size
+                out += a
+            } else {
+                val h = out[i]
+                out[i] = h.copy(weitere = h.weitere + a + a.weitere)
+            }
+        }
+        return out
     }
 
     /** Gleiche Meldung aus mehreren Quellen (ähnlicher Titel, höchstens 36 Stunden auseinander) zu einer Karte bündeln. */
@@ -11194,13 +11231,20 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
             val video = if (url != null && e is AiFehler && e.code == "E452") {
                 try {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Video.finde(url) }
-                } catch (_: Exception) {
+                } catch (v: Exception) {
+                    if (v is AiFehler && v.code == "E483") {
+                        // Mehrere Videos auf der Seite: im Browser statt eines falschen Videos
+                        oeffneUrl(ctx, url)
+                        onSchliessen()
+                        laedt = false
+                        return@LaunchedEffect
+                    }
                     null
                 }
             } else null
             if (video != null && url != null) {
                 Db.get(ctx).setVideo(url)
-                Video.auswahl("Video", "")
+                Video.auswahl(video.titel.ifBlank { "Video" }, video.bild)
                 onSchliessen()
                 ctx.startActivity(
                     android.content.Intent(ctx, MainActivity::class.java)
@@ -12616,6 +12660,7 @@ val FEHLERCODES = listOf(
     "E480" to "Bild nicht ladbar / speicherbar",
     "E485" to "Chat-Bild nicht speicherbar",
     "E490" to "Teilen-Karte fehlgeschlagen",
+    "E483" to "Mehrere Videos auf der Seite – im Browser geöffnet",
     "E486" to "KI-Stimme ausgefallen – Handy-Stimme liest weiter",
     "E487" to "Kein abspielbares Video auf der Seite gefunden",
     "E488" to "Video-Wiedergabe / Bild-in-Bild fehlgeschlagen",
@@ -13195,6 +13240,8 @@ val HILFE = listOf(
         "Mini-Player: Verlässt du die Seite, läuft das Video klein über den Reitern weiter – antippen holt es groß zurück, ✕ beendet (Ton klingt kurz aus, die Leiste gleitet weg).",
         "Auflösung: oben im Player „HD ▾“ – Auto oder feste Stufe (1080p, 720p, 480p …), Wechsel ohne Neustart an derselben Stelle. Standard getrennt für WLAN und mobile Daten unter ⚙. Manche Seiten bieten nur eine Auflösung an.",
         "Wechsel zu Feed, Mini-Player oder Vollbild läuft ohne Hänger und ohne Rücksprung weiter.",
+        "WDR, ARD-Mediathek und tagesschau: AI Snip liest den Player der Seite aus und spielt genau den Clip der Karte. Sind auf einer Seite mehrere Videos und ist unklar welches, öffnet sich die Seite im Browser.",
+        "Führen zwei Karten zum selben Video oder zur selben Seite, werden sie zu einer Karte („📰 2 Quellen“).",
         "Nach ✕ zeigt das Video ein großes ▶ – es geht an derselben Stelle weiter. Die Stelle bleibt auch für später gemerkt.",
         "Home-Taste oder ▣: Das Video schwebt als kleines Fenster über anderen Apps weiter. Steuerung auch in der Benachrichtigung und auf dem Sperrbildschirm.",
         "Jede Funktion lässt sich unter ⚙ im Player (oder Einstellungen → 🎬 Video-Player) einzeln abschalten."
@@ -16613,7 +16660,7 @@ import java.net.URL
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 
-data class VideoFund(val url: String, val youtube: Boolean)
+data class VideoFund(val url: String, val youtube: Boolean, val titel: String = "", val bild: String = "")
 
 /** Sucht die eigentliche Videodatei einer Seite und merkt sich den Zustand der Video-Ansicht. */
 object Video {
@@ -16653,36 +16700,108 @@ object Video {
 
     /** Liefert die abspielbare Adresse (mp4/m3u8) oder einen YouTube-Link. Blockiert – im Hintergrund aufrufen. */
     fun finde(seite: String): VideoFund? {
+        val f = findeRoh(seite) ?: return null
+        if (!f.youtube) VideoQuellen.merken(seite, f.url)
+        return f
+    }
+
+    private fun meta(html: String, eig: String): String =
+        (Regex("<meta[^>]+(?:property|name)=[\"']$eig[\"'][^>]*content=[\"']([^\"']+)", RegexOption.IGNORE_CASE).find(html)
+            ?: Regex("<meta[^>]+content=[\"']([^\"']+)[\"'][^>]*(?:property|name)=[\"']$eig[\"']", RegexOption.IGNORE_CASE).find(html))
+            ?.groupValues?.get(1)?.replace("&amp;", "&")?.replace("&#039;", "'")?.replace("&quot;", "\"")?.trim() ?: ""
+
+    /** Erste abspielbare Adresse aus einem Text (JSON/JS) – HLS bevorzugt (mehrere Auflösungen wählbar). */
+    private fun streamAus(text: String): String? {
+        val t = aufraeumen(text)
+        val links = videoLinks(t)
+        return links.firstOrNull { it.contains(".m3u8", true) } ?: links.firstOrNull()
+    }
+
+    /** Alle Video-Adressen (mp4/m3u8) in einem Text – ganze Adressen, auch „…,.mp4.csmil/master.m3u8“. */
+    private fun videoLinks(t: String): List<String> =
+        Regex("(?:https?:)?(?:\\\\?/){2}[^\"'\\s<>()]+", RegexOption.IGNORE_CASE).findAll(t)
+            .map { aufraeumen(it.value).trimEnd(',', ';', '\\') }
+            .map { if (it.startsWith("//")) "https:$it" else it }
+            .filter { Regex("\\.(m3u8|mp4)(\\?|#|$)", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+            .distinct().toList()
+
+    /** Kennung eines Videos ohne Qualitätsangabe – gleiche Videos in mehreren Auflösungen ergeben dieselbe Kennung. */
+    private fun stamm(u: String): String {
+        val datei = u.substringBefore('?').substringAfterLast('/').substringBeforeLast('.').lowercase()
+        val ids = Regex("\\d{5,}").findAll(datei).map { it.value }.toList()
+            .ifEmpty { Regex("\\d{5,}").findAll(u.substringBefore('?').substringBeforeLast('/')).map { it.value }.toList().takeLast(1) }
+        if (ids.isNotEmpty()) return ids.first()
+        return datei.replace(
+            Regex("(^|[_.-])(\\d{3,4}p?|\\d{3,4}x\\d{3,4}|\\d+k|[a-z]|webs|webm|webl|webxl|webxxl|hd|sd|hq|lq|mn|ml|hi|lo|master|index|playlist|ard|zdf)(?=[_.-]|$)"),
+            ""
+        )
+    }
+
+    private fun findeRoh(seite: String): VideoFund? {
         if (istYoutube(seite)) return VideoFund(youtubeLink(seite), true)
         if (Regex("\\.(mp4|m3u8|webm|mp3)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(seite)) return VideoFund(seite, false)
         val (adresse, rohHtml) = Net.get(seite, "E487")
-        val html = rohHtml.replace("&quot;", "\"").replace("&#34;", "\"")
+        val html = rohHtml.replace("&quot;", "\"").replace("&#34;", "\"").replace("&#039;", "'").replace("&#39;", "'")
+        val titel = meta(rohHtml, "og:title")
+        val bild = meta(rohHtml, "og:image").let { if (it.isBlank()) it else absolut(adresse, it) }
 
         fun pruefe(kandidat: String?): VideoFund? {
             if (kandidat.isNullOrBlank()) return null
             val u = absolut(adresse, aufraeumen(kandidat))
             if (istYoutube(u)) return VideoFund(youtubeLink(u), true)
-            if (Regex("\\.(mp4|m3u8|webm)(\\?|$|#)", RegexOption.IGNORE_CASE).containsMatchIn(u)) return VideoFund(u, false)
+            if (Regex("\\.(mp4|m3u8|webm)(\\?|$|#)", RegexOption.IGNORE_CASE).containsMatchIn(u)) return VideoFund(u, false, titel, bild)
             return null
+        }
+
+        // 0a. WDR: Der Player lädt seine Daten aus einer eigenen Datei (mediaObj) – nur so kommt der richtige Clip
+        val wdr = Regex("['\"]mediaObj['\"]\\s*:\\s*\\{\\s*['\"]url['\"]\\s*:\\s*['\"]([^'\"]+)['\"]").find(html)?.groupValues?.get(1)
+            ?: Regex("(?:https?:)?//deviceids-medp[^'\"\\s<>]+?\\.js").find(html)?.value
+        if (wdr != null) {
+            try {
+                val js = Net.get(absolut(adresse, aufraeumen(wdr)), "E487", geduldig = false).second
+                val dflt = Regex("\"dflt\"\\s*:\\s*\\{[^}]*?\"videoURL\"\\s*:\\s*\"([^\"]+)\"").find(js)?.groupValues?.get(1)
+                (pruefe(dflt) ?: pruefe(streamAus(js)))?.let { return it }
+            } catch (e: Exception) {
+                DevLog.log("E487", "WDR-Playerdaten nicht ladbar", e)
+            }
+        }
+        // 0b. ARD-Mediathek: Daten über die Mediathek-Schnittstelle
+        if (Regex("(^|\\.)ardmediathek\\.de$").containsMatchIn(android.net.Uri.parse(adresse).host ?: "")) {
+            val id = android.net.Uri.parse(adresse).pathSegments.lastOrNull { it.isNotBlank() }
+            if (id != null && id.length >= 10) {
+                try {
+                    val api = Net.get("https://api.ardmediathek.de/page-gateway/pages/ard/item/$id?embedded=true&mcV6=true", "E487", geduldig = false).second
+                    pruefe(streamAus(api))?.let { return it }
+                } catch (e: Exception) {
+                    DevLog.log("E487", "ARD-Mediathek-Daten nicht ladbar", e)
+                }
+            }
+        }
+        // 0c. tagesschau, sportschau & Co.: erster Player der Seite (data-v / data-ts_component)
+        Regex("data-(?:v|ts_component|config)=\"([^\"]{40,})\"").findAll(rohHtml).forEach { m ->
+            val inhalt = m.groupValues[1].replace("&quot;", "\"").replace("&#34;", "\"").replace("&amp;", "&")
+            pruefe(streamAus(inhalt))?.let { return it }
         }
 
         // 1. Meta-Angaben der Seite
         for (eig in listOf("og:video:secure_url", "og:video:url", "og:video", "twitter:player:stream")) {
-            val m = Regex("<meta[^>]+(?:property|name)=[\"']$eig[\"'][^>]*content=[\"']([^\"']+)", RegexOption.IGNORE_CASE).find(html)
-                ?: Regex("<meta[^>]+content=[\"']([^\"']+)[\"'][^>]*(?:property|name)=[\"']$eig[\"']", RegexOption.IGNORE_CASE).find(html)
-            pruefe(m?.groupValues?.get(1))?.let { return it }
+            pruefe(meta(rohHtml, eig).ifBlank { null })?.let { return it }
         }
         // 2. Strukturierte Daten (JSON-LD)
         Regex("\"contentUrl\"\\s*:\\s*\"([^\"]+)\"").findAll(html).forEach { m -> pruefe(m.groupValues[1])?.let { return it } }
         // 3. <video>/<source>-Elemente
         Regex("<(?:video|source)[^>]+src=[\"']([^\"']+)", RegexOption.IGNORE_CASE).findAll(html).forEach { m -> pruefe(m.groupValues[1])?.let { return it } }
-        // 4. Irgendein Videolink im Quelltext – mp4 bevorzugt (beste Gerätekompatibilität)
-        val links = Regex("https?:(?:\\\\?/){2}[^\"'\\s<>]+?\\.(?:mp4|m3u8)(?:\\?[^\"'\\s<>]*)?", RegexOption.IGNORE_CASE)
-            .findAll(html).map { aufraeumen(it.value) }.distinct().toList()
+        // 4. Irgendein Videolink im Quelltext – nur wenn eindeutig (sonst lieber Browser als ein falsches Video)
+        val links = videoLinks(html)
+        if (links.map { stamm(it) }.filter { it.length >= 3 }.distinct().size > 1) {
+            DevLog.log("E487", "Mehrere verschiedene Videos auf $adresse – öffne lieber im Browser")
+            throw AiFehler("E483", "Auf der Seite sind mehrere Videos – unklar, welches gemeint ist.")
+        }
         val mp4 = links.filter { it.contains(".mp4", ignoreCase = true) }
-        // Bei mehreren Qualitäten: eine mittlere wählen (spart Datenvolumen, startet schneller)
-        val wahl = mp4.firstOrNull { Regex("webl|webm\\b|_960|_1280|720|hd", RegexOption.IGNORE_CASE).containsMatchIn(it) }
-            ?: mp4.firstOrNull() ?: links.firstOrNull()
+        // Bei mehreren Qualitäten: HLS (wählbar) oder eine mittlere mp4
+        val wahl = links.firstOrNull { it.contains(".m3u8", true) }
+            ?: mp4.firstOrNull { Regex("webl|webm\\b|_960|_1280|720|hd", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+            ?: mp4.firstOrNull()
         pruefe(wahl)?.let { return it }
         // 5. Eingebettetes YouTube-Video
         Regex("youtube(?:-nocookie)?\\.com/embed/([\\w-]{11})").find(html)?.let {
@@ -16701,6 +16820,29 @@ object Video {
         } catch (_: Exception) {
             oeffneUrl(ctx, url)
         }
+    }
+}
+
+/** Merkt sich, welche Seite welchen Stream abspielt – zwei Karten mit demselben Video werden so zusammengelegt. */
+object VideoQuellen {
+    private fun sp() = App.ctx.getSharedPreferences("videoquelle", Context.MODE_PRIVATE)
+
+    /** Stream ohne Zusätze (Token, Qualität) – zum Vergleichen. */
+    fun schluessel(stream: String): String = stream.substringBefore('?').substringBefore('#').lowercase()
+
+    fun merken(seite: String, stream: String) {
+        try {
+            val p = sp()
+            if (p.all.size > 400) p.edit().clear().apply()
+            p.edit().putString(seite, schluessel(stream)).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun von(seite: String): String? = try {
+        sp().getString(seite, null)
+    } catch (_: Exception) {
+        null
     }
 }
 
@@ -16747,6 +16889,13 @@ fun VideoAnsicht(seite: String, onBack: () -> Unit, oeffneEinst: () -> Unit = {}
         val fund = try {
             withContext(Dispatchers.IO) { Video.finde(seite) }
         } catch (e: AiFehler) {
+            if (e.code == "E483") {
+                // Lieber die Seite zeigen als ein falsches Video abspielen
+                android.widget.Toast.makeText(ctx, "Mehrere Videos auf der Seite – öffne im Browser", android.widget.Toast.LENGTH_SHORT).show()
+                oeffneUrl(ctx, seite)
+                onBack()
+                return@LaunchedEffect
+            }
             fehler = "${e.code}: ${e.message}"
             null
         } catch (e: Exception) {
@@ -16765,6 +16914,8 @@ fun VideoAnsicht(seite: String, onBack: () -> Unit, oeffneEinst: () -> Unit = {}
             }
             else -> {
                 Video.quellen[seite] = fund.url
+                if (Video.titel.isBlank() || Video.titel == "Video") Video.titel = fund.titel.ifBlank { Video.titel }
+                if (Video.bild.isBlank()) Video.bild = fund.bild
                 Sprecher.videoStart(ctx, seite, fund.url, Video.titel, Video.bild)
             }
         }
