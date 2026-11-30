@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.3.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.4.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,6 +8,18 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.4.1
+
+- ❤️ **Herz zum Umschalten:** Im Feed zeigt das Herz den echten Zustand (auch nach Neustart). Rot antippen entfernt den Artikel wieder aus Gemerkt – auch aus einem Paket.
+- 💛 **Schon einmal gemerkt:** Leeres Herz mit gelbem Rand.
+- Im Artikel lässt sich „Gemerkt“ ebenfalls wieder entfernen.
+
+## Neu in AI Snip 3.4 – Überblick-Pakete
+
+- 📚 **Pakete im Gemerkt-Reiter:** Bis zu 10 ungelesene gemerkte Artikel werden zusammengefasst, gelten dann als gelesen und klappen mit dem Überblick in eine Karte. „Weitere zusammenfassen“ macht das nächste Paket.
+- 🔊 **Zwei Vorlese-Arten:** „▶ Gesamtüberblick“ (eine Zusammenfassung über alle Pakete) und „▶ Einzeln“ (jede Artikel-Zusammenfassung nacheinander, ⏩ = nächster Artikel). Dieselben Knöpfe auf jeder Paketkarte – nur für das Paket.
+- ↩ Pakete lassen sich löschen (wischen) oder wieder auflösen.
+
 ## Neu in AI Snip 3.3.1
 
 - 🎯 **Richtiger Clip:** Bei WDR, ARD-Mediathek und tagesschau liest AI Snip den Player der Seite aus – jede Karte spielt ihren eigenen Beitrag statt der ganzen Sendung. Titel und Bild kommen von der Seite.
@@ -96,7 +108,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.3.1
+3.4.1
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -883,30 +895,63 @@ object Ai {
         anfrage(system, "Artikel „${a.titel}“:\n${a.text}\n\nFrage: $frage")
     }
 
-    /** Tagesüberblick aus den gemerkten Artikeln (lädt jeden Artikel). */
-    suspend fun ueberblickGemerkt(ctx: Context): Ergebnis = withContext(Dispatchers.IO) {
-        val liste = Db.get(ctx).merkliste().take(10)
-        if (liste.isEmpty()) throw AiFehler("E400", "Keine gemerkten Artikel")
+    /**
+     * Überblick-Paket aus bis zu 10 ungelesenen gemerkten Artikeln: jeder Artikel bekommt eine Kurz-Zusammenfassung,
+     * daraus entsteht der gemeinsame Überblick. Die Artikel gelten danach als gelesen.
+     */
+    suspend fun paketErstellen(ctx: Context, stand: (String) -> Unit): Ergebnis = withContext(Dispatchers.IO) {
+        val db = Db.get(ctx)
+        val liste = db.merkliste().take(10)
+        if (liste.isEmpty()) throw AiFehler("E400", "Keine ungelesenen gemerkten Artikel")
+        val artikel = mutableListOf<PaketArtikel>()
         val texte = mutableListOf<String>()
         var fehlgeschlagen = 0
-        for (m in liste) {
+        var letzter: Ergebnis? = null
+        liste.forEachIndexed { i, m ->
+            stand("Artikel ${i + 1} von ${liste.size} …")
+            var zf = ""
+            var titel = m.titel
+            var quelle = m.quelle
             try {
                 val a = ArtikelLeser.lade(m.url)
-                texte += "### ${a.titel} (${a.quelle})\n${a.text.take(4000)}"
+                if (a.titel.isNotBlank()) titel = a.titel
+                if (a.quelle.isNotBlank()) quelle = a.quelle
+                zf = try {
+                    artikel(ctx, a, Einst.artikelProfil(), "kurz").also { letzter = it }.text
+                } catch (e: Exception) {
+                    DevLog.log("E450", "Kurz-Zusammenfassung fehlgeschlagen: ${m.url}", e)
+                    ""
+                }
+                texte += "### $titel ($quelle)\n" + zf.ifBlank { a.text.take(2500) }
             } catch (e: Exception) {
                 fehlgeschlagen++
-                texte += "### ${m.titel} (${m.quelle})\n[Text nicht ladbar – nur Titel bekannt]"
+                texte += "### $titel ($quelle)\n[Text nicht ladbar – nur Titel bekannt]"
             }
+            artikel += PaketArtikel(m.url, titel, quelle, m.bild, zf)
+            db.gelesen(m.url)
         }
-        val system = Einst.artikelProfil().anweisung + "\n\nErstelle einen Tagesüberblick über die folgenden Artikel. " +
+        stand("Überblick wird geschrieben …")
+        val system = Einst.artikelProfil().anweisung + "\n\nErstelle einen Überblick über die folgenden Artikel. " +
             "Nutze für jedes Thema eine '## Überschrift' mit kurzen Absätzen, nenne die Quelle in Klammern. " +
             "Beginne mit '## Auf einen Blick' (die 3 wichtigsten Nachrichten in je einem Satz) und schließe mit '## Fazit'. " +
             "Wichtige Zahlen und Namen **fett**." + sprachZeile()
         val r = anfrage(system, texte.joinToString("\n\n"))
         if (fehlgeschlagen > 0) DevLog.log("E450", "$fehlgeschlagen gemerkte Artikel nicht ladbar")
-        val titel = "Tagesüberblick " + SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date())
-        Db.get(ctx).verlaufSpeichere(sha("tg|" + System.currentTimeMillis()), "", titel, "${liste.size} gemerkte Artikel", r.text)
-        r.copy(anzahl = liste.size)
+        db.paketSpeichern(r.text, artikel)
+        val titel = "Überblick " + SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date())
+        db.verlaufSpeichere(sha("tg|" + System.currentTimeMillis()), "", titel, "${liste.size} gemerkte Artikel", r.text)
+        r.copy(anzahl = liste.size, anbieter = r.anbieter.ifBlank { letzter?.anbieter ?: "" })
+    }
+
+    /** Eine Zusammenfassung über alle Pakete – aus deren Überblicken gebaut (schnell und günstig). */
+    suspend fun gesamtUeberblick(ctx: Context, pakete: List<Paket>): Ergebnis = withContext(Dispatchers.IO) {
+        if (pakete.isEmpty()) throw AiFehler("E400", "Noch keine Pakete")
+        val n = pakete.sumOf { it.artikel.size }
+        val system = "Fasse die folgenden Teil-Überblicke (zusammen $n Artikel) zu einem einzigen Gesamtüberblick zusammen. " +
+            "Fasse gleiche Themen zusammen, sortiere nach Wichtigkeit, nutze '## Überschrift' je Thema mit kurzen Absätzen " +
+            "und nenne die Quellen in Klammern. Beginne mit '## Auf einen Blick' und schließe mit '## Fazit'. Wichtiges **fett**." + sprachZeile()
+        val user = pakete.reversed().mapIndexed { i, p -> "# Teil ${i + 1}\n${p.text}" }.joinToString("\n\n")
+        anfrage(system, user).copy(anzahl = n)
     }
 
     /** Überblick über Schlagzeilen aus dem Feed (nur Titel + Kurztext, daher günstig). Wird dauerhaft gespeichert. */
@@ -3630,6 +3675,12 @@ data class AppEintrag(val pkg: String, val label: String, val enabled: Boolean)
 
 data class VerlaufEintrag(val id: Long, val url: String, val titel: String, val quelle: String, val text: String, val ts: Long)
 
+/** Ein Artikel in einem Überblick-Paket (mit eigener Kurz-Zusammenfassung). */
+data class PaketArtikel(val url: String, val titel: String, val quelle: String, val bild: String, val zf: String)
+
+/** Überblick-Paket: bis zu 10 gemerkte Artikel + gemeinsame Zusammenfassung. */
+data class Paket(val id: Long, val ts: Long, val text: String, val artikel: List<PaketArtikel>)
+
 data class Merk(val url: String, val titel: String, val quelle: String, val ts: Long, val bild: String = "", val offline: Boolean = false)
 
 data class Quelle(val url: String, val name: String, val aktiv: Boolean, val fav: Boolean = false)
@@ -3693,7 +3744,7 @@ object Bekannt {
 fun sha(s: String): String =
     MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 9) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 11) {
 
     companion object {
         @Volatile
@@ -3764,12 +3815,29 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
             for (sql in listOf(
                 "ALTER TABLE feed ADD COLUMN thema TEXT DEFAULT ''",
                 "ALTER TABLE merk ADD COLUMN text TEXT DEFAULT ''",
+                "ALTER TABLE merk ADD COLUMN paket INTEGER DEFAULT 0",
                 "UPDATE feed SET bild = '' WHERE bild = '-'"
             )) {
                 try {
                     db.execSQL(sql)
                 } catch (_: Exception) {
                 }
+            }
+        }
+        if (oldVersion < 11) {
+            // 3.5: „schon einmal gemerkt“ (gelbes Herz)
+            db.execSQL("CREATE TABLE IF NOT EXISTS merkalt(url TEXT PRIMARY KEY)")
+            try {
+                db.execSQL("INSERT OR IGNORE INTO merkalt(url) SELECT url FROM merk")
+            } catch (_: Exception) {
+            }
+        }
+        if (oldVersion < 10) {
+            // 3.4: Überblick-Pakete im Gemerkt-Reiter
+            db.execSQL("CREATE TABLE IF NOT EXISTS paket(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, text TEXT, artikel TEXT)")
+            try {
+                db.execSQL("ALTER TABLE merk ADD COLUMN paket INTEGER DEFAULT 0")
+            } catch (_: Exception) {
             }
         }
         if (oldVersion < 4) {
@@ -3779,8 +3847,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
     }
 
     private fun tabellenV2(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS merkalt(url TEXT PRIMARY KEY)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS paket(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, text TEXT, artikel TEXT)")
         db.execSQL("CREATE TABLE IF NOT EXISTS verlauf(id INTEGER PRIMARY KEY AUTOINCREMENT, schluessel TEXT UNIQUE, url TEXT, titel TEXT, quelle TEXT, text TEXT, ts INTEGER)")
-        db.execSQL("CREATE TABLE IF NOT EXISTS merk(url TEXT PRIMARY KEY, titel TEXT, quelle TEXT, ts INTEGER, bild TEXT DEFAULT '', text TEXT DEFAULT '')")
+        db.execSQL("CREATE TABLE IF NOT EXISTS merk(url TEXT PRIMARY KEY, titel TEXT, quelle TEXT, ts INTEGER, bild TEXT DEFAULT '', text TEXT DEFAULT '', paket INTEGER DEFAULT 0)")
         db.execSQL("CREATE TABLE IF NOT EXISTS quellen(url TEXT PRIMARY KEY, name TEXT, aktiv INTEGER, fav INTEGER DEFAULT 0)")
         db.execSQL("CREATE TABLE IF NOT EXISTS feed(link TEXT PRIMARY KEY, titel TEXT, quelle TEXT, beschreibung TEXT, ts INTEGER, gelesen INTEGER DEFAULT 0, bild TEXT DEFAULT '', herkunft TEXT DEFAULT '', herkunft_url TEXT DEFAULT '', video INTEGER DEFAULT 0, weg INTEGER DEFAULT 0, region TEXT DEFAULT '', interesse TEXT DEFAULT '', original TEXT DEFAULT '', thema TEXT DEFAULT '', bezahl INTEGER DEFAULT 0)")
     }
@@ -3985,6 +4055,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         if (writableDatabase.insertWithOnConflict("merk", null, cv, SQLiteDatabase.CONFLICT_IGNORE) == -1L) {
             writableDatabase.update("merk", cv, "url = ?", arrayOf(url))
         }
+        writableDatabase.insertWithOnConflict("merkalt", null, ContentValues().apply { put("url", url) }, SQLiteDatabase.CONFLICT_IGNORE)
         Live.rev++
         Offline.sichern(url)
     }
@@ -4008,19 +4079,95 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
 
     fun merkliste(): List<Merk> {
         val out = mutableListOf<Merk>()
-        readableDatabase.rawQuery("SELECT url, titel, quelle, ts, bild, IFNULL(text, '') NOT IN ('', '-') FROM merk ORDER BY ts DESC", null).use { c ->
+        readableDatabase.rawQuery("SELECT url, titel, quelle, ts, bild, IFNULL(text, '') NOT IN ('', '-') FROM merk WHERE IFNULL(paket, 0) = 0 ORDER BY ts DESC", null).use { c ->
             while (c.moveToNext()) out += Merk(c.getString(0), c.getString(1), c.getString(2), c.getLong(3), c.getString(4) ?: "", c.getInt(5) == 1)
         }
         return out
     }
 
     fun entferneMerk(url: String) {
+        // Steckt der Artikel in einem Paket, verschwindet er auch aus dessen Artikelliste
+        val paketId = readableDatabase.rawQuery("SELECT IFNULL(paket, 0) FROM merk WHERE url = ?", arrayOf(url))
+            .use { if (it.moveToFirst()) it.getLong(0) else 0L }
+        if (paketId > 0) {
+            val alt = readableDatabase.rawQuery("SELECT IFNULL(artikel, '[]') FROM paket WHERE id = ?", arrayOf(paketId.toString()))
+                .use { if (it.moveToFirst()) it.getString(0) else null }
+            if (alt != null) {
+                try {
+                    val arr = org.json.JSONArray(alt)
+                    val neu = org.json.JSONArray()
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        if (o.optString("url") != url) neu.put(o)
+                    }
+                    if (neu.length() == 0) {
+                        writableDatabase.delete("paket", "id = ?", arrayOf(paketId.toString()))
+                    } else {
+                        writableDatabase.update("paket", ContentValues().apply { put("artikel", neu.toString()) }, "id = ?", arrayOf(paketId.toString()))
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
         writableDatabase.delete("merk", "url = ?", arrayOf(url))
         Live.rev++
     }
 
+    /** 2 = gemerkt, 1 = schon einmal gemerkt (jetzt nicht mehr), 0 = noch nie. */
+    fun merkStatus(url: String): Int {
+        if (url.isBlank()) return 0
+        if (readableDatabase.rawQuery("SELECT 1 FROM merk WHERE url = ?", arrayOf(url)).use { it.moveToFirst() }) return 2
+        return if (readableDatabase.rawQuery("SELECT 1 FROM merkalt WHERE url = ?", arrayOf(url)).use { it.moveToFirst() }) 1 else 0
+    }
+
     fun merklisteLeeren() {
-        writableDatabase.delete("merk", null, null)
+        writableDatabase.delete("merk", "IFNULL(paket, 0) = 0", null)
+        Live.rev++
+    }
+
+    // ---------- Überblick-Pakete ----------
+    fun paketSpeichern(text: String, artikel: List<PaketArtikel>): Long {
+        val arr = org.json.JSONArray()
+        artikel.forEach {
+            arr.put(org.json.JSONObject().put("url", it.url).put("titel", it.titel).put("quelle", it.quelle).put("bild", it.bild).put("zf", it.zf))
+        }
+        val cv = ContentValues().apply { put("ts", System.currentTimeMillis()); put("text", text); put("artikel", arr.toString()) }
+        val id = writableDatabase.insert("paket", null, cv)
+        artikel.forEach { writableDatabase.update("merk", ContentValues().apply { put("paket", id) }, "url = ?", arrayOf(it.url)) }
+        Live.rev++
+        return id
+    }
+
+    fun pakete(): List<Paket> {
+        val out = mutableListOf<Paket>()
+        readableDatabase.rawQuery("SELECT id, ts, IFNULL(text, ''), IFNULL(artikel, '[]') FROM paket ORDER BY ts DESC", null).use { c ->
+            while (c.moveToNext()) {
+                val liste = mutableListOf<PaketArtikel>()
+                try {
+                    val arr = org.json.JSONArray(c.getString(3))
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        liste += PaketArtikel(o.optString("url"), o.optString("titel"), o.optString("quelle"), o.optString("bild"), o.optString("zf"))
+                    }
+                } catch (_: Exception) {
+                }
+                out += Paket(c.getLong(0), c.getLong(1), c.getString(2), liste)
+            }
+        }
+        return out
+    }
+
+    /** Paket löschen – samt seiner gemerkten Artikel. */
+    fun paketLoeschen(id: Long) {
+        writableDatabase.delete("paket", "id = ?", arrayOf(id.toString()))
+        writableDatabase.delete("merk", "paket = ?", arrayOf(id.toString()))
+        Live.rev++
+    }
+
+    /** Paket auflösen – die Artikel kommen zurück in die Liste (wieder ungelesen). */
+    fun paketAufloesen(id: Long) {
+        writableDatabase.delete("paket", "id = ?", arrayOf(id.toString()))
+        writableDatabase.update("merk", ContentValues().apply { put("paket", 0) }, "paket = ?", arrayOf(id.toString()))
         Live.rev++
     }
 
@@ -7437,6 +7584,260 @@ object Offline {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Pakete.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Pakete.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Überblick-Pakete im Gemerkt-Reiter: erstellen (läuft auch weiter, wenn man den Reiter verlässt),
+ * Gesamtüberblick über alle Pakete und Vorlesen – als Überblick oder Artikel für Artikel.
+ */
+object PaketBau {
+    var laeuft by mutableStateOf(false)
+    var stand by mutableStateOf("")
+    var fehler by mutableStateOf<String?>(null)
+    var gesamtLaeuft by mutableStateOf(false)
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    fun erstellen(ctx: Context) {
+        if (laeuft) return
+        val c = ctx.applicationContext
+        laeuft = true
+        fehler = null
+        stand = "Artikel werden gelesen …"
+        bereich.launch {
+            try {
+                Ai.paketErstellen(c) { t -> bereich.launch { stand = t } }
+                Toast.makeText(c, "📚 Neues Paket fertig", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                fehler = fehlerText(e)
+            } finally {
+                laeuft = false
+                stand = ""
+            }
+        }
+    }
+
+    // ---------- Gesamtüberblick (gemerkt, bis sich die Pakete ändern) ----------
+    private fun sp(c: Context) = c.getSharedPreferences("pakete", Context.MODE_PRIVATE)
+    private fun signatur(p: List<Paket>) = p.joinToString(",") { it.id.toString() }
+
+    fun gesamtGespeichert(c: Context, p: List<Paket>): String? {
+        val s = sp(c)
+        return if (s.getString("sig", "") == signatur(p)) s.getString("text", null) else null
+    }
+
+    fun gesamtVorlesen(ctx: Context, pakete: List<Paket>) {
+        val c = ctx.applicationContext
+        val n = pakete.sumOf { it.artikel.size }
+        gesamtGespeichert(c, pakete)?.let {
+            vorlesen(c, "gesamt|" + signatur(pakete), "Gesamtüberblick · $n Artikel", it)
+            return
+        }
+        if (gesamtLaeuft) return
+        // Nur ein Paket: dessen Überblick ist schon der Gesamtüberblick
+        if (pakete.size == 1) {
+            vorlesen(c, "gesamt|" + signatur(pakete), "Gesamtüberblick · $n Artikel", pakete[0].text)
+            return
+        }
+        gesamtLaeuft = true
+        bereich.launch {
+            try {
+                val r = Ai.gesamtUeberblick(c, pakete)
+                sp(c).edit().putString("sig", signatur(pakete)).putString("text", r.text).apply()
+                vorlesen(c, "gesamt|" + signatur(pakete), "Gesamtüberblick · $n Artikel", r.text)
+            } catch (e: Exception) {
+                Toast.makeText(c, fehlerText(e), Toast.LENGTH_LONG).show()
+            } finally {
+                gesamtLaeuft = false
+            }
+        }
+    }
+
+    /** Ein Markdown-Text als ein Abschnitt. */
+    fun vorlesen(c: Context, id: String, titel: String, markdown: String) {
+        Sprecher.start(c, "paket|$id", titel, Md.klartext(markdown))
+    }
+
+    /** Artikel für Artikel: kurze Ansage, dann die Kurz-Zusammenfassung. ⏩ springt zum nächsten Artikel. */
+    fun einzelnVorlesen(ctx: Context, id: String, titel: String, artikel: List<PaketArtikel>) {
+        val c = ctx.applicationContext
+        if (artikel.isEmpty()) return
+        val sb = StringBuilder()
+        val starts = mutableListOf<Int>()
+        artikel.forEachIndexed { i, a ->
+            starts += sb.length
+            sb.append("Artikel ${i + 1} von ${artikel.size}: ${a.titel.trim().trimEnd('.')}.")
+            if (a.quelle.isNotBlank()) sb.append(" Quelle: ${a.quelle}.")
+            sb.append("\n")
+            val text = if (a.zf.isNotBlank()) Md.klartext(a.zf) else "Für diesen Artikel gibt es keine Zusammenfassung."
+            sb.append(text.trim()).append("\n\n")
+        }
+        Sprecher.start(c, "paket|einzeln|$id", titel, sb.toString().trim(), abschnitte = starts)
+    }
+
+    /** Fehlende Kurz-Zusammenfassungen (z. B. nach Anfragelimit) beim Vorlesen nachholen. */
+    fun einzelnMitNachholen(ctx: Context, id: String, titel: String, artikel: List<PaketArtikel>) {
+        val c = ctx.applicationContext
+        val fehlen = artikel.filter { it.zf.isBlank() }
+        if (fehlen.isEmpty()) {
+            einzelnVorlesen(c, id, titel, artikel)
+            return
+        }
+        if (gesamtLaeuft) return
+        gesamtLaeuft = true
+        Toast.makeText(c, "${fehlen.size} Zusammenfassung(en) werden nachgeholt …", Toast.LENGTH_SHORT).show()
+        bereich.launch {
+            val neu = try {
+                withContext(Dispatchers.IO) {
+                    artikel.map { a ->
+                        if (a.zf.isNotBlank()) a else try {
+                            val t = ArtikelLeser.lade(a.url)
+                            a.copy(zf = Ai.artikel(c, t, Einst.artikelProfil(), "kurz").text)
+                        } catch (_: Exception) {
+                            a
+                        }
+                    }
+                }
+            } finally {
+                gesamtLaeuft = false
+            }
+            einzelnVorlesen(c, id, titel, neu)
+        }
+    }
+}
+
+private val DATUM = SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY)
+
+/** Kopf-Karte im Gemerkt-Reiter: Paket erstellen, Gesamtüberblick und alles einzeln vorlesen. */
+@Composable
+fun PaketKopf(lose: Int, pakete: List<Paket>, leeren: () -> Unit) {
+    val ctx = LocalContext.current
+    Karte("📚 Überblick-Pakete") {
+        Text(
+            "Merke dir Artikel über den Tag. Ein Paket fasst bis zu 10 ungelesene davon zusammen – " +
+                "sie gelten dann als gelesen und klappen mit dem Überblick in eine Karte.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Button(
+            onClick = { PaketBau.erstellen(ctx) },
+            enabled = !PaketBau.laeuft && lose > 0,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                when {
+                    PaketBau.laeuft -> PaketBau.stand.ifBlank { "Wird erstellt …" }
+                    pakete.isEmpty() -> "Paket erstellen (${minOf(lose, 10)} von $lose)"
+                    else -> "Weitere zusammenfassen (${minOf(lose, 10)} von $lose)"
+                }
+            )
+        }
+        if (pakete.isNotEmpty()) {
+            val n = pakete.sumOf { it.artikel.size }
+            Text("Alle ${pakete.size} Pakete · $n Artikel vorlesen:", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = { PaketBau.gesamtVorlesen(ctx, pakete) },
+                    enabled = !PaketBau.gesamtLaeuft,
+                    modifier = Modifier.weight(1f)
+                ) { Text(if (PaketBau.gesamtLaeuft) "Einen Moment …" else "▶ Gesamtüberblick", maxLines = 1) }
+                FilledTonalButton(
+                    onClick = { PaketBau.einzelnMitNachholen(ctx, "alle|" + pakete.joinToString(",") { it.id.toString() }, "Alle Artikel einzeln · $n", pakete.reversed().flatMap { it.artikel }) },
+                    enabled = !PaketBau.gesamtLaeuft,
+                    modifier = Modifier.weight(1f)
+                ) { Text("▶ Einzeln", maxLines = 1) }
+            }
+        }
+        if (lose > 0 && !PaketBau.laeuft) {
+            TextButton(onClick = leeren) { Text("Ungelesene Liste leeren") }
+        }
+    }
+}
+
+/** Eine Paket-Karte: zugeklappt Kopf + Vorlese-Knöpfe, aufgeklappt Überblick und die Artikel. */
+@Composable
+fun PaketKarte(p: Paket, nr: Int, offen: Boolean, umschalten: () -> Unit, zeigeArtikel: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val db = Db.get(ctx)
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable { umschalten() }
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("📚 Überblick $nr", style = titelStil(), fontWeight = FontWeight.Bold)
+                    Text("${DATUM.format(Date(p.ts))} · ${p.artikel.size} Artikel", style = MaterialTheme.typography.labelMedium)
+                }
+                Klappknopf(offen)
+            }
+            Aufklappen(!offen) {
+                Text(
+                    p.artikel.joinToString(" · ") { it.titel }, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = { PaketBau.vorlesen(ctx, "p${p.id}", "Überblick $nr · ${p.artikel.size} Artikel", p.text) },
+                    modifier = Modifier.weight(1f)
+                ) { Text("▶ Überblick", maxLines = 1) }
+                FilledTonalButton(
+                    onClick = { PaketBau.einzelnMitNachholen(ctx, "p${p.id}", "Überblick $nr · einzeln", p.artikel) },
+                    enabled = !PaketBau.gesamtLaeuft,
+                    modifier = Modifier.weight(1f)
+                ) { Text("▶ Einzeln", maxLines = 1) }
+            }
+            Aufklappen(offen) {
+                Formatiert(p.text)
+                TextAktionen(p.text, "Überblick $nr")
+                Text("Die Artikel", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 4.dp))
+                p.artikel.forEachIndexed { i, a ->
+                    Column(Modifier.fillMaxWidth().clickable { zeigeArtikel(a.url) }.padding(vertical = 4.dp)) {
+                        Text("${i + 1}. ${a.titel}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(a.quelle + if (a.zf.isBlank()) " · noch ohne Zusammenfassung" else "", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                TextButton(onClick = { db.paketAufloesen(p.id) }) { Text("↩ Zurück in die Liste (wieder ungelesen)") }
+            }
+        }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Region.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Region.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -8233,13 +8634,18 @@ object Sprecher {
     }
 
     /** Startet oder setzt fort (bei gleichem Text an der aktuellen Stelle). */
-    fun start(ctx: Context, id: String, titel: String, klartext: String, bildUrl: String = "") {
+    /** Satznummern, an denen ein neuer Abschnitt beginnt (⏩/⏪ springen dann abschnittsweise). */
+    private var abschnittSaetze: List<Int> = emptyList()
+
+    fun start(ctx: Context, id: String, titel: String, klartext: String, bildUrl: String = "", abschnitte: List<Int> = emptyList()) {
         if (textId != id) {
             allesStoppen()
             textId = id
             this.titel = titel
             klar = klartext
             saetze = teile(klartext)
+            abschnittSaetze = abschnitte.map { off -> saetze.indexOfFirst { off <= it.last }.let { if (it < 0) saetze.lastIndex else it } }
+                .filter { it >= 0 }.distinct().sorted()
             index = 0
             pausiertBei = -1
             bild = null
@@ -8771,8 +9177,18 @@ object Sprecher {
         }
     }
 
-    fun vor(ctx: Context) = if (modus == Modus.VIDEO) suche(posMs + 10_000) else springe(ctx, index + 1)
-    fun zurueck(ctx: Context) = if (modus == Modus.VIDEO) suche(posMs - 10_000) else springe(ctx, index - 1)
+    fun vor(ctx: Context) = when {
+        modus == Modus.VIDEO -> suche(posMs + 10_000)
+        abschnittSaetze.isNotEmpty() -> springe(ctx, abschnittSaetze.firstOrNull { it > index } ?: index + 1)
+        else -> springe(ctx, index + 1)
+    }
+
+    fun zurueck(ctx: Context) = when {
+        modus == Modus.VIDEO -> suche(posMs - 10_000)
+        // Mitten im Abschnitt: an seinen Anfang, sonst zum vorherigen
+        abschnittSaetze.isNotEmpty() -> springe(ctx, abschnittSaetze.lastOrNull { it < index } ?: 0)
+        else -> springe(ctx, index - 1)
+    }
 
     fun springe(ctx: Context, i: Int) {
         if (modus == Modus.VIDEO) return
@@ -11391,11 +11807,10 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
                 if (a != null && a.url.isNotEmpty()) {
                     OutlinedButton(
                         onClick = {
-                            Db.get(ctx).merke(a.url, a.titel, a.quelle, a.bild)
-                            gemerkt = true
-                        },
-                        enabled = !gemerkt
-                    ) { Text(if (gemerkt) "Gemerkt ✓" else "Für später merken") }
+                            if (gemerkt) Db.get(ctx).entferneMerk(a.url) else Db.get(ctx).merke(a.url, a.titel, a.quelle, a.bild)
+                            gemerkt = !gemerkt
+                        }
+                    ) { Text(if (gemerkt) "❤ Gemerkt · entfernen" else "♡ Für später merken") }
                     if (!imFenster) {
                         OutlinedButton(onClick = { oeffneUrl(ctx, a.url) }) { Text("Im Browser") }
                     }
@@ -13202,7 +13617,12 @@ val HILFE = listOf(
     ),
     "Reiter „Gemerkt“" to listOf(
         "Hier landen Artikel, die du mit „Merken“ gespeichert hast.",
-        "„Tagesüberblick erstellen“ liest bis zu 10 gemerkte Artikel und fasst sie nach Themen zusammen.",
+        "📚 „Paket erstellen“ fasst bis zu 10 ungelesene gemerkte Artikel zusammen: jeder bekommt eine Kurz-Zusammenfassung, dazu ein gemeinsamer Überblick. Die Artikel gelten dann als gelesen und klappen mit dem Überblick in eine Paketkarte.",
+        "Neue gemerkte Artikel? „Weitere zusammenfassen“ macht daraus ein neues Paket.",
+        "Oben für alle Pakete: „▶ Gesamtüberblick“ liest eine Zusammenfassung über alle Artikel (z. B. 20 aus 2 Paketen), „▶ Einzeln“ liest jede Artikel-Zusammenfassung nacheinander.",
+        "Auf jeder Paketkarte dieselben zwei Knöpfe – nur für dieses Paket. Beim Einzeln-Vorlesen springt ⏩ zum nächsten Artikel, ⏪ zum Anfang bzw. zum vorherigen.",
+        "Paket nach rechts wischen = löschen. „↩ Zurück in die Liste“ macht die Artikel wieder ungelesen.",
+        "Herz im Feed: rot = gemerkt (antippen entfernt ihn aus Gemerkt, auch aus einem Paket), gelb umrandet = schon einmal gemerkt, leer = noch nie.",
         "📴 Gemerkte Artikel werden samt Text gespeichert – ohne Netz öffnet sich die Offline-Kopie („offline lesbar“)."
     ),
     "Reiter „Verlauf“" to listOf(
@@ -13685,6 +14105,7 @@ import java.util.Date
 import java.util.Locale
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.runtime.mutableStateMapOf
 
 fun fehlerText(e: Exception): String =
     if (e is AiFehler) {
@@ -13780,7 +14201,12 @@ fun FeedKarte(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val db = Db.get(ctx)
-    var gemerkt by remember(a.link) { mutableStateOf(false) }
+    // Herz: 2 = gemerkt (rot), 1 = schon einmal gemerkt (gelb umrandet), 0 = noch nie
+    val merkRev = Live.rev
+    val merkStatus = remember(a.link, a.original, merkRev) {
+        maxOf(db.merkStatus(a.link), db.merkStatus(a.original), db.merkStatus(GoogleAufloeser.original(a.link) ?: ""))
+    }
+    val gemerkt = merkStatus == 2
     var quellenOffen by remember(a.link) { mutableStateOf(false) }
     if (quellenOffen) QuellenVergleich(a, zeigeArtikel) { quellenOffen = false }
     // Google-Artikel: im Hintergrund zur echten Seite auflösen (Bild + Zusammenfassung in der App)
@@ -13842,17 +14268,28 @@ fun FeedKarte(
             }
             IconButton(
                 onClick = {
-                    db.merke(echt.ifBlank { a.link }, a.titel, a.anzeige, if (bildUrl.startsWith("http")) bildUrl else "")
-                    gemerkt = true
-                    Toast.makeText(ctx, "Gemerkt ✓", Toast.LENGTH_SHORT).show()
+                    if (gemerkt) {
+                        listOf(a.link, a.original, echt).filter { it.isNotBlank() }.distinct().forEach { db.entferneMerk(it) }
+                        Toast.makeText(ctx, "Aus Gemerkt entfernt", Toast.LENGTH_SHORT).show()
+                    } else {
+                        db.merke(echt.ifBlank { a.link }, a.titel, a.anzeige, if (bildUrl.startsWith("http")) bildUrl else "")
+                        Toast.makeText(ctx, "Gemerkt ✓", Toast.LENGTH_SHORT).show()
+                    }
                 },
-                enabled = !gemerkt,
                 modifier = Modifier.size(36.dp)
             ) {
                 Icon(
                     if (gemerkt) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = if (gemerkt) "Gemerkt" else "Merken",
-                    tint = if (gemerkt) Color(0xFFE53935) else LocalContentColor.current,
+                    contentDescription = when (merkStatus) {
+                        2 -> "Gemerkt – antippen zum Entfernen"
+                        1 -> "Schon einmal gemerkt – erneut merken"
+                        else -> "Merken"
+                    },
+                    tint = when (merkStatus) {
+                        2 -> Color(0xFFE53935)
+                        1 -> Color(0xFFFFB300)
+                        else -> LocalContentColor.current
+                    },
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -14471,23 +14908,8 @@ fun GemerktScreen(
     val rev = Live.rev + Einst.rev
     val db = Db.get(ctx)
     val liste = remember(rev) { db.merkliste() }
-    var fasst by remember { mutableStateOf(false) }
-    var ergebnis by remember { mutableStateOf<Ergebnis?>(null) }
-    var fehler by remember { mutableStateOf<String?>(null) }
-
-    fun tagesueberblick() {
-        scope.launch {
-            fasst = true
-            fehler = null
-            try {
-                ergebnis = Ai.ueberblickGemerkt(ctx)
-            } catch (e: Exception) {
-                fehler = fehlerText(e)
-            } finally {
-                fasst = false
-            }
-        }
-    }
+    val pakete = remember(rev) { db.pakete() }
+    val offenePakete = remember { mutableStateMapOf<Long, Boolean>() }
 
     TabGeruest(
         titel = "Gemerkt", oeffneEinst = { oeffne("einstellungen") }, leisteZeigen = ganzOben(listState),
@@ -14499,50 +14921,46 @@ fun GemerktScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp + LocalLeisteFrei.current, bottom = untenFrei()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            item {
-                Karte("Tagesüberblick") {
-                    Text(
-                        "Merke dir über den Tag Artikel (im News-Reiter oder beim Teilen). " +
-                            "Der Tagesüberblick fasst bis zu 10 davon nach Themen zusammen.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Button(
-                        onClick = { tagesueberblick() },
-                        enabled = !fasst && liste.isNotEmpty(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (fasst) warteText("Artikel werden gelesen …") else "Tagesüberblick erstellen (${liste.size})") }
-                    if (liste.isNotEmpty()) {
-                        TextButton(onClick = { db.merklisteLeeren() }) { Text("Liste leeren") }
+            item(key = "paketkopf") { PaketKopf(liste.size, pakete) { db.merklisteLeeren() } }
+            val f = PaketBau.fehler
+            if (f != null) item(key = "paketfehler") { FehlerKarte(f) { PaketBau.erstellen(ctx) } }
+            if (liste.isEmpty() && pakete.isEmpty()) item(key = "leer") {
+                LeerHinweis("Noch nichts gemerkt", "Tippe bei einem Artikel auf ♡ – er wartet dann hier auf dich, auch offline.")
+            }
+            if (liste.isNotEmpty() && pakete.isNotEmpty()) item(key = "kopf_lose") {
+                Text("Ungelesen (${liste.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 4.dp))
+            }
+            items(liste, key = { it.url }) { m ->
+                Box(Modifier.animateItem()) {
+                    Karte {
+                        ArtikelBild(m.bild, m.url, m.titel, m.quelle, hoehe = 150.dp, nachladen = false)
+                        Text(m.titel, style = titelStil())
+                        Text(m.quelle + if (m.offline) " · 📴 offline lesbar" else "", style = MaterialTheme.typography.bodySmall)
+                        Row {
+                            TextButton(onClick = { zeigeArtikel(m.url) }) { Text("Zusammenfassen") }
+                            TextButton(onClick = { oeffneUrl(ctx, m.url) }) { Text("Öffnen") }
+                            TextButton(onClick = { db.entferneMerk(m.url) }) { Text("Entfernen") }
+                        }
                     }
                 }
             }
-            val f = fehler
-            if (f != null) item { FehlerKarte(f) { tagesueberblick() } }
-            val e = ergebnis
-            if (e != null) item {
-                Karte("Dein Tagesüberblick") {
-                    Formatiert(e.text)
-                    Text("${e.anzahl} Artikel · ca. ${"%.4f".format(e.kosten)} $" + e.herkunft, style = MaterialTheme.typography.bodySmall)
-                    TextAktionen(e.text, "Tagesüberblick")
-                }
+            if (pakete.isNotEmpty()) item(key = "kopf_pakete") {
+                Text("Gelesen · ${pakete.size} Paket" + (if (pakete.size == 1) "" else "e"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 4.dp))
             }
-            if (liste.isEmpty()) item { LeerHinweis("Noch nichts gemerkt", "Tippe bei einem Artikel auf ♡ – er wartet dann hier auf dich, auch offline.") }
-            items(liste, key = { it.url }) { m ->
-                Karte {
-                    ArtikelBild(m.bild, m.url, m.titel, m.quelle, hoehe = 150.dp, nachladen = false)
-                    Text(m.titel, style = titelStil())
-                    Text(m.quelle + if (m.offline) " · 📴 offline lesbar" else "", style = MaterialTheme.typography.bodySmall)
-                    Row {
-                        TextButton(onClick = { zeigeArtikel(m.url) }) { Text("Zusammenfassen") }
-                        TextButton(onClick = { oeffneUrl(ctx, m.url) }) { Text("Öffnen") }
-                        TextButton(onClick = { db.entferneMerk(m.url) }) { Text("Entfernen") }
+            pakete.forEachIndexed { i, p ->
+                item(key = "paket_${p.id}") {
+                    WischWeg(onWeg = { db.paketLoeschen(p.id) }, text = "Paket löschen", modifier = Modifier.animateItem()) {
+                        PaketKarte(
+                            p, pakete.size - i, offenePakete[p.id] == true,
+                            umschalten = { offenePakete[p.id] = offenePakete[p.id] != true },
+                            zeigeArtikel = zeigeArtikel
+                        )
                     }
                 }
             }
         }
     }
 }
-
 // ======================= Verlauf =======================
 
 @Composable
