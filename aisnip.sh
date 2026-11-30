@@ -11715,6 +11715,7 @@ import androidx.compose.material3.FilterChip
 import android.widget.Toast
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.padding
 
 @Composable
 fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: ScrollState = rememberScrollState()) {
