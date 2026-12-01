@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.8 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.8.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,6 +8,13 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.8.1 – Bilder finden
+
+- 🖼 **Bessere Bildsuche im Feed:** Liest bei Bedarf mehr von der Seite (Titelbild-Angabe weiter hinten), nimmt sonst das erste passende Foto. Download-Vorschaubilder (z. B. Presse-Service) zählen nicht mehr als Werbung.
+- 🔄 **Noch einmal versuchen:** Karten der letzten 3 Tage ohne Bild werden nach dem Update neu geprüft. Auf jeder Ersatzkarte gibt es „🖼 Bild suchen“.
+- 🌐 **Seiten, die die Verbindung ablehnen** (E300): Abo, Titelbild und Artikeltext werden über den unsichtbaren Browser geholt; der genaue Grund landet im Fehlerprotokoll.
+- 📷 Der unsichtbare Browser findet jetzt auch das größte Foto im Artikel, wenn keine Titelbild-Angabe da ist.
+
 ## Neu in AI Snip 3.8 – Übersetzer & Handschrift
 
 - 🌍 **Übersetzer überall:** Unter jeder Zusammenfassung, jedem Originaltext und jedem Scan. Zielsprache wählbar (wird gemerkt), Vorlesen mit passender Stimme. Eigene Übersetzer-Seite (Scans → 📷 oder App-Symbol lange drücken).
@@ -143,7 +150,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.8
+3.8.1
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -2113,6 +2120,14 @@ class App : Application() {
             ChatPflege.bereinigen(this)
             ChatPflege.reparieren(this)
             ChatPflege.aufraeumen(this)
+            // Nach einem Update: Karten der letzten 3 Tage ohne Bild noch einmal prüfen (bessere Bildsuche)
+            try {
+                if (Einst.bilderGeprueft != BuildConfig.VERSION_NAME) {
+                    Db.get(this).bilderNeuVersuchen(System.currentTimeMillis() - 3 * 86_400_000L)
+                    Einst.bilderGeprueft = BuildConfig.VERSION_NAME
+                }
+            } catch (_: Exception) {
+            }
         }.start()
         Sicherung.planen(this)
         Briefing.planen(this)
@@ -2229,7 +2244,9 @@ object ArtikelLeser {
                 } catch (_: Exception) {
                     false
                 }
-                if (gleich || Regex("\\.(jpe?g|png|webp|avif)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(href)) m.value else " "
+                val download = Regex("download|medi(a|um|en)|bild|image|foto|photo|zoom|gross|groß|lightbox|original|vollbild|galerie|gallery", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(href)
+                if (gleich || download || Regex("\\.(jpe?g|png|webp|avif)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(href)) m.value else " "
             }
         val out = LinkedHashMap<String, Foto>()
         // Figuren zuerst (mit Bildunterschrift), dann lose Bilder
@@ -2247,7 +2264,10 @@ object ArtikelLeser {
             } catch (_: Exception) {
                 false
             }
-            return !gleich && !Regex("\\.(jpe?g|png|webp|avif)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(href)
+            // Download-/Vergrößern-Links (z. B. Presse-Service „Vorschaubild anklicken zum Speichern“) sind keine Teaser
+            val download = Regex("download|medi(a|um|en)|bild|image|foto|photo|zoom|gross|groß|lightbox|original|vollbild|galerie|gallery", RegexOption.IGNORE_CASE)
+                .containsMatchIn(href)
+            return !gleich && !download && !Regex("\\.(jpe?g|png|webp|avif)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(href)
         }
         val figurRx = Regex("<figure[\\s>].*?</figure>", OPT)
         val figuren = figurRx.findAll(ohneTeaser).map { it.range.first to it.value }.toList()
@@ -2350,7 +2370,7 @@ object ArtikelLeser {
             // Manche Seiten (z. B. zeit.de) blocken Programme, aber keine echten Browser → unsichtbarer Browser
             val gesperrt = e.code == "E450" && Regex("HTTP (401|403|429|503)").containsMatchIn(e.message ?: "")
             // Auch bei Zeitüberschreitung (z. B. anti-spiegel.ru) hilft oft der echte Browser-Kern
-            if (gesperrt || e.code == "E301") {
+            if (gesperrt || e.code == "E301" || e.code == "E300") {
                 ueberBrowser = true
                 WebLeser.html(url, if (e.code == "E301") 45_000 else 25_000) ?: throw blockiert(e.message ?: "")
             } else throw e
@@ -3185,16 +3205,24 @@ fun ArtikelBild(
     val erlaubt = remember(Einst.rev) { bilderErlaubt(ctx) }
     var bild by remember(link, bildUrl) { mutableStateOf(bildUrl) }
     var gross by remember { mutableStateOf(false) }
+    var versuch by remember(link) { mutableStateOf(0) }
+    var sucht by remember(link) { mutableStateOf(false) }
 
-    LaunchedEffect(link, erlaubt) {
-        if (erlaubt && nachladen && bild.isEmpty() && link.startsWith("http")) {
+    LaunchedEffect(link, erlaubt, versuch) {
+        if (erlaubt && (nachladen || versuch > 0) && bild.isEmpty() && link.startsWith("http")) {
+            sucht = true
             val neu = try {
-                Feeds.ogBild(link)
+                // Google-News-Link: erst die echte Seite herausfinden (bei der Suche per Hand notfalls über den Browser)
+                val ziel = if (link.contains("news.google.")) {
+                    GoogleAufloeser.original(link) ?: if (versuch > 0) GoogleAufloeser.aufloesen(link) else null
+                } else link
+                if (ziel != null) Feeds.ogBild(ziel) else null
             } catch (_: Exception) {
                 null
             }
             bild = neu ?: "-"
             Db.get(ctx).setBild(link, bild)
+            sucht = false
         }
     }
 
@@ -3207,6 +3235,16 @@ fun ArtikelBild(
             .then(if (onKlick != null) Modifier.clickable { onKlick() } else Modifier)
     ) {
         Themenkarte(titel, quelle, Modifier.fillMaxSize())
+        // Früher kein Bild gefunden: per Hand noch einmal suchen
+        if (!zeigen && erlaubt && link.startsWith("http") && (bild == "-" || sucht)) {
+            androidx.compose.material3.TextButton(
+                onClick = { if (!sucht) { bild = ""; versuch++ } },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .background(Color.Black.copy(alpha = 0.4f), RoundedCornerShape(50))
+            ) { Text(if (sucht) "Sucht …" else "🖼 Bild suchen", color = Color.White, style = MaterialTheme.typography.labelMedium) }
+        }
         if (zeigen) {
             AsyncImage(
                 model = ImageRequest.Builder(ctx).data(bild).crossfade(true).build(),
@@ -3526,8 +3564,14 @@ object WebLeser {
 object BildErsatz {
     private val einzeln = kotlinx.coroutines.sync.Mutex()
     private val fehlschlaege = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    // Titelbild-Angabe – sonst das größte Foto im Artikel (keine Logos/Icons, mind. 300 px breit)
     private const val OG_JS = "(function(){var m=document.querySelector('meta[property=\"og:image\"],meta[name=\"og:image\"]," +
-        "meta[name=\"twitter:image\"],meta[property=\"twitter:image\"]');return m?(m.content||''):'';})()"
+        "meta[name=\"twitter:image\"],meta[property=\"twitter:image\"]');if(m&&m.content)return m.content;" +
+        "var b=null,g=0,bs=document.querySelectorAll('article img, main img, img');" +
+        "for(var i=0;i<bs.length;i++){var x=bs[i],s=x.currentSrc||x.getAttribute('data-src')||x.src||'';var r=x.getBoundingClientRect();" +
+        "var w=x.naturalWidth||parseInt(x.getAttribute('width'))||r.width||0;var h=x.naturalHeight||parseInt(x.getAttribute('height'))||r.height||w*0.6;" +
+        "if(!s||s.indexOf('data:')==0||/logo|icon|sprite|avatar|pixel|banner|werbung/i.test(s))continue;" +
+        "if(w<300||h<150)continue;if(w*h>g){g=w*h;b=s;}}return b||'';})()"
 
     suspend fun og(url: String, host: String): String? {
         // Seiten ohne Erfolg nach 3 Versuchen in dieser Sitzung nicht weiter belasten
@@ -4892,6 +4936,12 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
     }
 
     /** Speichert ein nachgeladenes Bild ("-" = keins vorhanden). Ohne Neuaufbau der Liste. */
+    /** Karten, bei denen früher kein Bild gefunden wurde („-“), erneut prüfen lassen (z. B. nach einem Update). */
+    fun bilderNeuVersuchen(seit: Long) {
+        writableDatabase.update("feed", ContentValues().apply { put("bild", "") }, "bild = '-' AND ts > ?", arrayOf(seit.toString()))
+        Live.rev++
+    }
+
     fun setBild(link: String, bild: String) {
         writableDatabase.update("feed", ContentValues().apply { put("bild", bild) }, "link = ?", arrayOf(link))
     }
@@ -5333,6 +5383,7 @@ object Einst {
     var themenAus by StrP("themen_aus", "")
     var kiThemen by BoolP("ki_themen", true)
     var themenGeprueft by StrP("themen_geprueft", "")
+    var bilderGeprueft by StrP("bilder_geprueft", "")
 
     // 2.5: Morgen-Briefing
     var briefingAn by BoolP("briefing_an", false)
@@ -5912,9 +5963,13 @@ object Feeds {
         val (endUrl, inhalt) = try {
             Net.get(u, "E461")
         } catch (e: AiFehler) {
-            if (e.code == "E300") throw e
-            DevLog.log("E461", "Startseite blockiert (${e.message}) – suche Feed trotzdem weiter")
-            u to ""
+            if (e.code == "E300") {
+                // Seite lehnt die einfache Verbindung ab – so wie ein echter Browser versuchen
+                WebLeser.html(u, 25_000) ?: throw e
+            } else {
+                DevLog.log("E461", "Startseite blockiert (${e.message}) – suche Feed trotzdem weiter")
+                u to ""
+            }
         }
         var feedUrl: String? = null
         var feedInhalt: String? = null
@@ -6404,15 +6459,17 @@ object Feeds {
                         if (Bezahl.imSeitenkopf(it)) Bezahl.gefunden(link, ausblenden = true)
                         if (Bezahl.istVideoSeite(it)) Db.get(App.ctx).setVideo(link)
                         ArtikelLeser.ogBild(it, link)
-                            // Kein Titelbild: erstes passendes Foto aus dem Artikeltext (etwas mehr von der Seite lesen)
-                            ?: Net.kopf(link, 400_000)?.let { lang -> ArtikelLeser.fotos(lang, link, 1).firstOrNull()?.url }
+                            // Titelbild-Angabe weiter hinten (großer Seitenkopf) oder gar keine: mehr lesen,
+                            // erst die Angabe suchen, dann das erste passende Foto im Text
+                            ?: Net.kopf(link, 600_000)?.let { lang ->
+                                ArtikelLeser.ogBild(lang, link) ?: ArtikelLeser.fotos(lang, link, 1).firstOrNull()?.url
+                            }
                             ?: ""
                     }
                 }
             }
             if (!r.isNullOrEmpty()) return r
             leer = r != null
-            if (!leer && host !in Net.gesperrt) return null
         }
         // Seite sperrt den Abruf oder liefert eine Schutzseite: über den unsichtbaren Browser
         if (Einst.googleNurWlan && !imWlan(App.ctx)) return null
@@ -8598,7 +8655,15 @@ object Net {
             } catch (e: java.net.SocketTimeoutException) {
                 throw AiFehler("E301", "Seite antwortet nicht rechtzeitig (Zeitüberschreitung)")
             } catch (e: IOException) {
-                throw AiFehler("E300", "Keine Verbindung (${e.javaClass.simpleName})")
+                // genauen Grund festhalten (Zertifikat, Verbindung abgebrochen …) – hilft bei der Fehlersuche
+                val grund = when (e) {
+                    is javax.net.ssl.SSLException -> "Zertifikat/Verschlüsselung"
+                    is java.net.UnknownHostException -> "Adresse unbekannt"
+                    is java.net.ConnectException -> "Verbindung abgelehnt"
+                    else -> e.javaClass.simpleName
+                }
+                DevLog.log("E300", "Keine Verbindung zu ${try { URL(adresse).host } catch (_: Exception) { adresse }}: $grund – ${e.message ?: ""}".take(300))
+                throw AiFehler("E300", "Keine Verbindung ($grund)")
             } finally {
                 c.disconnect()
             }
@@ -15789,6 +15854,7 @@ val HILFE = listOf(
         "Artikel zeigen ihr Originalfoto. Fehlt eins, erscheint eine Themenkarte. Die 🔍-Lupe öffnet das Foto im Vollbild – mit zwei Fingern oder Doppeltippen zoomen, Teilen oder Speichern.",
         "Einstellungen → Bilder im News-Feed: Immer, Nur im WLAN oder Aus.",
         "Hat ein Artikel kein Titelbild, nimmt der Feed das erste passende Foto aus dem Text (ohne Logos, Werbung und Mini-Bilder).",
+        "Kein Bild gefunden? Auf der Ersatzkarte „🖼 Bild suchen“ antippen – AI Snip sucht noch einmal, notfalls über den unsichtbaren Browser (auch bei Seiten, die die direkte Verbindung ablehnen).",
         "📷 Collage im Artikel: Hat ein Artikel mehrere Fotos, erscheinen sie beim Öffnen als Collage – oben groß, darunter Kacheln. Kachel antippen = wird zum großen Bild. 🔍 öffnet die Galerie: oben groß und zoombar, unten die Bilderleiste zum Wischen. Doppeltippen aufs große Foto = ganz allein im Vollbild (nochmal doppeltippen = zurück).",
         "Einstellungen → 📷 Artikelfotos: Immer, Nur im WLAN (Standard – mobil erscheint „📷 Fotos laden“) oder Aus. Geladen wird erst beim Öffnen eines Artikels.",
         "Handy quer halten: schmale Navigation rechts. Im Feed steht ein Artikel pro Bildschirm – Foto links, Text rechts – und rastet beim Wischen sanft in der Mitte ein. Die News-Leiste oben verschwindet beim Scrollen (✏️ ⟳ ⚙ wandern dann in die rechte Leiste) und kommt ganz oben wieder.",
