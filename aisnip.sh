@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.9 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.9.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,14 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.9.1 – Serienscan & schlanker Player
+
+- 📚 **Serienscan:** Kamera bleibt offen, nach jedem Foto 2 Sekunden Kontrolle mit dem automatischen Zuschnitt, dann weiter. ↶ Nochmal, 🔦 Licht, Doppelseiten werden bei Buch/Magazin automatisch geteilt. Alles wird schon beim Fotografieren vorbereitet.
+- 🔊 **Schmaler Vorlese-Player:** Mini-Leiste mit dünnem Fortschrittsstrich – nach oben wischen klappt den vollen Player weich auf. Beim Scannen ausgeblendet, oben bleibt „🔊 ⏸“. „📷 Scannen“ wird nicht mehr verdeckt.
+- ✂ **Zuschnitt bei vielen Seiten:** „📷 ➕ Seite“ immer sichtbar neben „Übernehmen“, Seitenleiste springt mit, lange drücken = verschieben/entfernen. Die Typ-Leiste scrollt zum gewählten Typ.
+- 🗣 Vorlesen in der KI-Sprache nimmt eine passende Stimme, auch wenn eine deutsche ausgewählt ist.
+- ❓ „Einrichtung erneut starten · Sprache“ steht in der Hilfe jetzt ganz oben.
+
 ## Neu in AI Snip 3.9 – Sprachen & Play Protect
 
 - 🌐 **Sprache wählen:** Gleich im ersten Schritt der Einrichtung: Deutsch, English, Türkçe, Русский oder 中文 (vereinfacht). Zusammenfassungen, Überblicke, Chat-Antworten und Vorlesen kommen in dieser Sprache, die News-Auswahl zeigt passende Quellen (BBC, DW, Meduza, Hürriyet, 联合早报 …). Die Menüs folgen später.
@@ -180,7 +188,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.9
+3.9.1
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -255,6 +263,10 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
     // 3.6: Texterkennung auf dem Handy (Modell kommt über die Google-Play-Dienste – App bleibt klein)
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
+    // 3.9.1: eigene Kamera für den Serienmodus
+    implementation("androidx.camera:camera-camera2:1.4.1")
+    implementation("androidx.camera:camera-lifecycle:1.4.1")
+    implementation("androidx.camera:camera-view:1.4.1")
     implementation("androidx.emoji2:emoji2-emojipicker:1.5.0")
 }
 AISNIP_EOF
@@ -271,6 +283,8 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
 
     <queries>
@@ -5361,6 +5375,10 @@ object Einst {
     var sprache by StrP("sprache", "Deutsch")
     /** 3.9: Sprache im Assistenten gewählt (de/en/tr/ru/zh) – Grundlage für die spätere Übersetzung der Oberfläche. */
     var appSprache by StrP("app_sprache", "")
+    /** 3.9.1: Vorlese-Player aufgeklappt (sonst schmale Mini-Leiste). */
+    var spielerGross by BoolP("spieler_gross", false)
+    /** 3.9.1: Serienmodus – Doppelseiten bei Buch/Magazin automatisch teilen. */
+    var serieTeilen by BoolP("serie_teilen", true)
     var zeitfilter by StrP("filter", "anzahl")
     var letzteZusammenfassung by LongP("letzte", 0L)
     var limitAn by BoolP("limit_an", false)
@@ -8295,7 +8313,11 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
             }
         }
         // Video-Seite hat die Steuerung auf dem Bild; anderswo erscheint der Mini-Player
-        val leisteZeigen = Sprecher.textId != null && !Sprecher.schliesst && !Video.pip && seite != "video" && seite != "videoeinst"
+        // Beim Scannen stört der Player – dort sitzt oben nur „🔊 ⏸“ (lange drücken holt ihn zurück)
+        val scanSeite = seite == "scannen" || seite == "scankamera" || seite == "serie"
+        LaunchedEffect(seite) { SpielerSicht.trotzdem = false }
+        val leisteZeigen = Sprecher.textId != null && !Sprecher.schliesst && !Video.pip && seite != "video" && seite != "videoeinst" &&
+            (!scanSeite || SpielerSicht.trotzdem)
         val mini = Sprecher.modus == Modus.VIDEO && Einst.videoMini
         androidx.compose.animation.AnimatedVisibility(
             visible = leisteZeigen,
@@ -9503,6 +9525,44 @@ object ScanWerk {
     var zielTyp by mutableStateOf("")
     private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    // ---------- Serienmodus ----------
+    /** Beim Öffnen des Zuschnitts gleich die Serien-Kamera starten (z. B. aus dem Scans-Reiter). */
+    var serieStart = false
+    /** Typ für die Vorarbeit der Serie (leer = je Foto vorschlagen). */
+    var serienTyp = ""
+    /** Schon fertig vorbereitete Fotos: gedreht, ggf. geteilt, Rahmen gefunden – Pfad → Teile. */
+    val vorarbeit = java.util.concurrent.ConcurrentHashMap<String, List<Vorarbeit>>()
+    /** Hintergrund für die Vorarbeit (läuft weiter, während man fotografiert). */
+    val hintergrund = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    class Vorarbeit(val suffix: String, val bild: Bitmap, val ecken: List<PointF>, val typ: String)
+
+    /** Foto vorbereiten: aufrecht drehen, Doppelseite teilen (Buch/Magazin), Rahmen suchen. */
+    suspend fun vorbereiten(pfad: String, typWunsch: String, teilen: Boolean): List<Vorarbeit> = withContext(Dispatchers.Default) {
+        var b = laden(pfad) ?: return@withContext emptyList()
+        var z = zeilen(b)
+        val grad = drehungNoetig(z)
+        if (grad != 0) {
+            b = drehen(b, grad)
+            z = zeilen(b)
+        }
+        val typ = typWunsch.ifBlank { typVorschlag(z) }
+        fun rahmen(bild: Bitmap, zl: List<ScanZeile>): List<PointF> {
+            val r = (if (typ == "artikel" || typ == "uebersetzen") artikelRahmen(zl, bild.width, bild.height) else null)
+                ?: textRahmen(zl, bild.width, bild.height)
+            return if (r != null) listOf(PointF(r.left, r.top), PointF(r.right, r.top), PointF(r.right, r.bottom), PointF(r.left, r.bottom))
+            else ScanSeite.ganz(bild)
+        }
+        val teile = if (teilen && (typ == "buch" || typ == "magazin") && b.width > b.height * 1.15f) {
+            val (l, r) = doppelseite(b, z)
+            listOf(Vorarbeit("#L", l, rahmen(l, zeilen(l)), typ), Vorarbeit("#R", r, rahmen(r, zeilen(r)), typ))
+        } else {
+            listOf(Vorarbeit("", b, rahmen(b, z), typ))
+        }
+        vorarbeit[pfad] = teile
+        teile
+    }
+
     fun eingangOrdner(ctx: Context) = File(ctx.cacheDir, "scan").apply { mkdirs() }
     private fun ablage(ctx: Context) = File(ctx.filesDir, "scans").apply { mkdirs() }
 
@@ -10085,6 +10145,421 @@ fun nummerAusKontakten(ctx: Context, name: String): String? = try {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Serie.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Serie.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** Ein Foto der Serie: erst das eingefrorene Bild, dann der gefundene Zuschnitt. */
+private class SerienFoto(val pfad: String) {
+    var vorschau by mutableStateOf<Bitmap?>(null)
+    var teile by mutableStateOf<List<ScanWerk.Vorarbeit>?>(null)
+}
+
+/**
+ * 📚 Serienmodus: Kamera bleibt offen. Nach jedem Foto blendet ein Overlay den automatischen Zuschnitt ein,
+ * wartet 2 Sekunden und blendet weich aus – dann gleich weiter fotografieren. Drehen, Teilen und Rahmen
+ * laufen schon im Hintergrund, „Fertig“ ist dadurch fast sofort übernommen.
+ */
+@Composable
+fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
+    val ctx = LocalContext.current
+    @Suppress("DEPRECATION")
+    val besitzer = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    var erlaubt by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+    }
+    var abgelehnt by remember { mutableStateOf(false) }
+    val frage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        erlaubt = it
+        abgelehnt = !it
+    }
+    LaunchedEffect(Unit) { if (!erlaubt) frage.launch(Manifest.permission.CAMERA) }
+
+    val fotos = remember { mutableStateListOf<SerienFoto>() }
+    var zeige by remember { mutableStateOf<SerienFoto?>(null) }
+    var letzte by remember { mutableStateOf<SerienFoto?>(null) }
+    var ausloesend by remember { mutableStateOf(false) }
+    var licht by remember { mutableStateOf(false) }
+    var kamera by remember { mutableStateOf<Camera?>(null) }
+    var blitz by remember { mutableStateOf(false) }
+    val teilbar = typ.isBlank() || typ == "buch" || typ == "magazin"
+
+    fun beenden() {
+        ScanWerk.serienTyp = ""
+        fertig(fotos.map { it.pfad })
+    }
+    BackHandler { beenden() }
+
+    val vorschau = remember {
+        PreviewView(ctx).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
+    }
+    val aufnahme = remember {
+        ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
+    }
+    DisposableEffect(erlaubt) {
+        var anbieter: ProcessCameraProvider? = null
+        if (erlaubt) {
+            val zukunft = ProcessCameraProvider.getInstance(ctx)
+            zukunft.addListener({
+                try {
+                    val p = zukunft.get()
+                    anbieter = p
+                    p.unbindAll()
+                    val bild = Preview.Builder().build().also { it.setSurfaceProvider(vorschau.surfaceProvider) }
+                    kamera = p.bindToLifecycle(besitzer, CameraSelector.DEFAULT_BACK_CAMERA, bild, aufnahme)
+                } catch (e: Exception) {
+                    DevLog.log("E726", "Serien-Kamera ließ sich nicht starten", e)
+                    Toast.makeText(ctx, "E726: Kamera ließ sich nicht starten", Toast.LENGTH_LONG).show()
+                }
+            }, ContextCompat.getMainExecutor(ctx))
+        }
+        onDispose { anbieter?.unbindAll() }
+    }
+    LaunchedEffect(licht, kamera) { kamera?.cameraControl?.enableTorch(licht) }
+
+    fun ausloesen() {
+        if (ausloesend || !erlaubt) return
+        ausloesend = true
+        zeige = null
+        val f = File(ScanWerk.eingangOrdner(ctx), "serie_${System.currentTimeMillis()}.jpg")
+        aufnahme.takePicture(
+            ImageCapture.OutputFileOptions.Builder(f).build(),
+            ContextCompat.getMainExecutor(ctx),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(ergebnis: ImageCapture.OutputFileResults) {
+                    ausloesend = false
+                    blitz = true
+                    val foto = SerienFoto(f.absolutePath)
+                    fotos.add(foto)
+                    zeige = foto
+                    letzte = foto
+                    scope.launch {
+                        foto.vorschau = withContext(Dispatchers.IO) { ScanWerk.laden(foto.pfad, 1000) }
+                    }
+                    // Drehen, Teilen, Rahmen – im Hintergrund, auch wenn die Kamera schon geschlossen ist
+                    ScanWerk.hintergrund.launch {
+                        val t = try {
+                            ScanWerk.vorbereiten(foto.pfad, typ, teilbar && Einst.serieTeilen)
+                        } catch (e: Exception) {
+                            DevLog.log("E727", "Serie: Vorarbeit fehlgeschlagen", e)
+                            emptyList()
+                        }
+                        withContext(Dispatchers.Main) { foto.teile = t }
+                    }
+                }
+
+                override fun onError(e: ImageCaptureException) {
+                    ausloesend = false
+                    DevLog.log("E726", "Serie: Foto fehlgeschlagen", e)
+                    Toast.makeText(ctx, "E726: Foto fehlgeschlagen – nochmal versuchen", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+    }
+
+    fun nochmal() {
+        val f = zeige ?: return
+        zeige = null
+        fotos.remove(f)
+        ScanWerk.vorarbeit.remove(f.pfad)
+        File(f.pfad).delete()
+    }
+
+    // Kontrolle: sobald der Zuschnitt da ist, 2 Sekunden zeigen, dann weich ausblenden
+    val aktuell = zeige
+    LaunchedEffect(aktuell, aktuell?.teile) {
+        if (aktuell?.teile != null) {
+            delay(2_000)
+            if (zeige === aktuell) zeige = null
+        }
+    }
+    LaunchedEffect(blitz) {
+        if (blitz) {
+            delay(120)
+            blitz = false
+        }
+    }
+
+    Surface(color = Color.Black, contentColor = Color.White, modifier = Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
+            if (erlaubt) {
+                AndroidView({ vorschau }, Modifier.fillMaxSize())
+            } else {
+                Column(
+                    Modifier.align(Alignment.Center).padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("📷", style = MaterialTheme.typography.displaySmall)
+                    Text(
+                        if (abgelehnt) "Für den Serienmodus braucht AI Snip die Kamera." else "Kamera wird gestartet …",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    if (abgelehnt) Button(onClick = { frage.launch(Manifest.permission.CAMERA) }) { Text("Kamera erlauben") }
+                }
+            }
+            // kurzer weißer Blitz beim Auslösen
+            val blitzAlpha by animateFloatAsState(if (blitz) 0.55f else 0f, tween(if (blitz) 40 else 260), label = "blitz")
+            if (blitzAlpha > 0f) Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = blitzAlpha)))
+
+            // Kopf
+            Row(
+                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                RundKnopf("✕") { beenden() }
+                Text("📚 Serie", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                VorleseChip()
+                if (teilbar) {
+                    FilterChip(
+                        selected = Einst.serieTeilen,
+                        onClick = { Einst.serieTeilen = !Einst.serieTeilen },
+                        label = { Text("⫿ Doppelseiten teilen", color = Color.White) }
+                    )
+                }
+                RundKnopf("🔦", hervor = licht) { licht = !licht }
+            }
+
+            // Kontrolle: eingefrorenes Foto mit leuchtendem Zuschnitt
+            AnimatedVisibility(
+                visible = zeige != null,
+                enter = fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.97f),
+                exit = fadeOut(tween(450)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                val f = zeige ?: letzte
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { zeige = null },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (f != null) KontrollBild(f, fotos.indexOf(f) + 1, onNochmal = { nochmal() })
+                }
+            }
+
+            // Fuß: Zähler · Auslöser · Fertig
+            Row(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    val v = fotos.lastOrNull()?.vorschau
+                    if (v != null) {
+                        Box {
+                            androidx.compose.foundation.Image(
+                                remember(v) { v.asImageBitmap() }, null, contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)).border(2.dp, Color.White, RoundedCornerShape(10.dp))
+                            )
+                            Text(
+                                "${fotos.size}",
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(2.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .padding(horizontal = 6.dp)
+                            )
+                        }
+                    } else {
+                        Text(if (fotos.isEmpty()) "📄 0" else "📄 ${fotos.size}", style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+                // Auslöser
+                val druck by animateFloatAsState(if (ausloesend) 0.86f else 1f, tween(120), label = "ausloeser")
+                Box(
+                    Modifier
+                        .size(78.dp)
+                        .scale(druck)
+                        .clip(CircleShape)
+                        .border(4.dp, Color.White, CircleShape)
+                        .padding(7.dp)
+                        .clip(CircleShape)
+                        .background(if (erlaubt) Color.White else Color.Gray)
+                        .clickable(enabled = erlaubt && !ausloesend) { ausloesen() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (ausloesend) CircularProgressIndicator(Modifier.size(28.dp), color = Color.Black, strokeWidth = 3.dp)
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    FilledTonalButton(onClick = { beenden() }, enabled = fotos.isNotEmpty()) {
+                        Text(if (fotos.isEmpty()) "Fertig" else "✓ Fertig")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Runder, halbtransparenter Knopf auf dem Kamerabild. */
+@Composable
+private fun RundKnopf(text: String, hervor: Boolean = false, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(42.dp)
+            .clip(CircleShape)
+            .background(if (hervor) Color(0xFFFFC107).copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.45f))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) { Text(text, style = MaterialTheme.typography.titleMedium) }
+}
+
+/** Das gerade aufgenommene Foto (bzw. beide Hälften einer Doppelseite) mit dem gefundenen Rahmen. */
+@Composable
+private fun KontrollBild(f: SerienFoto, nr: Int, onNochmal: () -> Unit) {
+    val akzent = MaterialTheme.colorScheme.primary
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        val teile = f.teile
+        val bilder: List<Pair<Bitmap, List<android.graphics.PointF>?>> = when {
+            !teile.isNullOrEmpty() -> teile.map { it.bild to it.ecken }
+            f.vorschau != null -> listOf(f.vorschau!! to null)
+            else -> emptyList()
+        }
+        Row(
+            Modifier.heightIn(max = 440.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            bilder.forEach { (b, ecken) ->
+                // Rahmen weich einblenden, sobald er gefunden ist
+                val sicht by animateFloatAsState(if (ecken != null) 1f else 0f, tween(350), label = "rahmen")
+                val bild = remember(b) { b.asImageBitmap() }
+                Canvas(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .aspectRatio(b.width.toFloat() / b.height.coerceAtLeast(1))
+                        .clip(RoundedCornerShape(12.dp))
+                ) {
+                    val sx = size.width / b.width
+                    val sy = size.height / b.height
+                    drawImage(bild, dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
+                    if (ecken != null && ecken.size == 4) {
+                        val pfad = Path().apply {
+                            moveTo(ecken[0].x * sx, ecken[0].y * sy)
+                            for (i in 1..3) lineTo(ecken[i].x * sx, ecken[i].y * sy)
+                            close()
+                        }
+                        // Außen abdunkeln, innen hell lassen
+                        drawRect(Color.Black.copy(alpha = 0.45f * sicht))
+                        drawPath(pfad, akzent.copy(alpha = 0.10f * sicht))
+                        drawPath(pfad, akzent.copy(alpha = 0.35f * sicht), style = Stroke(width = 10.dp.toPx()))
+                        drawPath(pfad, akzent.copy(alpha = sicht), style = Stroke(width = 3.dp.toPx()))
+                        ecken.forEach { p -> drawCircle(Color.White.copy(alpha = sicht), 5.dp.toPx(), Offset(p.x * sx, p.y * sy)) }
+                    }
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                when {
+                    teile == null -> "✨ Zuschnitt wird gesucht …"
+                    teile.size > 1 -> "✓ Seite $nr · Doppelseite geteilt"
+                    teile.isEmpty() -> "Seite $nr · Zuschnitt später"
+                    else -> "✓ Seite $nr"
+                },
+                style = MaterialTheme.typography.titleSmall
+            )
+            Spacer(Modifier.weight(1f, fill = false))
+            Button(onClick = onNochmal) { Text("↶ Nochmal") }
+        }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/SnipKarte.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/SnipKarte.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -10591,7 +11066,9 @@ object Sprecher {
     private fun einstellen(t: TextToSpeech) {
         // Fremdsprachiger Text (Übersetzung/Original): passende Sprache der Handy-Stimme
         // (Bei der eingestellten KI-Sprache gilt die gewählte Stimme weiter.)
-        sprachCode?.takeIf { it != Sprachen.code(Einst.sprache) || Einst.stimme.isEmpty() }?.let { code ->
+        // Gewählte Stimme nur, wenn sie diese Sprache spricht (sonst liest z. B. eine deutsche Stimme Englisch)
+        val gewaehlt = Einst.stimme.takeIf { it.isNotEmpty() }?.let { n -> t.voices?.firstOrNull { it.name == n } }
+        sprachCode?.takeIf { gewaehlt == null || gewaehlt.locale.language != it }?.let { code ->
             t.language = Locale.forLanguageTag(code)
             t.setSpeechRate(Einst.tempo)
             t.setPitch(1f)
@@ -12141,6 +12618,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.draw.drawWithContent
 
 val AKZENTE = listOf(
     0xFF6750A4, 0xFF1E88E5, 0xFF00897B, 0xFF43A047, 0xFFF4511E, 0xFFE53935, 0xFFD81B60, 0xFF546E7A
@@ -12630,9 +13109,49 @@ fun untenFrei(): Dp = spielerPlatz(150.dp, 24.dp)
 @Composable
 fun spielerPlatz(an: Dp, aus: Dp): Dp {
     val da = Sprecher.textId != null && !Sprecher.schliesst
+    // Aufgeklappt: voller Platz (+ Luft für die Hinweiszeile); Mini-Leiste: nur ihre schmale Höhe
+    val ziel = when {
+        !da -> aus
+        Einst.spielerGross || Sprecher.modus == Modus.VIDEO -> an + 35.dp
+        else -> maxOf(aus, 62.dp)
+    }
     return androidx.compose.animation.core.animateDpAsState(
-        if (da) an else aus, androidx.compose.animation.core.tween(300), label = "spielerPlatz"
+        ziel, androidx.compose.animation.core.tween(300), label = "spielerPlatz"
     ).value
+}
+
+/** Beim Scannen ist der Player ausgeblendet; [trotzdem] holt ihn zurück (lange auf 🔊 drücken). */
+object SpielerSicht {
+    var trotzdem by mutableStateOf(false)
+}
+
+/** Kleines „🔊 ⏸“ für die Titelleiste, solange vorgelesen wird und der Player ausgeblendet ist. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun VorleseChip() {
+    val ctx = LocalContext.current
+    androidx.compose.animation.AnimatedVisibility(
+        visible = Sprecher.textId != null && !Sprecher.schliesst && !SpielerSicht.trotzdem,
+        enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.8f),
+        exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.8f)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .combinedClickable(
+                    onClick = { if (Sprecher.spricht) Sprecher.pause() else Sprecher.weiter(ctx) },
+                    onLongClick = { SpielerSicht.trotzdem = true }
+                )
+        ) {
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("🔊 ", style = MaterialTheme.typography.labelLarge)
+                WiedergabeSymbol(Sprecher.spricht, MaterialTheme.colorScheme.onPrimaryContainer, 16.dp)
+            }
+        }
+    }
 }
 
 /** Erkennt eigenes Scrollen/Wischen und pausiert dann das automatische Mitscrollen beim Vorlesen. */
@@ -12662,16 +13181,55 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
     val akzent = MaterialTheme.colorScheme.primary
     var warAktiv by remember { mutableStateOf(false) }
     var ziehMs by remember { mutableStateOf<Float?>(null) }
+    // Video bleibt immer voll; sonst merkt sich die App Mini oder Groß
+    val gross = Einst.spielerGross || video
+    var zug by remember { mutableFloatStateOf(0f) }
+    val weich = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntSize>(
+        dampingRatio = 0.85f, stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+    )
     Surface(
         color = Color(0xF214161C),
         contentColor = Color.White,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(if (gross) 20.dp else 16.dp),
         shadowElevation = 8.dp,
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = if (gross) 6.dp else 4.dp)
+            // Nach oben wischen = aufklappen, nach unten = Mini-Leiste
+            .pointerInput(video) {
+                if (!video) androidx.compose.foundation.gestures.detectVerticalDragGestures(
+                    onDragStart = { zug = 0f },
+                    onDragEnd = {
+                        if (zug < -24f) Einst.spielerGross = true
+                        if (zug > 24f) Einst.spielerGross = false
+                    }
+                ) { c, d ->
+                    c.consume()
+                    zug += d
+                }
+            }
     ) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+        Column(
+            Modifier
+                .animateContentSize(weich)
+                .padding(horizontal = if (gross) 10.dp else 6.dp, vertical = if (gross) 4.dp else 0.dp)
+        ) {
+            // Griff: antippen klappt auf/zu
+            if (!video) {
+                Box(
+                    Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .clickable { Einst.spielerGross = !Einst.spielerGross }
+                        .padding(horizontal = 16.dp, vertical = 3.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .size(width = 28.dp, height = 3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White.copy(alpha = 0.28f))
+                    )
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     (if (video) "🎬 " else if (Sprecher.modus == Modus.KI) "🎙 " else "🔊 ") +
@@ -12680,101 +13238,151 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
-                        .then(if (video && oeffneVideo != null) Modifier.clickable { oeffneVideo() } else Modifier),
+                        .padding(start = if (gross) 0.dp else 6.dp)
+                        .then(
+                            when {
+                                video && oeffneVideo != null -> Modifier.clickable { oeffneVideo() }
+                                !gross -> Modifier.clickable { Einst.spielerGross = true }
+                                else -> Modifier
+                            }
+                        ),
                     color = Color.White.copy(alpha = 0.85f)
                 )
-                if (!video && !Sprecher.folgen) {
+                if (gross && !video && !Sprecher.folgen) {
                     TextButton(onClick = { Sprecher.folgen = true }) { Text("↧ Zur Stelle", color = akzent) }
                 }
                 if (video && oeffneVideo != null) {
                     TextButton(onClick = oeffneVideo) { Text("Bild", color = akzent) }
                 }
-                IconButton(onClick = { Sprecher.ausklingen(ctx) }) {
-                    Icon(Icons.Default.Close, contentDescription = "Beenden", tint = Color.White)
+                // Mini-Leiste: kleiner Abspielknopf direkt in der Zeile
+                if (!gross) {
+                    Box(
+                        Modifier
+                            .padding(horizontal = 4.dp)
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(akzent)
+                            .clickable { if (Sprecher.spricht) Sprecher.pause() else Sprecher.weiter(ctx) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        WiedergabeSymbol(Sprecher.spricht, MaterialTheme.colorScheme.onPrimary, 15.dp)
+                    }
                 }
-            }
-            val hw = Sprecher.hinweis
-            if (hw != null && Sprecher.modus == Modus.GERAET) {
-                Text(
-                    hw, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 2.dp)
-                )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { Sprecher.zurueck(ctx) }) {
-                    Text(if (video) "⏪ 10" else "⏮", fontSize = if (video) 16.sp else 22.sp, color = Color.White)
-                }
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(akzent)
-                        .clickable { if (Sprecher.spricht) Sprecher.pause() else Sprecher.weiter(ctx) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    WiedergabeSymbol(Sprecher.spricht, MaterialTheme.colorScheme.onPrimary)
-                }
-                TextButton(onClick = { Sprecher.vor(ctx) }) {
-                    Text(if (video) "10 ⏩" else "⏭", fontSize = if (video) 16.sp else 22.sp, color = Color.White)
-                }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    when {
-                        Sprecher.laedt && video -> "Lädt …"
-                        Sprecher.laedt -> "Stimme wird erzeugt …"
-                        video -> Sprecher.zeit(ziehMs?.toLong() ?: Sprecher.posMs) + " / " + Sprecher.zeit(Sprecher.dauerMs)
-                        else -> "${Sprecher.index + 1}/$n"
-                    },
-                    style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f)
-                )
-                TextButton(onClick = { Sprecher.tempoSetzen(ctx, Sprecher.naechstesTempo()) }) {
-                    Text(tempoText(Einst.tempo), color = Color.White)
-                }
-            }
-            val farben = SliderDefaults.colors(
-                thumbColor = akzent,
-                activeTrackColor = akzent,
-                inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-                activeTickColor = Color.Transparent,
-                inactiveTickColor = Color.Transparent
-            )
-            if (video) {
-                val dauer = Sprecher.dauerMs.toFloat()
-                if (dauer > 0f) {
-                    Slider(
-                        value = (ziehMs ?: Sprecher.posMs.toFloat()).coerceIn(0f, dauer),
-                        onValueChange = { ziehMs = it },
-                        onValueChangeFinished = {
-                            ziehMs?.let { Sprecher.suche(it.toLong()) }
-                            ziehMs = null
-                        },
-                        valueRange = 0f..dauer,
-                        colors = farben,
-                        modifier = Modifier.height(28.dp)
+                IconButton(onClick = { Sprecher.ausklingen(ctx) }, modifier = Modifier.size(if (gross) 44.dp else 36.dp)) {
+                    Icon(
+                        Icons.Default.Close, contentDescription = "Beenden", tint = Color.White,
+                        modifier = Modifier.size(if (gross) 22.dp else 18.dp)
                     )
                 }
-            } else if (n > 1) {
-                Slider(
-                    value = Sprecher.index.toFloat().coerceIn(0f, (n - 1).toFloat()),
-                    onValueChange = {
-                        Sprecher.folgen = false
-                        if (Sprecher.spricht) {
-                            warAktiv = true
-                            Sprecher.pause()
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = gross,
+                enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(280)) +
+                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(280, delayMillis = 60)),
+                exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(240)) +
+                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160))
+            ) {
+                Column {
+                    val hw = Sprecher.hinweis
+                    if (hw != null && Sprecher.modus == Modus.GERAET) {
+                        Text(
+                            hw, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 2.dp)
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { Sprecher.zurueck(ctx) }) {
+                            Text(if (video) "⏪ 10" else "⏮", fontSize = if (video) 16.sp else 22.sp, color = Color.White)
                         }
-                        Sprecher.index = it.roundToInt()
-                    },
-                    onValueChangeFinished = {
-                        if (warAktiv) {
-                            warAktiv = false
-                            Sprecher.weiter(ctx)
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(akzent)
+                                .clickable { if (Sprecher.spricht) Sprecher.pause() else Sprecher.weiter(ctx) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            WiedergabeSymbol(Sprecher.spricht, MaterialTheme.colorScheme.onPrimary)
                         }
-                    },
-                    valueRange = 0f..(n - 1).toFloat(),
-                    steps = (n - 2).coerceIn(0, 200),
-                    colors = farben,
-                    modifier = Modifier.height(28.dp)
+                        TextButton(onClick = { Sprecher.vor(ctx) }) {
+                            Text(if (video) "10 ⏩" else "⏭", fontSize = if (video) 16.sp else 22.sp, color = Color.White)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            when {
+                                Sprecher.laedt && video -> "Lädt …"
+                                Sprecher.laedt -> "Stimme wird erzeugt …"
+                                video -> Sprecher.zeit(ziehMs?.toLong() ?: Sprecher.posMs) + " / " + Sprecher.zeit(Sprecher.dauerMs)
+                                else -> "${Sprecher.index + 1}/$n"
+                            },
+                            style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f)
+                        )
+                        TextButton(onClick = { Sprecher.tempoSetzen(ctx, Sprecher.naechstesTempo()) }) {
+                            Text(tempoText(Einst.tempo), color = Color.White)
+                        }
+                    }
+                    val farben = SliderDefaults.colors(
+                        thumbColor = akzent,
+                        activeTrackColor = akzent,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+                        activeTickColor = Color.Transparent,
+                        inactiveTickColor = Color.Transparent
+                    )
+                    if (video) {
+                        val dauer = Sprecher.dauerMs.toFloat()
+                        if (dauer > 0f) {
+                            Slider(
+                                value = (ziehMs ?: Sprecher.posMs.toFloat()).coerceIn(0f, dauer),
+                                onValueChange = { ziehMs = it },
+                                onValueChangeFinished = {
+                                    ziehMs?.let { Sprecher.suche(it.toLong()) }
+                                    ziehMs = null
+                                },
+                                valueRange = 0f..dauer,
+                                colors = farben,
+                                modifier = Modifier.height(28.dp)
+                            )
+                        }
+                    } else if (n > 1) {
+                        Slider(
+                            value = Sprecher.index.toFloat().coerceIn(0f, (n - 1).toFloat()),
+                            onValueChange = {
+                                Sprecher.folgen = false
+                                if (Sprecher.spricht) {
+                                    warAktiv = true
+                                    Sprecher.pause()
+                                }
+                                Sprecher.index = it.roundToInt()
+                            },
+                            onValueChangeFinished = {
+                                if (warAktiv) {
+                                    warAktiv = false
+                                    Sprecher.weiter(ctx)
+                                }
+                            },
+                            valueRange = 0f..(n - 1).toFloat(),
+                            steps = (n - 2).coerceIn(0, 200),
+                            colors = farben,
+                            modifier = Modifier.height(28.dp)
+                        )
+                    }
+                }
+            }
+            // Mini-Leiste: hauchdünner Fortschrittsstrich
+            if (!gross) {
+                val anteil by androidx.compose.animation.core.animateFloatAsState(
+                    if (n > 0) (Sprecher.index + 1f) / n else 0f, androidx.compose.animation.core.tween(400), label = "fortschritt"
                 )
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 6.dp, end = 6.dp, bottom = 5.dp, top = 1.dp)
+                        .height(2.dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(Color.White.copy(alpha = 0.18f))
+                ) {
+                    Box(Modifier.fillMaxWidth(anteil).height(2.dp).background(akzent))
+                }
             }
         }
     }
@@ -12921,6 +13529,25 @@ fun VorleseKnopf(
         Text(if (laeuft) "⏸" else "▶", color = farbe, fontSize = 20.sp)
     }
 }
+
+/** Weicher Ausblend-Verlauf an den Rändern einer waagerechten Liste – zeigt, dass es dort weitergeht. */
+fun Modifier.randVerlauf(state: androidx.compose.foundation.lazy.LazyListState, breite: Dp = 28.dp): Modifier = this
+    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        val b = breite.toPx()
+        if (state.canScrollBackward) drawRect(
+            androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), startX = 0f, endX = b),
+            size = androidx.compose.ui.geometry.Size(b, size.height),
+            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+        )
+        if (state.canScrollForward) drawRect(
+            androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), startX = size.width - b, endX = size.width),
+            topLeft = androidx.compose.ui.geometry.Offset(size.width - b, 0f),
+            size = androidx.compose.ui.geometry.Size(b, size.height),
+            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+        )
+    }
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Themen.kt")"
@@ -16110,6 +16737,8 @@ val HILFE = listOf(
     "Reiter „Scans“" to listOf(
         "📷 Scannen: Kamera oder Galerie (auch mehrere Seiten). Oder in jeder App ein Bild teilen → „AI Snip“ (derselbe Eintrag wie für Links – kein zusätzliches Symbol). App-Symbol lange drücken → „Scannen“ öffnet direkt die Kamera.",
         "✂ Zuschneiden: AI Snip sucht den Artikel im Foto automatisch (Überschrift + zugehörige Spalte, ohne Menüs und Werbung). Ecken ziehen – eine Lupe hilft beim genauen Setzen; schräg gezogene Ecken werden gerade entzerrt. ✨ Auto · ⟳ Drehen · ⬚ Ganzes Bild · ☀ Lesbar (mehr Kontrast für Papierfotos – sofort in der Vorschau sichtbar). Bei Magazin, Buch und Dokument schneidet Auto eng am Text zu; ein Typwechsel setzt den Zuschnitt neu.",
+        "Mehrere Seiten: „📷 ➕ Seite“ unten neben „Übernehmen“ (Kamera, Serie oder Galerie). Die Seitenleiste springt zur aktuellen Seite; ein Vorschaubild lange drücken = nach vorne, nach hinten oder entfernen.",
+        "📚 Serie (Scans → 📷 → Serie, oder ➕ Seite → Serie): Die Kamera bleibt offen. Nach jedem Foto zeigt AI Snip 2 Sekunden den automatischen Zuschnitt, dann geht es gleich weiter. ↶ Nochmal verwirft das Foto, 🔦 Licht, „⫿ Doppelseiten teilen“ bei Buch und Magazin. Drehen, Teilen und Rahmen laufen schon beim Fotografieren – „✓ Fertig“ ist sofort im Zuschnitt.",
         "Typ oben wählen: 📰 Artikel oder 📄 Dokument (Brief, Rechnung, Bescheid) – AI Snip schlägt ihn selbst vor. Mehrere Seiten: ➕ Seite, ◀ ▶ zum Umsortieren, 🗑 zum Entfernen.",
         "Die Texterkennung läuft auf dem Handy (Google ML Kit) – das Foto verlässt das Handy nicht, nur der erkannte Text geht an die KI.",
         "Artikel: Zusammenfassung wie im Feed. „🔎 Artikel im Netz suchen“ sucht über Google News (kostenlos) und zeigt bis zu 3 Funde als aufklappbare Unterkarten – aufgeklappt wie ein Artikel aus dem Feed, mit „⚖ Vergleichen“ (Foto gegen Online-Fassung). Findet Google News nichts, sucht die KI im Web.",
@@ -16142,7 +16771,8 @@ val HILFE = listOf(
     ),
     "Vorlesen" to listOf(
         "„🔊 Vorlesen“ nutzt die Sprachausgabe deines Handys – kostenlos. Der gelesene Satz ist farbig markiert, der Text scrollt mit.",
-        "Die dunkle Vorlese-Leiste ist unten angeheftet: ⏮ / ⏭ = Satz zurück/vor, ⏸ / ▶ = Pause/Weiter, Schieberegler = beliebige Stelle, Tempo 0,75× bis 2×, ✕ = beenden.",
+        "Die dunkle Vorlese-Leiste ist unten angeheftet – normal als schmale Mini-Leiste (Titel, ⏸, ✕, dünner Fortschrittsstrich). Nach oben wischen oder den Titel antippen klappt sie auf: ⏮ / ⏭ = Satz zurück/vor, ⏸ / ▶ = Pause/Weiter, Schieberegler = beliebige Stelle, Tempo 0,75× bis 2×. Nach unten wischen = wieder schmal. Die Wahl wird gemerkt.",
+        "Beim Scannen ist die Leiste ausgeblendet, das Vorlesen läuft weiter: oben „🔊 ⏸“ antippen = Pause/Weiter, lange drücken = Leiste zurückholen.",
         "Scrollst du selbst oder ziehst den Regler, pausiert das Mitscrollen. „↧ Zur Stelle“ springt zurück zum gelesenen Satz.",
         "Ein Tipp auf einen Satz im Text liest ab dort vor.",
         "Im Hintergrund und auf dem Sperrbildschirm steuerst du über den Medien-Player in den Benachrichtigungen – auch per Kopfhörer-Taste. Kopfhörer abziehen pausiert.",
@@ -16403,6 +17033,13 @@ fun HilfeScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState())
     Seite("Hilfe", onBack, scroll, knopf = pfeil) {
         Box(Modifier.height(0.dp).onGloballyPositioned { anker = it })
         Text("So nutzt du AI Snip", style = MaterialTheme.typography.titleLarge)
+        // Ganz oben: Einrichtung (auch Sprache, News, Play Protect) ohne Scrollen erreichbar
+        androidx.compose.material3.FilledTonalButton(
+            onClick = { Einst.einrichtungFertig = false },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("🧭 Einrichtung erneut starten · 🌐 Sprache")
+        }
 
         // ---- Suche ----
         OutlinedTextField(
@@ -16477,10 +17114,6 @@ fun HilfeScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState())
                     )
                 }
             }
-        }
-
-        androidx.compose.material3.OutlinedButton(onClick = { Einst.einrichtungFertig = false }) {
-            Text("🧭 Einrichtung erneut starten")
         }
 
         // ---- Inhalt ----
@@ -18144,6 +18777,8 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiScan.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiScan.kt' <<'AISNIP_EOF'
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.mishkarockheart.aisnip
 
 import android.content.Context
@@ -18244,6 +18879,10 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.combinedClickable
+import androidx.core.content.ContextCompat
 
 private val SCAN_DATUM = SimpleDateFormat("dd.MM.yy HH:mm", Locale.GERMANY)
 
@@ -18277,16 +18916,30 @@ fun rememberScanStarter(weiter: () -> Unit, abbruch: () -> Unit = {}): ScanStart
             weiter()
         } else abbruch()
     }
+    fun kameraStarten() {
+        try {
+            val f = File(ScanWerk.eingangOrdner(ctx), "kamera_${System.currentTimeMillis()}.jpg")
+            kameraDatei = f
+            kamera.launch(FileProvider.getUriForFile(ctx, "com.mishkarockheart.aisnip.dateien", f))
+        } catch (e: Exception) {
+            DevLog.log("E720", "Kamera nicht verfügbar", e)
+            Toast.makeText(ctx, "E720: Kamera nicht verfügbar", Toast.LENGTH_SHORT).show()
+        }
+    }
+    // Seit AI Snip die Kamera-Erlaubnis kennt (Serienmodus), verlangt Android sie auch für die Kamera-App
+    val erlaubnis = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) kameraStarten() else {
+            Toast.makeText(ctx, "Ohne Kamera-Erlaubnis geht nur die Galerie", Toast.LENGTH_LONG).show()
+            abbruch()
+        }
+    }
     return remember {
         ScanStarter(
             kamera = {
-                try {
-                    val f = File(ScanWerk.eingangOrdner(ctx), "kamera_${System.currentTimeMillis()}.jpg")
-                    kameraDatei = f
-                    kamera.launch(FileProvider.getUriForFile(ctx, "com.mishkarockheart.aisnip.dateien", f))
-                } catch (e: Exception) {
-                    DevLog.log("E720", "Kamera nicht verfügbar", e)
-                    Toast.makeText(ctx, "E720: Kamera nicht verfügbar", Toast.LENGTH_SHORT).show()
+                if (ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    kameraStarten()
+                } else {
+                    erlaubnis.launch(android.Manifest.permission.CAMERA)
                 }
             },
             galerie = { galerie.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
@@ -18392,6 +19045,7 @@ fun ScansScreen(
                 )
                 DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
                     DropdownMenuItem(text = { Text("📷  Kamera") }, onClick = { menue = false; starter.kamera() })
+                    DropdownMenuItem(text = { Text("📚  Serie – viele Seiten am Stück") }, onClick = { menue = false; ScanWerk.serieStart = true; oeffne("scannen") })
                     DropdownMenuItem(text = { Text("🖼  Galerie (auch mehrere Seiten)") }, onClick = { menue = false; starter.galerie() })
                     DropdownMenuItem(text = { Text("🌍  Übersetzer (Text eintippen)") }, onClick = { menue = false; oeffne("uebersetzer") })
                 }
@@ -18502,6 +19156,12 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
     }
     var sucht by remember { mutableStateOf(false) }
     var hinzu by remember { mutableStateOf(false) }
+    // 📚 Serienmodus: eigene Kamera liegt über dem Zuschnitt; neue Fotos landen wieder hier
+    var serieOffen by remember { mutableStateOf(ScanWerk.serieStart.also { ScanWerk.serieStart = false }) }
+    fun serie() {
+        ScanWerk.serienTyp = if (typGewaehlt) typ else ""
+        serieOffen = true
+    }
     val starter = rememberScanStarter(weiter = {})
 
     suspend fun auto(s: ScanSeite, ersteSeite: Boolean, autoDrehen: Boolean = true) {
@@ -18527,6 +19187,19 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
     LaunchedEffect(ScanWerk.eingang) {
         val neu = ScanWerk.eingang.filter { p -> seiten.none { it.first == p || it.first.startsWith("$p#") } }
         for (p in neu) {
+            // Schon in der Serie vorbereitet? Dann sofort übernehmen (gedreht, geteilt, Rahmen gesetzt)
+            val v = ScanWerk.vorarbeit.remove(p)
+            if (!v.isNullOrEmpty()) {
+                val erste = seiten.isEmpty()
+                v.forEach { t ->
+                    val s = ScanSeite(t.bild)
+                    s.ecken = t.ecken
+                    seiten.add((p + t.suffix) to s)
+                }
+                aktiv = seiten.lastIndex
+                if (erste && !typGewaehlt) typ = v.first().typ
+                continue
+            }
             val b = withContext(Dispatchers.IO) { ScanWerk.laden(p) } ?: continue
             val s = ScanSeite(b)
             seiten.add(p to s)
@@ -18542,6 +19215,7 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                 ScanWerk.eingang = emptyList()
                 ScanWerk.ziel = 0L
                 ScanWerk.zielTyp = ""
+                ScanWerk.vorarbeit.clear()
             }
         }
     }
@@ -18575,17 +19249,26 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
+                    VorleseChip()
                 }
-                // Typ
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                // Typ – scrollt zum gewählten Typ, weicher Verlauf zeigt: da kommt noch mehr
+                val typen = listOf(
+                    "artikel" to "📰 Artikel", "dokument" to "📄 Dokument", "buch" to "📖 Buch",
+                    "magazin" to "📘 Magazin", "comic" to "💬 Comic", "uebersetzen" to "🌍 Übersetzen"
+                )
+                val typLeiste = rememberLazyListState()
+                LaunchedEffect(typ) {
+                    val i = typen.indexOfFirst { it.first == typ }
+                    if (i >= 0) typLeiste.animateScrollToItem((i - 1).coerceAtLeast(0))
+                }
+                LazyRow(
+                    state = typLeiste,
+                    modifier = Modifier.fillMaxWidth().randVerlauf(typLeiste),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    listOf(
-                        "artikel" to "📰 Artikel", "dokument" to "📄 Dokument", "buch" to "📖 Buch",
-                        "magazin" to "📘 Magazin", "comic" to "💬 Comic", "uebersetzen" to "🌍 Übersetzen"
-                    ).forEach { (k, l) ->
+                    items(typen, key = { it.first }) { (k, l) ->
                         FilterChip(selected = typ == k, onClick = {
                             val artikelArt = { t: String -> t == "artikel" || t == "uebersetzen" }
                             val neuerRahmen = artikelArt(typ) != artikelArt(k)
@@ -18595,7 +19278,7 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                             if (neuerRahmen && s != null && !sucht) scope.launch { auto(s, false, autoDrehen = false) }
                         }, label = { Text(l) })
                     }
-                    if (!typGewaehlt && seiten.isNotEmpty()) Text("✨ Vorschlag", style = MaterialTheme.typography.labelSmall)
+                    if (!typGewaehlt && seiten.isNotEmpty()) item { Text("✨ Vorschlag", style = MaterialTheme.typography.labelSmall) }
                 }
                 // Übersetzen: Zielsprache (Handschrift und fremde Schriften liest die Bild-KI)
                 if (typ == "uebersetzen") {
@@ -18644,51 +19327,62 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                         }
                     }
                 }
-                // Seiten
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                // Seiten – kleiner, springt zur aktuellen Seite; lange drücken = Menü (verschieben, entfernen)
+                val seitenLeiste = rememberLazyListState()
+                LaunchedEffect(aktiv, seiten.size) {
+                    if (seiten.isNotEmpty()) seitenLeiste.animateScrollToItem((aktiv - 2).coerceAtLeast(0))
+                }
+                var seitenMenue by remember { mutableIntStateOf(-1) }
+                fun entfernen(i: Int) {
+                    val p = seiten.removeAt(i).first
+                    if (seiten.none { it.first.substringBefore('#') == p.substringBefore('#') }) ScanWerk.eingang = ScanWerk.eingang - p.substringBefore('#')
+                    aktiv = aktiv.coerceAtMost((seiten.size - 1).coerceAtLeast(0))
+                }
+                fun schieben(i: Int, nach: Int) {
+                    if (nach !in seiten.indices) return
+                    val x = seiten.removeAt(i)
+                    seiten.add(nach, x)
+                    aktiv = nach
+                }
+                if (seiten.size > 1) LazyRow(
+                    state = seitenLeiste,
+                    modifier = Modifier.fillMaxWidth().randVerlauf(seitenLeiste).padding(vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    seiten.forEachIndexed { i, (_, s) ->
+                    itemsIndexed(seiten, key = { _, p -> p.first }) { i, (_, s) ->
                         val bild = remember(s.bild, s.version) { s.bild.asImageBitmap() }
-                        Box(
-                            Modifier
-                                .size(52.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .then(if (i == aktiv) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp)) else Modifier)
-                                .clickable { aktiv = i }
-                        ) {
-                            androidx.compose.foundation.Image(bild, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                            Text(
-                                "${i + 1}", color = Color.White, style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.align(Alignment.BottomEnd).background(Color.Black.copy(alpha = 0.5f)).padding(horizontal = 4.dp)
-                            )
-                        }
-                    }
-                    Box {
-                        OutlinedButton(onClick = { hinzu = true }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("➕ Seite") }
-                        DropdownMenu(expanded = hinzu, onDismissRequest = { hinzu = false }) {
-                            DropdownMenuItem(text = { Text("📷  Kamera") }, onClick = { hinzu = false; starter.kamera() })
-                            DropdownMenuItem(text = { Text("🖼  Galerie") }, onClick = { hinzu = false; starter.galerie() })
-                        }
-                    }
-                    if (seiten.size > 1) {
-                        TextButton(onClick = {
-                            if (aktiv > 0) {
-                                val x = seiten.removeAt(aktiv); seiten.add(aktiv - 1, x); aktiv--
+                        val gross by androidx.compose.animation.core.animateDpAsState(if (i == aktiv) 50.dp else 42.dp, tween(220), label = "seite")
+                        Box(Modifier.animateItem()) {
+                            Box(
+                                Modifier
+                                    .size(gross)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .then(if (i == aktiv) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(9.dp)) else Modifier)
+                                    .combinedClickable(onClick = { aktiv = i }, onLongClick = { aktiv = i; seitenMenue = i })
+                            ) {
+                                androidx.compose.foundation.Image(bild, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                Text(
+                                    "${i + 1}", color = Color.White, style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.align(Alignment.BottomEnd).background(Color.Black.copy(alpha = 0.5f)).padding(horizontal = 4.dp)
+                                )
                             }
-                        }, enabled = aktiv > 0) { Text("◀") }
-                        TextButton(onClick = {
-                            if (aktiv < seiten.lastIndex) {
-                                val x = seiten.removeAt(aktiv); seiten.add(aktiv + 1, x); aktiv++
+                            DropdownMenu(expanded = seitenMenue == i, onDismissRequest = { seitenMenue = -1 }) {
+                                DropdownMenuItem(
+                                    text = { Text("◀  Nach vorne") }, enabled = i > 0,
+                                    onClick = { seitenMenue = -1; schieben(i, i - 1) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Nach hinten  ▶") }, enabled = i < seiten.lastIndex,
+                                    onClick = { seitenMenue = -1; schieben(i, i + 1) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("🗑  Entfernen", color = MaterialTheme.colorScheme.error) },
+                                    onClick = { seitenMenue = -1; entfernen(i) }
+                                )
                             }
-                        }, enabled = aktiv < seiten.lastIndex) { Text("▶") }
-                        TextButton(onClick = {
-                            val p = seiten.removeAt(aktiv).first
-                            if (seiten.none { it.first.substringBefore('#') == p.substringBefore('#') }) ScanWerk.eingang = ScanWerk.eingang - p.substringBefore('#')
-                            aktiv = aktiv.coerceAtMost((seiten.size - 1).coerceAtLeast(0))
-                        }) { Text("🗑") }
+                        }
                     }
                 }
                 // Editor
@@ -18703,6 +19397,7 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                                 Button(onClick = { starter.kamera() }) { Text("📷 Kamera") }
                                 FilledTonalButton(onClick = { starter.galerie() }) { Text("🖼 Galerie") }
                             }
+                            TextButton(onClick = { serie() }) { Text("📚 Serie – viele Seiten am Stück") }
                         }
                     }
                 }
@@ -18739,9 +19434,28 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                         }
                         LeistenKnopf("☀", if (s.kontrast) "Lesbar ✓" else "Lesbar", hervor = s.kontrast) { s.kontrast = !s.kontrast }
                     }
-                    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // ➕ Seite: immer sichtbar, egal wie viele Seiten es sind
+                        Box(Modifier.weight(1f)) {
+                            OutlinedButton(
+                                onClick = { hinzu = true }, modifier = Modifier.fillMaxWidth().height(52.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) { Text("📷 ➕ Seite", maxLines = 1) }
+                            DropdownMenu(expanded = hinzu, onDismissRequest = { hinzu = false }) {
+                                DropdownMenuItem(text = { Text("📷  Kamera") }, onClick = { hinzu = false; starter.kamera() })
+                                DropdownMenuItem(text = { Text("📚  Serie – Kamera bleibt offen") }, onClick = { hinzu = false; serie() })
+                                DropdownMenuItem(text = { Text("🖼  Galerie") }, onClick = { hinzu = false; starter.galerie() })
+                            }
+                        }
                         if (aktiv < seiten.lastIndex) {
-                            OutlinedButton(onClick = { aktiv++ }, modifier = Modifier.weight(1f).height(52.dp)) { Text("Weiter ▶") }
+                            OutlinedButton(
+                                onClick = { aktiv++ }, modifier = Modifier.size(52.dp),
+                                contentPadding = PaddingValues(0.dp)
+                            ) { Text("▶") }
                         }
                         Button(
                             onClick = {
@@ -18751,8 +19465,9 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                                 )
                             },
                             enabled = !ScanWerk.laeuft && !sucht,
-                            modifier = Modifier.weight(1.4f).height(52.dp)
-                        ) { Text(if (seiten.size > 1) "✓ ${seiten.size} Seiten übernehmen" else "✓ Übernehmen", maxLines = 1) }
+                            modifier = Modifier.weight(1.5f).height(52.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp)
+                        ) { Text(if (seiten.size > 1) "✓ ${seiten.size} übernehmen" else "✓ Übernehmen", maxLines = 1) }
                     }
                 }
                 ScanWerk.fehler?.let { f ->
@@ -18781,6 +19496,21 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                         }
                     }
                 }
+            }
+            // 📚 Serien-Kamera
+            androidx.compose.animation.AnimatedVisibility(
+                visible = serieOffen,
+                enter = androidx.compose.animation.fadeIn(tween(250)) + androidx.compose.animation.scaleIn(tween(250), initialScale = 0.96f),
+                exit = androidx.compose.animation.fadeOut(tween(250)) + androidx.compose.animation.scaleOut(tween(250), targetScale = 0.96f)
+            ) {
+                SerienKamera(
+                    typ = if (typGewaehlt) typ else "",
+                    fertig = { fotos ->
+                        serieOffen = false
+                        if (fotos.isNotEmpty()) ScanWerk.eingang = ScanWerk.eingang + fotos.filter { it !in ScanWerk.eingang }
+                        else if (seiten.isEmpty()) onBack()
+                    }
+                )
             }
         }
     }
@@ -19361,6 +20091,13 @@ fun SammlungAnsicht(id: Long, onBack: () -> Unit, oeffne: (String) -> Unit, zeig
             }
             DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
                 DropdownMenuItem(text = { Text("📷  Kamera") }, onClick = { menue = false; starter.kamera() })
+                DropdownMenuItem(text = { Text("📚  Serie – viele Seiten am Stück") }, onClick = {
+                    menue = false
+                    ScanWerk.ziel = id
+                    ScanWerk.zielTyp = b.typ
+                    ScanWerk.serieStart = true
+                    oeffne("scannen")
+                })
                 DropdownMenuItem(text = { Text("🖼  Galerie") }, onClick = { menue = false; starter.galerie() })
             }
         }
