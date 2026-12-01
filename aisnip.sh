@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.5 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.6 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,6 +8,15 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.6 – Scans, Fotos & schlanke Antwortleiste
+
+- 📷 **Neuer Reiter „Scans“:** Zeitungsartikel, Screenshots oder Briefe fotografieren – AI Snip erkennt den Text auf dem Handy (ML Kit) und fasst ihn zusammen. Auch über „Teilen → AI Snip“ (kein zusätzliches Symbol) und per App-Symbol lange drücken → „Scannen“.
+- ✂ **Zuschneiden mit Auto-Erkennung:** Der Artikel wird im Foto gefunden (ohne Menüs, Werbung, Nachbarartikel). Ecken mit Lupe ziehen, schräge Fotos werden entzerrt, ☀ macht Papierfotos lesbarer. Mehrere Seiten möglich.
+- 📰 **Artikel oder 📄 Dokument:** Artikel wie im Feed – mit „🔎 Im Netz suchen“ (Google News, aufklappbare Unterkarten, ⚖ Vergleich Foto ↔ online). Dokumente: das Wichtigste, Fristen direkt in den Kalender.
+- 🖼 **Collage & Galerie:** Mehrere Fotos im Artikel erscheinen als Collage; Kachel antippen macht sie groß. 🔍 öffnet die Vollbild-Galerie mit Bilderleiste, Zoom und Doppeltipp für Vollbild allein. Einstellung „Artikelfotos“ (Standard: nur im WLAN).
+- 📸 **Feed-Bilder:** Fehlt ein Titelbild, nimmt der Feed das erste passende Foto aus dem Artikeltext.
+- 💬 **Schlanke Antwortleiste:** Nur noch Feld (✨ Vorschläge darin) und eine Knopfreihe – die Knöpfe gleiten beim Hochscrollen und bei offener Tastatur weg. Deutlich mehr Platz für den Chat.
+
 ## Neu in AI Snip 3.5
 
 - 🔁 **Keine Wiederholungen mehr:** Neue Zusammenfassungen nennen jede Aussage nur einmal – oben die Kernaussage (bei Überblicken nur die Themen), dann nur Neues, am Ende eine Einordnung statt Wiederholung. Der Stil „Gemischt“ hängt keine doppelten Kernpunkte mehr an.
@@ -114,7 +123,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.5
+3.6
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -187,6 +196,8 @@ dependencies {
     implementation("androidx.media:media:1.7.0")
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
+    // 3.6: Texterkennung auf dem Handy (Modell kommt über die Google-Play-Dienste – App bleibt klein)
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
     implementation("androidx.emoji2:emoji2-emojipicker:1.5.0")
 }
 AISNIP_EOF
@@ -245,6 +256,9 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <activity
@@ -260,6 +274,12 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.PROCESS_TEXT" />
@@ -267,6 +287,11 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- Texterkennung: Modell gleich bei der Installation über die Play-Dienste laden -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="ocr" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -955,6 +980,54 @@ object Ai {
         val titel = "Überblick " + SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date())
         db.verlaufSpeichere(sha("tg|" + System.currentTimeMillis()), "", titel, "${liste.size} gemerkte Artikel", r.text)
         r.copy(anzahl = liste.size, anbieter = r.anbieter.ifBlank { letzter?.anbieter ?: "" })
+    }
+
+    /** Ergebnis einer Scan-Auswertung. */
+    data class ScanAuswertung(val typ: String, val titel: String, val quelle: String, val datum: String, val fristen: List<String>, val zf: String)
+
+    /**
+     * Wertet per Texterkennung gelesenen Text aus: erkennt Artikel oder Dokument, Titel, Quelle, Datum (und Fristen)
+     * und schreibt die Zusammenfassung. [typ]: artikel | dokument (vom Nutzer gewählt bzw. vorgeschlagen).
+     */
+    suspend fun scanAuswerten(text: String, typ: String): ScanAuswertung = withContext(Dispatchers.IO) {
+        val art = if (typ == "dokument")
+            "Es handelt sich vermutlich um ein Dokument (Brief, Rechnung, Bescheid o. Ä.). Zusammenfassung: '## Auf einen Blick' " +
+                "(ein Satz: wer will was), '## Was zu tun ist' (Stichpunkte – Fristen, Beträge und Aktenzeichen **fett**), " +
+                "'## Details' (nur Wichtiges, kurz). Kein Fazit."
+        else
+            "Es handelt sich vermutlich um einen Artikel (Zeitung, Magazin, Website). " + Einst.artikelProfil().anweisung +
+                " Formatiere mit Markdown: '## Auf einen Blick' mit genau einem Satz Kernaussage, danach 1–3 Abschnitte mit " +
+                "'## Zwischenüberschrift' und kurzen Absätzen, zum Schluss '## Fazit' mit einem Satz Einordnung. Wichtiges **fett**." + KEINE_WDH
+        val system = "Du bekommst Text, der per Texterkennung von Fotos gelesen wurde – er kann Lesefehler, getrennte Wörter " +
+            "oder Reste von Nachbarspalten enthalten; ignoriere offensichtliche Fremdteile (Werbung, Menüs). " +
+            "Antworte GENAU in diesem Format, ohne Einleitung:\n" +
+            "TYP: artikel oder dokument oder text\nTITEL: Überschrift (oder ein kurzer passender Titel)\n" +
+            "QUELLE: Zeitung/Website/Absender, wenn erkennbar, sonst leer\nDATUM: Datum, wenn erkennbar, sonst leer\n" +
+            "FRIST: JJJJ-MM-TT | was bis dahin zu tun ist (nur bei Dokumenten, je Frist eine Zeile, sonst weglassen)\n---\n" +
+            "danach die Zusammenfassung. " + art + sprachZeile()
+        val r = anfrage(system, text.take(14_000))
+        val roh = r.text.trim()
+        val teil = roh.indexOf("\n---")
+        val kopf = if (teil > 0) roh.substring(0, teil) else ""
+        val zf = (if (teil > 0) roh.substring(teil + 4) else roh).trim().removePrefix("-").trim()
+        fun feld(n: String) = Regex("^\\s*\\**$n\\**\\s*:\\s*(.*)$", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+            .find(kopf)?.groupValues?.get(1)?.trim()?.trim('*')?.trim() ?: ""
+        val erkannt = feld("TYP").lowercase()
+        val fristen = Regex("^\\s*FRIST\\s*:\\s*(.+)$", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)).findAll(kopf)
+            .map { it.groupValues[1].trim() }.filter { Regex("\\d{4}-\\d{2}-\\d{2}").containsMatchIn(it) }.toList()
+        ScanAuswertung(
+            typ = when {
+                erkannt.startsWith("dok") -> "dokument"
+                erkannt.startsWith("art") -> "artikel"
+                erkannt.isNotBlank() -> "text"
+                else -> typ
+            },
+            titel = feld("TITEL").ifBlank { text.lineSequence().firstOrNull { it.trim().length > 8 }?.trim()?.take(90) ?: "Scan" },
+            quelle = feld("QUELLE").takeIf { !it.equals("leer", true) && it != "-" } ?: "",
+            datum = feld("DATUM").takeIf { !it.equals("leer", true) && it != "-" } ?: "",
+            fristen = fristen,
+            zf = zf
+        )
     }
 
     /** Eine Zusammenfassung über alle Pakete – aus deren Überblicken gebaut (schnell und günstig). */
@@ -1899,8 +1972,13 @@ data class ArtikelText(
     val paywall: Boolean,
     val bild: String = "",
     /** Aus der Offline-Kopie (gemerkter Artikel), weil die Seite gerade nicht lädt. */
-    val offline: Boolean = false
+    val offline: Boolean = false,
+    /** Weitere Fotos aus dem Artikeltext (für Collage und Galerie). */
+    val fotos: List<Foto> = emptyList()
 )
+
+/** Foto aus einem Artikel mit optionaler Bildunterschrift. */
+data class Foto(val url: String, val text: String = "")
 
 object ArtikelLeser {
 
@@ -1922,6 +2000,65 @@ object ArtikelLeser {
         } catch (_: Exception) {
             null
         }
+    }
+
+    private val FOTO_WEG = Regex(
+        "logo|icon|favicon|avatar|sprite|pixel|tracking|spacer|blank|placeholder|platzhalter|emoji|badge|button|banner|" +
+            "/ads?/|[-_]ads?[-_.]|advert|werbung|newsletter|gravatar|author|autor|profil|social|share|facebook|twitter|whatsapp|" +
+            "instagram|youtube|loading|lazy\\.|1x1|transparent|\\.svg|\\.gif",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Aus „srcset“ die Variante nehmen, die am nächsten an ~1000 px Breite liegt (scharf, aber nicht riesig). */
+    private fun ausSrcset(srcset: String): String? {
+        val teile = srcset.split(",").mapNotNull { t ->
+            val p = t.trim().split(Regex("\\s+"))
+            val u = p.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val w = p.getOrNull(1)?.let { Regex("(\\d+)w").find(it)?.groupValues?.get(1)?.toIntOrNull() } ?: 800
+            u to w
+        }
+        return teile.minByOrNull { kotlin.math.abs(it.second - 1000) }?.first
+    }
+
+    /**
+     * Alle Fotos aus dem Artikeltext – auch nachgeladene (data-src, srcset). Logos, Icons, Werbung,
+     * Zählpixel und Mini-Bilder werden übersprungen. Bildunterschriften aus figcaption oder alt.
+     */
+    fun fotos(html: String, basis: String, max: Int = 12): List<Foto> {
+        var rumpf = html
+        // <header> bleibt: dort steht oft das Aufmacherfoto des Artikels (Logos fallen über FOTO_WEG raus)
+        for (tag in listOf("script", "style", "noscript", "footer", "nav", "aside", "form")) {
+            rumpf = rumpf.replace(Regex("<$tag[\\s>].*?</$tag>", OPT), " ")
+        }
+        val bereich = Regex("<article[\\s>].*?</article>", OPT).findAll(rumpf).maxByOrNull { it.value.length }?.value
+            ?: Regex("<main[\\s>].*?</main>", OPT).find(rumpf)?.value ?: rumpf
+        val out = LinkedHashMap<String, Foto>()
+        // Figuren zuerst (mit Bildunterschrift), dann lose Bilder
+        val figuren = Regex("<figure[\\s>].*?</figure>", OPT).findAll(bereich).map { it.value }.toList()
+        val stuecke = figuren + Regex("<img\\b[^>]*>", OPT).findAll(bereich.replace(Regex("<figure[\\s>].*?</figure>", OPT), " ")).map { it.value }
+        for (st in stuecke) {
+            val img = Regex("<img\\b[^>]*>", OPT).find(st)?.value ?: continue
+            fun attr(n: String) = Regex("\\s$n\\s*=\\s*[\"']([^\"']+)[\"']", OPT).find(img)?.groupValues?.get(1)?.replace("&amp;", "&")
+            val breite = attr("width")?.toIntOrNull()
+            val hoehe = attr("height")?.toIntOrNull()
+            if ((breite != null && breite < 200) || (hoehe != null && hoehe < 120)) continue
+            val quelleSrcset = Regex("<source\\b[^>]*srcset=[\"']([^\"']+)[\"']", OPT).find(st)?.groupValues?.get(1)
+            val roh = attr("data-src") ?: attr("data-lazy-src") ?: attr("data-original") ?: attr("data-srcset")?.let { ausSrcset(it) }
+                ?: attr("srcset")?.let { ausSrcset(it) } ?: quelleSrcset?.let { ausSrcset(it) } ?: attr("src") ?: continue
+            if (roh.startsWith("data:")) continue
+            val url = try {
+                java.net.URL(java.net.URL(basis), roh.trim()).toString()
+            } catch (_: Exception) {
+                continue
+            }
+            if (!url.startsWith("http") || FOTO_WEG.containsMatchIn(url)) continue
+            val unterschrift = Regex("<figcaption[^>]*>(.*?)</figcaption>", OPT).find(st)?.groupValues?.get(1)?.let { ohneHtml(it) }
+                ?: attr("alt") ?: ""
+            val schluessel = url.substringBefore('?').substringAfterLast('/').replace(Regex("[-_]?\\d{2,4}x\\d{2,4}"), "").lowercase()
+            if (!out.containsKey(schluessel)) out[schluessel] = Foto(url, unterschrift.take(300))
+            if (out.size >= max) break
+        }
+        return out.values.toList()
     }
 
     fun host(url: String): String = try {
@@ -2021,7 +2158,13 @@ object ArtikelLeser {
                 else "Kein Artikeltext gefunden. Tipp: Text im Browser markieren und „AI Snip“ wählen."
             )
         }
-        return ArtikelText(ohneHtml(titel), host(endUrl), endUrl, text.take(20_000), paywall, ogBild(html, endUrl) ?: "")
+        val fotos = try {
+            fotos(html, endUrl)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val titelbild = ogBild(html, endUrl) ?: fotos.firstOrNull()?.url ?: ""
+        return ArtikelText(ohneHtml(titel), host(endUrl), endUrl, text.take(20_000), paywall, titelbild, fotos = fotos)
     }
 }
 AISNIP_EOF
@@ -3689,6 +3832,27 @@ data class AppEintrag(val pkg: String, val label: String, val enabled: Boolean)
 
 data class VerlaufEintrag(val id: Long, val url: String, val titel: String, val quelle: String, val text: String, val ts: Long)
 
+private const val SCAN_TABELLE = "CREATE TABLE IF NOT EXISTS scan(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, typ TEXT, " +
+    "titel TEXT, quelle TEXT, datum TEXT, text TEXT, zf TEXT, fotos TEXT, funde TEXT, fristen TEXT)"
+
+/** Online-Fund zu einem Scan (Google News). */
+data class ScanFund(val titel: String, val link: String, val quelle: String, val ts: Long)
+
+/** Ein Scan: Fotos (lokale Dateien), erkannter Text und Auswertung. typ = artikel | dokument | text */
+data class Scan(
+    val id: Long,
+    val ts: Long,
+    val typ: String,
+    val titel: String,
+    val quelle: String,
+    val datum: String,
+    val text: String,
+    val zf: String,
+    val fotos: List<String>,
+    val funde: List<ScanFund>,
+    val fristen: List<String>
+)
+
 /** Ein Artikel in einem Überblick-Paket (mit eigener Kurz-Zusammenfassung). */
 data class PaketArtikel(val url: String, val titel: String, val quelle: String, val bild: String, val zf: String)
 
@@ -3758,7 +3922,7 @@ object Bekannt {
 fun sha(s: String): String =
     MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 11) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 12) {
 
     companion object {
         @Volatile
@@ -3838,6 +4002,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
                 }
             }
         }
+        if (oldVersion < 12) {
+            // 3.6: Scans (Foto → Artikel/Dokument)
+            db.execSQL(SCAN_TABELLE)
+        }
         if (oldVersion < 11) {
             // 3.5: „schon einmal gemerkt“ (gelbes Herz)
             db.execSQL("CREATE TABLE IF NOT EXISTS merkalt(url TEXT PRIMARY KEY)")
@@ -3861,6 +4029,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
     }
 
     private fun tabellenV2(db: SQLiteDatabase) {
+        db.execSQL(SCAN_TABELLE)
         db.execSQL("CREATE TABLE IF NOT EXISTS merkalt(url TEXT PRIMARY KEY)")
         db.execSQL("CREATE TABLE IF NOT EXISTS paket(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, text TEXT, artikel TEXT)")
         db.execSQL("CREATE TABLE IF NOT EXISTS verlauf(id INTEGER PRIMARY KEY AUTOINCREMENT, schluessel TEXT UNIQUE, url TEXT, titel TEXT, quelle TEXT, text TEXT, ts INTEGER)")
@@ -4136,6 +4305,71 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
 
     fun merklisteLeeren() {
         writableDatabase.delete("merk", "IFNULL(paket, 0) = 0", null)
+        Live.rev++
+    }
+
+    // ---------- Scans ----------
+    private fun fundeJson(f: List<ScanFund>): String {
+        val arr = org.json.JSONArray()
+        f.forEach { arr.put(org.json.JSONObject().put("titel", it.titel).put("link", it.link).put("quelle", it.quelle).put("ts", it.ts)) }
+        return arr.toString()
+    }
+
+    fun scanSpeichern(s: Scan): Long {
+        val cv = ContentValues().apply {
+            put("ts", s.ts); put("typ", s.typ); put("titel", s.titel); put("quelle", s.quelle); put("datum", s.datum)
+            put("text", s.text); put("zf", s.zf)
+            put("fotos", org.json.JSONArray(s.fotos).toString())
+            put("funde", fundeJson(s.funde))
+            put("fristen", org.json.JSONArray(s.fristen).toString())
+        }
+        val id = writableDatabase.insert("scan", null, cv)
+        Live.rev++
+        return id
+    }
+
+    private fun scanAus(c: android.database.Cursor): Scan {
+        fun liste(j: String?): List<String> = try {
+            val a = org.json.JSONArray(j ?: "[]")
+            (0 until a.length()).map { a.getString(it) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val funde = try {
+            val a = org.json.JSONArray(c.getString(9) ?: "[]")
+            (0 until a.length()).map {
+                val o = a.getJSONObject(it)
+                ScanFund(o.optString("titel"), o.optString("link"), o.optString("quelle"), o.optLong("ts"))
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return Scan(
+            c.getLong(0), c.getLong(1), c.getString(2) ?: "text", c.getString(3) ?: "", c.getString(4) ?: "", c.getString(5) ?: "",
+            c.getString(6) ?: "", c.getString(7) ?: "", liste(c.getString(8)), funde, liste(c.getString(10))
+        )
+    }
+
+    fun scans(): List<Scan> {
+        val out = mutableListOf<Scan>()
+        readableDatabase.rawQuery("SELECT id, ts, typ, titel, quelle, datum, text, zf, fotos, funde, fristen FROM scan ORDER BY ts DESC", null)
+            .use { c -> while (c.moveToNext()) out += scanAus(c) }
+        return out
+    }
+
+    fun scan(id: Long): Scan? =
+        readableDatabase.rawQuery("SELECT id, ts, typ, titel, quelle, datum, text, zf, fotos, funde, fristen FROM scan WHERE id = ?", arrayOf(id.toString()))
+            .use { c -> if (c.moveToFirst()) scanAus(c) else null }
+
+    fun setScanFunde(id: Long, f: List<ScanFund>) {
+        writableDatabase.update("scan", ContentValues().apply { put("funde", fundeJson(f)) }, "id = ?", arrayOf(id.toString()))
+        Live.rev++
+    }
+
+    /** Scan löschen – die Fotodateien gleich mit. */
+    fun scanLoeschen(id: Long) {
+        scan(id)?.fotos?.forEach { try { java.io.File(it).delete() } catch (_: Exception) { } }
+        writableDatabase.delete("scan", "id = ?", arrayOf(id.toString()))
         Live.rev++
     }
 
@@ -4717,6 +4951,8 @@ object Einst {
     var videoQualiMobil by IntP("video_quali_mobil", 480)
     // 3.5: beim Vorlesen „Auf einen Blick“ auslassen (für ältere Zusammenfassungen mit Doppelungen)
     var blickUeberspringen by BoolP("blick_ueberspringen", false)
+    // 3.6: Fotos im Artikel (Collage/Galerie): immer, wlan, aus
+    var artikelFotos by StrP("artikel_fotos", "wlan")
 
     // 2.7: Bezahlartikel nicht aufnehmen
     var ohneBezahl by BoolP("ohne_bezahl", false)
@@ -5810,7 +6046,10 @@ object Feeds {
                         // Seitenkopf verrät Bezahlartikel („isAccessibleForFree: false“)
                         if (Bezahl.imSeitenkopf(it)) Bezahl.gefunden(link, ausblenden = true)
                         if (Bezahl.istVideoSeite(it)) Db.get(App.ctx).setVideo(link)
-                        ArtikelLeser.ogBild(it, link) ?: ""
+                        ArtikelLeser.ogBild(it, link)
+                            // Kein Titelbild: erstes passendes Foto aus dem Artikeltext (etwas mehr von der Seite lesen)
+                            ?: Net.kopf(link, 400_000)?.let { lang -> ArtikelLeser.fotos(lang, link, 1).firstOrNull()?.url }
+                            ?: ""
                     }
                 }
             }
@@ -5863,6 +6102,380 @@ object Feeds {
         }
         return ersatz
     }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Fotos.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Fotos.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+
+/** Darf der Artikel seine Fotos laden? (Einstellung „Artikelfotos“: immer · nur WLAN · aus) */
+fun artikelFotosErlaubt(ctx: Context): Boolean = when (Einst.artikelFotos) {
+    "aus" -> false
+    "wlan" -> imWlan(ctx)
+    else -> true
+}
+
+/** Titelbild + Fotos aus dem Text, ohne Doppelte. */
+fun alleFotos(titelbild: String, fotos: List<Foto>): List<Foto> {
+    val liste = mutableListOf<Foto>()
+    if (titelbild.startsWith("http") || titelbild.startsWith("file:")) liste += Foto(titelbild)
+    fun stamm(u: String) = u.substringBefore('?').substringAfterLast('/').replace(Regex("[-_]?\\d{2,4}x\\d{2,4}"), "").lowercase()
+    fotos.forEach { f -> if (liste.none { stamm(it.url) == stamm(f.url) }) liste += f }
+    return liste
+}
+
+/**
+ * Fotos im Artikel: großes Bild oben, darunter Kacheln für den schnellen Überblick.
+ * Kachel antippen → wird weich zum großen Bild. Lupe → Vollbild-Galerie.
+ * Gibt es nur ein Foto (oder sind Fotos gerade nicht erlaubt), sieht es aus wie bisher.
+ */
+@Composable
+fun ArtikelFotos(
+    a: ArtikelText,
+    hoehe: Dp,
+    modifier: Modifier = Modifier,
+    ecken: Dp = 0.dp,
+    /** Eigene Fotos (Scans): immer zeigen, auch ein einzelnes in der Galerie öffnen. */
+    lokal: Boolean = false
+) {
+    val ctx = LocalContext.current
+    var erlaubt by remember(a.url) { mutableStateOf(lokal || artikelFotosErlaubt(ctx)) }
+    val alle = remember(a.url, a.bild, a.fotos) { alleFotos(a.bild, a.fotos) }
+    val fotos = if (erlaubt) alle else alle.take(1)
+    var gewaehlt by remember(a.url) { mutableIntStateOf(0) }
+    var galerie by remember { mutableStateOf(false) }
+
+    if (fotos.isEmpty() || (fotos.size == 1 && !lokal)) {
+        ArtikelBild(a.bild, a.url, a.titel, a.quelle, hoehe = hoehe, nachladen = false, modifier = modifier, ecken = ecken)
+        if (!erlaubt && alle.size > 1) {
+            FilledTonalButton(
+                onClick = { erlaubt = true },
+                modifier = Modifier.padding(top = 6.dp)
+            ) { Text("📷 Fotos laden (${alle.size})") }
+        }
+        return
+    }
+    val sicher = gewaehlt.coerceIn(0, fotos.lastIndex)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Großes Bild – wechselt weich
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(hoehe)
+                .clip(RoundedCornerShape(ecken))
+                .clickable { galerie = true }
+        ) {
+            Themenkarte(a.titel, a.quelle, Modifier.fillMaxSize())
+            AnimatedContent(
+                targetState = sicher,
+                transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(300)) },
+                label = "titelfoto"
+            ) { i ->
+                AsyncImage(
+                    model = ImageRequest.Builder(ctx).data(fotos[i].url).crossfade(true).build(),
+                    contentDescription = fotos[i].text.ifBlank { a.titel },
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            // Bildunterschrift dezent unten auf einem Verlauf
+            val text = fotos[sicher].text
+            if (text.isNotBlank()) {
+                Text(
+                    text,
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))))
+                        .padding(start = 14.dp, end = 14.dp, top = 22.dp, bottom = 10.dp)
+                )
+            }
+            if (fotos.size > 1) Text(
+                "📷 ${sicher + 1}/${fotos.size}",
+                color = Color.White,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+            IconButton(
+                onClick = { galerie = true },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(36.dp)
+                    .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+            ) {
+                Icon(Icons.Default.Search, contentDescription = "Galerie im Vollbild", tint = Color.White)
+            }
+        }
+        // Kacheln: bis zu 4, die letzte zeigt „+N“
+        val sichtbar = 4
+        if (fotos.size > 1) Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = if (ecken == 0.dp) 6.dp else 0.dp)
+        ) {
+            val kacheln = fotos.indices.take(sichtbar)
+            kacheln.forEach { i ->
+                val aktiv = i == sicher
+                val deckkraft by animateFloatAsState(if (aktiv) 1f else 0.72f, tween(250), label = "kachel")
+                val mehr = fotos.size - sichtbar
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(64.dp)
+                        .shadow(if (aktiv) 4.dp else 1.dp, RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .then(
+                            if (aktiv) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                            else Modifier
+                        )
+                        .clickable {
+                            if (i == kacheln.last() && mehr > 0 && aktiv) galerie = true else gewaehlt = i
+                        }
+                ) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(ctx).data(fotos[i].url).size(320).crossfade(true).build(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = deckkraft }
+                    )
+                    if (i == kacheln.last() && mehr > 0) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.5f))
+                                .clickable { galerie = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("+$mehr", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (galerie) FotoGalerie(fotos, sicher, a.titel, onWahl = { gewaehlt = it }) { galerie = false }
+}
+
+/**
+ * Vollbild-Galerie: oben das Foto groß und zoombar, unten die Bilderleiste zum Wischen.
+ * Doppeltippen aufs große Foto → ganz allein im Vollbild (ebenfalls zoombar), nochmal doppeltippen → zurück.
+ */
+@Composable
+fun FotoGalerie(
+    fotos: List<Foto>,
+    start: Int,
+    titel: String,
+    onWahl: (Int) -> Unit = {},
+    onClose: () -> Unit
+) {
+    val ctx = LocalContext.current
+    var index by remember { mutableIntStateOf(start.coerceIn(0, (fotos.size - 1).coerceAtLeast(0))) }
+    var allein by remember { mutableStateOf(false) }
+    val leiste = rememberLazyListState()
+    LaunchedEffect(index) {
+        onWahl(index)
+        leiste.animateScrollToItem((index - 1).coerceAtLeast(0))
+    }
+    Dialog(
+        onDismissRequest = { if (allein) allein = false else onClose() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        Box(Modifier.fillMaxSize().background(Color(0xFF0E0E12))) {
+            Column(Modifier.fillMaxSize()) {
+                // Kopf: Titel, Zähler, Schließen
+                AnimatedVisibility(
+                    visible = !allein,
+                    enter = fadeIn(tween(250)) + slideInVertically(tween(250)) { -it / 2 },
+                    exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 2 }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(start = 16.dp, end = 4.dp, top = 6.dp)
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(titel, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                            Text("${index + 1} von ${fotos.size}", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium)
+                        }
+                        IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Schließen", tint = Color.White) }
+                    }
+                }
+                // Großes Foto, zoombar
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    AnimatedContent(
+                        targetState = index,
+                        transitionSpec = { fadeIn(tween(250)) togetherWith fadeOut(tween(200)) },
+                        label = "galerie"
+                    ) { i ->
+                        ZoomFoto(fotos[i].url, fotos[i].text.ifBlank { titel }) { allein = !allein }
+                    }
+                }
+                // Bildunterschrift + Leiste
+                AnimatedVisibility(
+                    visible = !allein,
+                    enter = fadeIn(tween(250)) + slideInVertically(tween(250)) { it / 2 },
+                    exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 2 }
+                ) {
+                    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 10.dp)) {
+                        val text = fotos.getOrNull(index)?.text ?: ""
+                        if (text.isNotBlank()) {
+                            Text(
+                                text,
+                                color = Color.White.copy(alpha = 0.85f),
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                        }
+                        LazyRow(
+                            state = leiste,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp)
+                        ) {
+                            itemsIndexed(fotos) { i, f ->
+                                val aktiv = i == index
+                                val groesse by animateFloatAsState(if (aktiv) 1f else 0.88f, tween(200), label = "leiste")
+                                Box(
+                                    Modifier
+                                        .size(width = 76.dp, height = 76.dp)
+                                        .graphicsLayer { scaleX = groesse; scaleY = groesse; alpha = if (aktiv) 1f else 0.6f }
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .then(if (aktiv) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp)) else Modifier)
+                                        .clickable { index = i }
+                                ) {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(ctx).data(f.url).size(300).crossfade(true).build(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (allein) {
+                Text(
+                    "Doppeltippen = zurück",
+                    color = Color.White.copy(alpha = 0.5f),
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp)
+                )
+            }
+        }
+    }
+}
+
+/** Ein Foto mit Zwei-Finger-Zoom und Verschieben; Doppeltippen meldet [onDoppel]. */
+@Composable
+fun ZoomFoto(url: String, beschreibung: String, onDoppel: () -> Unit) {
+    val ctx = LocalContext.current
+    var zoom by remember(url) { mutableFloatStateOf(1f) }
+    var versatz by remember(url) { mutableStateOf(Offset.Zero) }
+    val zustand = rememberTransformableState { z, pan, _ ->
+        zoom = (zoom * z).coerceIn(1f, 6f)
+        versatz = if (zoom == 1f) Offset.Zero else versatz + pan
+    }
+    AsyncImage(
+        model = ImageRequest.Builder(ctx).data(url).crossfade(true).build(),
+        contentDescription = beschreibung,
+        contentScale = ContentScale.Fit,
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(url) {
+                detectTapGestures(onDoubleTap = {
+                    zoom = 1f
+                    versatz = Offset.Zero
+                    onDoppel()
+                })
+            }
+            .transformable(zustand)
+            .graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = versatz.x, translationY = versatz.y)
+    )
 }
 AISNIP_EOF
 
@@ -6010,6 +6623,12 @@ object GoogleAufloeser {
         } ?: ""
         if (bild.isNotBlank()) db.setBild(link, bild)
         withContext(Dispatchers.Main) { ziele[link] = GoogleZiel(ziel, bild) }
+    }
+
+    /** Löst einen Google-News-Link sofort auf (für Scans: Online-Funde). */
+    suspend fun aufloesen(link: String): String? {
+        original(link)?.let { return it }
+        return (schnell(link) ?: ueberBrowser(link))?.takeIf { !it.contains("google.", ignoreCase = true) }
     }
 
     /** Ältere Google-Links enthalten die Adresse direkt (Base64) – dann geht es ohne Browser. */
@@ -6633,6 +7252,7 @@ class MainActivity : FragmentActivity() {
         Start.artikel = intent?.getStringExtra("artikel")
         Start.seite = intent?.getStringExtra("seite")
         Start.vorlesen = intent?.getBooleanExtra("vorlesen", false) == true
+        scanAnnehmen(intent)
         setContent {
             AiSnipTheme {
                 // Die App bleibt unter dem Sperrbildschirm erhalten – nach dem Entsperren ist man an derselben Stelle
@@ -6655,6 +7275,16 @@ class MainActivity : FragmentActivity() {
             Start.vorlesen = intent.getBooleanExtra("vorlesen", false)
             Start.seite = it
         }
+        scanAnnehmen(intent)
+    }
+
+    /** Geteilte Fotos (über „Teilen → AI Snip“): direkt zum Zuschneiden. */
+    private fun scanAnnehmen(i: Intent?) {
+        val dateien = i?.getStringArrayListExtra("scanDateien") ?: return
+        if (dateien.isEmpty()) return
+        ScanWerk.eingang = ScanWerk.eingang + dateien.filter { it !in ScanWerk.eingang }
+        Start.seite = "scannen"
+        i.removeExtra("scanDateien")
     }
 
     /** Home-Taste während ein Video läuft: als kleines Fenster weiterspielen (Bild-in-Bild). */
@@ -6747,6 +7377,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
     var seite by rememberSaveable { mutableStateOf("tabs") }
     var tab by rememberSaveable { mutableStateOf(AssistentErgebnis.zielTab ?: "chats") }
     var artikelUrl by rememberSaveable { mutableStateOf("") }
+    var scanId by rememberSaveable { mutableStateOf(0L) }
     // Verlauf der geöffneten Seiten: Zurück führt immer dorthin, woher man kam
     var stapel by rememberSaveable { mutableStateOf(listOf<String>()) }
 
@@ -6771,6 +7402,12 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
             stapel = stapel + seite
             seite = it
         }
+    }
+    // Seite ersetzen statt stapeln (z. B. Kamera → Zuschneiden → fertiger Scan)
+    val ersetze: (String) -> Unit = { seite = it }
+    val zeigeScan: (Long) -> Unit = {
+        scanId = it
+        oeffne("scan")
     }
     val zeigeArtikel: (String) -> Unit = {
         if (it.startsWith("video:")) {
@@ -6837,6 +7474,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
     val newsState = rememberLazyGridState()
     val gemerktState = rememberLazyListState()
     val verlaufState = rememberLazyListState()
+    val scansState = rememberLazyListState()
     val scrolls = remember { mutableMapOf<String, ScrollState>() }
     fun sc(k: String): ScrollState = scrolls.getOrPut(k) { ScrollState(0) }
     val scope = rememberCoroutineScope()
@@ -6858,10 +7496,14 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
             "videoeinst" -> Seite("🎬 Video-Player", zurueck, sc("videoeinst")) { VideoPlayerKarte() }
             "suche" -> SucheScreen(onBack = zurueck, zeigeArtikel = zeigeArtikel)
             "briefing" -> BriefingScreen(onBack = zurueck, scroll = sc("briefing"))
+            "scannen" -> ScanNeuScreen(onBack = zurueck, onFertig = { id -> scanId = id; ersetze("scan") })
+            "scankamera" -> ScanKameraStart(onBack = zurueck, weiter = { ersetze("scannen") })
+            "scan" -> ScanAnsicht(scanId, onBack = zurueck, zeigeArtikel = zeigeArtikel)
             else -> {
                 val reiter = listOf(
                     Triple("chats", "Chats", Icons.Default.Email),
                     Triple("news", "News", Icons.AutoMirrored.Filled.List),
+                    Triple("scans", "Scans", KameraSymbol),
                     Triple("gemerkt", "Gemerkt", Icons.Default.Star),
                     Triple("verlauf", "Verlauf", Icons.Default.DateRange)
                 )
@@ -6876,6 +7518,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                                 "news" -> newsState.animateScrollToItem(0)
                                 "gemerkt" -> gemerktState.animateScrollToItem(0)
                                 "verlauf" -> verlaufState.animateScrollToItem(0)
+                                "scans" -> scansState.animateScrollToItem(0)
                                 else -> chatsState.animateScrollToItem(0)
                             }
                         }
@@ -6888,6 +7531,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                         "news" -> NewsScreen(oeffne, zeigeArtikel, newsState)
                         "gemerkt" -> GemerktScreen(oeffne, zeigeArtikel, gemerktState)
                         "verlauf" -> VerlaufScreen(oeffne, verlaufState)
+                        "scans" -> ScansScreen(oeffne, zeigeScan, scansState)
                         else -> StartScreen(schnell, schnellErledigt, oeffne, chatsState)
                     }
                 }
@@ -7010,6 +7654,22 @@ object Start {
     /** Seite aus einer Benachrichtigung (z. B. „briefing“) und ob gleich vorgelesen wird. */
     var seite by mutableStateOf<String?>(null)
     var vorlesen = false
+}
+
+/** Kamera-Symbol für den Reiter „Scans“ (Material „photo_camera“). */
+val KameraSymbol: ImageVector by lazy {
+    ImageVector.Builder("Kamera", 24.dp, 24.dp, 24f, 24f)
+        .addPath(
+            pathData = androidx.compose.ui.graphics.vector.addPathNodes("M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4z"),
+            fill = androidx.compose.ui.graphics.SolidColor(Color.Black)
+        )
+        .addPath(
+            pathData = androidx.compose.ui.graphics.vector.addPathNodes(
+                "M9 2L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z"
+            ),
+            fill = androidx.compose.ui.graphics.SolidColor(Color.Black)
+        )
+        .build()
 }
 AISNIP_EOF
 
@@ -8027,6 +8687,304 @@ object FeedStand {
     var fehler by mutableStateOf(listOf<String>())
     /** Zeitpunkt des Endes (für die kurze Erfolgsmeldung). */
     var ende by mutableLongStateOf(0L)
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/ScanWerk.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/ScanWerk.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PointF
+import android.graphics.RectF
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.URLEncoder
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/** Eine erkannte Textzeile mit Rahmen (Bild-Koordinaten). */
+data class ScanZeile(val text: String, val rahmen: RectF)
+
+/** Eine Seite im Zuschnitt: Bild, Ecken (oben links, oben rechts, unten rechts, unten links) und Kontrast. */
+class ScanSeite(var bild: Bitmap) {
+    var ecken by mutableStateOf(ganz(bild))
+    var kontrast by mutableStateOf(false)
+    var version by mutableStateOf(0)
+
+    companion object {
+        fun ganz(b: Bitmap) = listOf(
+            PointF(0f, 0f), PointF(b.width.toFloat(), 0f),
+            PointF(b.width.toFloat(), b.height.toFloat()), PointF(0f, b.height.toFloat())
+        )
+    }
+}
+
+/**
+ * Scans: Fotos annehmen, Texterkennung auf dem Handy (ML Kit), Artikel automatisch finden, zuschneiden/entzerren,
+ * speichern und von der KI auswerten lassen. Läuft im eigenen Bereich weiter, auch wenn man die Seite verlässt.
+ */
+object ScanWerk {
+    /** Eingehende Fotos (Dateipfade im Cache) – vom Teilen, der Kamera oder der Galerie. */
+    var eingang by mutableStateOf<List<String>>(emptyList())
+    var laeuft by mutableStateOf(false)
+    var stand by mutableStateOf("")
+    var fehler by mutableStateOf<String?>(null)
+    /** Fertig ausgewerteter Scan (zum Öffnen). */
+    var fertig by mutableStateOf<Long?>(null)
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    fun eingangOrdner(ctx: Context) = File(ctx.cacheDir, "scan").apply { mkdirs() }
+    private fun ablage(ctx: Context) = File(ctx.filesDir, "scans").apply { mkdirs() }
+
+    /** Geteilte/ausgewählte Bilder sofort in den Cache kopieren (die Leserechte gelten nur kurz). */
+    fun kopieren(ctx: Context, uris: List<Uri>): List<String> {
+        val ordner = eingangOrdner(ctx)
+        return uris.mapIndexedNotNull { i, u ->
+            try {
+                val f = File(ordner, "eingang_${System.currentTimeMillis()}_$i.jpg")
+                ctx.contentResolver.openInputStream(u)?.use { ein -> f.outputStream().use { ein.copyTo(it) } }
+                if (f.length() > 0) f.absolutePath else null
+            } catch (e: Exception) {
+                DevLog.log("E720", "Foto konnte nicht übernommen werden", e)
+                null
+            }
+        }
+    }
+
+    /** Bild laden – verkleinert auf höchstens [max] px, richtig gedreht (EXIF), als normales Bitmap. */
+    fun laden(pfad: String, max: Int = 2400): Bitmap? = try {
+        val quelle = ImageDecoder.createSource(File(pfad))
+        ImageDecoder.decodeBitmap(quelle) { dec, info, _ ->
+            dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val w = info.size.width
+            val h = info.size.height
+            val faktor = maxOf(w, h).toFloat() / max
+            if (faktor > 1f) dec.setTargetSize((w / faktor).toInt().coerceAtLeast(1), (h / faktor).toInt().coerceAtLeast(1))
+        }
+    } catch (e: Exception) {
+        DevLog.log("E720", "Foto nicht lesbar", e)
+        null
+    }
+
+    fun drehen(b: Bitmap): Bitmap = Bitmap.createBitmap(b, 0, 0, b.width, b.height, Matrix().apply { postRotate(90f) }, true)
+
+    // ---------- Texterkennung ----------
+    private suspend fun erkennen(b: Bitmap): com.google.mlkit.vision.text.Text = suspendCancellableCoroutine { k ->
+        val erkenner = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        erkenner.process(InputImage.fromBitmap(b, 0))
+            .addOnSuccessListener { k.resume(it) }
+            .addOnFailureListener { k.resumeWithException(it) }
+            .addOnCompleteListener { erkenner.close() }
+    }
+
+    suspend fun zeilen(b: Bitmap): List<ScanZeile> = try {
+        erkennen(b).textBlocks.flatMap { bl ->
+            bl.lines.mapNotNull { l -> l.boundingBox?.let { ScanZeile(l.text, RectF(it)) } }
+        }
+    } catch (e: Exception) {
+        DevLog.log("E721", "Texterkennung fehlgeschlagen (Google-Play-Dienste aktuell?)", e)
+        emptyList()
+    }
+
+    /** Fließtext in Lesereihenfolge: Zeilen eines Blocks verbinden, Trennstriche am Zeilenende auflösen. */
+    suspend fun text(b: Bitmap): String = try {
+        erkennen(b).textBlocks.joinToString("\n\n") { bl ->
+            val sb = StringBuilder()
+            bl.lines.forEach { l ->
+                val t = l.text.trim()
+                if (sb.endsWith("-") && t.firstOrNull()?.isLowerCase() == true) {
+                    sb.setLength(sb.length - 1)
+                    sb.append(t)
+                } else {
+                    if (sb.isNotEmpty()) sb.append(' ')
+                    sb.append(t)
+                }
+            }
+            sb.toString()
+        }
+    } catch (e: Exception) {
+        DevLog.log("E721", "Texterkennung fehlgeschlagen", e)
+        ""
+    }
+
+    /**
+     * Findet den Artikel im Bild: die größte Schrift (Überschrift) und alle Zeilen darüber/darunter in derselben Spalte,
+     * bis eine große Lücke oder eine neue Überschrift kommt. Menüs, Werbung und Nachbarartikel bleiben draußen.
+     */
+    fun artikelRahmen(z: List<ScanZeile>, bw: Int, bh: Int): RectF? {
+        val zeilen = z.filter { it.text.trim().length >= 2 && it.rahmen.height() > 4 }
+        if (zeilen.size < 3) return null
+        val hoehen = zeilen.map { it.rahmen.height() }.sorted()
+        val median = hoehen[hoehen.size / 2]
+        val titel = zeilen.filter { it.text.trim().length >= 8 }.maxByOrNull { it.rahmen.height() } ?: return null
+        val titelH = titel.rahmen.height()
+        val r = RectF(titel.rahmen)
+        val drin = mutableSetOf(titel)
+        var koerper = 0
+        fun ueberlappt(a: RectF): Boolean {
+            val ol = minOf(a.right, r.right) - maxOf(a.left, r.left)
+            return ol > 0.3f * minOf(a.width(), r.width())
+        }
+        // Zeilen derselben Überschrift (mehrzeilige Titel) und nahe Zeilen in Lesereihenfolge
+        var geaendert = true
+        while (geaendert) {
+            geaendert = false
+            for (l in zeilen.sortedBy { it.rahmen.top }) {
+                if (l in drin) continue
+                val q = l.rahmen
+                val unten = q.top - r.bottom
+                val oben = r.top - q.bottom
+                val passt = when {
+                    // darunter: Lücke bis 4,5 Zeilen
+                    q.top >= r.bottom - median && unten <= 4.5f * median && ueberlappt(q) -> {
+                        // neue Überschrift nach Fließtext = nächster Artikel
+                        !(koerper >= 3 && q.height() >= 0.8f * titelH && titelH > 1.6f * median)
+                    }
+                    // darüber: Dachzeile/Rubrik bis 2,5 Zeilen
+                    q.bottom <= r.top + median && oben <= 2.5f * median && ueberlappt(q) && drin.size <= 3 -> true
+                    else -> false
+                }
+                if (passt) {
+                    drin += l
+                    r.union(q)
+                    if (q.height() < 1.3f * median) koerper++
+                    geaendert = true
+                }
+            }
+        }
+        if (drin.size < 3) return null
+        val rand = median * 0.8f
+        return RectF(
+            (r.left - rand).coerceAtLeast(0f), (r.top - rand).coerceAtLeast(0f),
+            (r.right + rand).coerceAtMost(bw.toFloat()), (r.bottom + rand).coerceAtMost(bh.toFloat())
+        )
+    }
+
+    /** Typ-Vorschlag aus dem erkannten Text. */
+    fun typVorschlag(z: List<ScanZeile>): String {
+        val t = z.joinToString(" ") { it.text }
+        val dok = Regex(
+            "sehr geehrte|mit freundlichen grüßen|rechnung|aktenzeichen|kundennummer|iban|bescheid|mahnung|vertragsnummer|zahlbar bis|steuer-?id",
+            RegexOption.IGNORE_CASE
+        )
+        return if (dok.findAll(t).count() >= 2) "dokument" else "artikel"
+    }
+
+    /** Zuschnitt: rechteckig ausschneiden oder schräge Ecken gerade entzerren; optional lesbarer (Kontrast). */
+    fun zuschneiden(s: ScanSeite): Bitmap {
+        val b = s.bild
+        val e = s.ecken
+        val gerade = kotlin.math.abs(e[0].y - e[1].y) < 4 && kotlin.math.abs(e[3].y - e[2].y) < 4 &&
+            kotlin.math.abs(e[0].x - e[3].x) < 4 && kotlin.math.abs(e[1].x - e[2].x) < 4
+        val aus = if (gerade) {
+            val l = minOf(e[0].x, e[3].x).toInt().coerceIn(0, b.width - 1)
+            val t = minOf(e[0].y, e[1].y).toInt().coerceIn(0, b.height - 1)
+            val rr = maxOf(e[1].x, e[2].x).toInt().coerceIn(l + 1, b.width)
+            val bb = maxOf(e[3].y, e[2].y).toInt().coerceIn(t + 1, b.height)
+            Bitmap.createBitmap(b, l, t, rr - l, bb - t)
+        } else {
+            fun d(a: PointF, c: PointF) = kotlin.math.hypot((a.x - c.x).toDouble(), (a.y - c.y).toDouble()).toFloat()
+            val w = ((d(e[0], e[1]) + d(e[3], e[2])) / 2).toInt().coerceAtLeast(10)
+            val h = ((d(e[0], e[3]) + d(e[1], e[2])) / 2).toInt().coerceAtLeast(10)
+            val m = Matrix()
+            m.setPolyToPoly(
+                floatArrayOf(e[0].x, e[0].y, e[1].x, e[1].y, e[2].x, e[2].y, e[3].x, e[3].y), 0,
+                floatArrayOf(0f, 0f, w.toFloat(), 0f, w.toFloat(), h.toFloat(), 0f, h.toFloat()), 0, 4
+            )
+            val ziel = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            Canvas(ziel).drawBitmap(b, m, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+            ziel
+        }
+        if (!s.kontrast) return aus
+        // Lesbarer: mehr Kontrast, Papier heller
+        val k = 1.35f
+        val v = (-0.5f * k + 0.5f) * 255f + 18f
+        val cm = ColorMatrix(floatArrayOf(k, 0f, 0f, 0f, v, 0f, k, 0f, 0f, v, 0f, 0f, k, 0f, v, 0f, 0f, 0f, 1f, 0f))
+        val hell = Bitmap.createBitmap(aus.width, aus.height, Bitmap.Config.ARGB_8888)
+        Canvas(hell).drawBitmap(aus, 0f, 0f, Paint().apply { colorFilter = ColorMatrixColorFilter(cm) })
+        return hell
+    }
+
+    /** Alles fertig: zuschneiden, speichern, Text erkennen, auswerten. Ergebnis landet in [fertig]. */
+    fun auswerten(ctx: Context, seiten: List<ScanSeite>, typ: String) {
+        if (laeuft) return
+        val c = ctx.applicationContext
+        laeuft = true
+        fehler = null
+        fertig = null
+        stand = "Fotos werden zugeschnitten …"
+        bereich.launch {
+            try {
+                val ts = System.currentTimeMillis()
+                val pfade = mutableListOf<String>()
+                val texte = mutableListOf<String>()
+                seiten.forEachIndexed { i, s ->
+                    stand = if (seiten.size > 1) "Seite ${i + 1} von ${seiten.size}: Text wird erkannt …" else "Text wird erkannt …"
+                    val bmp = withContext(Dispatchers.Default) { zuschneiden(s) }
+                    val datei = File(ablage(c), "scan_${ts}_$i.jpg")
+                    withContext(Dispatchers.IO) {
+                        // gespeichert wird verkleinert (spart Platz), erkannt wird in voller Schärfe
+                        val faktor = maxOf(bmp.width, bmp.height) / 1800f
+                        val klein = if (faktor > 1f) Bitmap.createScaledBitmap(bmp, (bmp.width / faktor).toInt(), (bmp.height / faktor).toInt(), true) else bmp
+                        datei.outputStream().use { klein.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+                    }
+                    pfade += datei.absolutePath
+                    texte += text(bmp)
+                }
+                val text = texte.joinToString("\n\n").trim()
+                if (text.length < 40) {
+                    pfade.forEach { File(it).delete() }
+                    throw AiFehler("E722", "Kaum Text erkannt – Foto gerader, näher und bei gutem Licht aufnehmen.")
+                }
+                stand = "KI fasst zusammen …"
+                val a = Ai.scanAuswerten(text, typ)
+                val id = Db.get(c).scanSpeichern(
+                    Scan(0, ts, a.typ, a.titel, a.quelle, a.datum, text, a.zf, pfade, emptyList(), a.fristen)
+                )
+                eingang = emptyList()
+                eingangOrdner(c).listFiles()?.forEach { it.delete() }
+                fertig = id
+            } catch (e: Exception) {
+                fehler = fehlerText(e)
+                DevLog.log(if (e is AiFehler) e.code else "E723", "Scan-Auswertung fehlgeschlagen", e)
+            } finally {
+                laeuft = false
+                stand = ""
+            }
+        }
+    }
+
+    /** Google News nach dem Titel durchsuchen (kostenlos, ohne KI) – bis zu 3 Funde. */
+    suspend fun onlineSuchen(titel: String, quelle: String): List<ScanFund> = withContext(Dispatchers.IO) {
+        val worte = titel.replace(Regex("[\"„“”«»]"), " ").trim().take(140)
+        val q = URLEncoder.encode(worte, "UTF-8")
+        val (_, xml) = Net.get("https://news.google.com/rss/search?q=$q&hl=de&gl=DE&ceid=DE:de", "E724", geduldig = false)
+        val liste = Feeds.parse(xml, "Google News").second
+        // Gleiche Quelle wie auf dem Foto zuerst
+        liste.sortedByDescending { quelle.isNotBlank() && (it.herkunft + it.titel).contains(quelle, ignoreCase = true) }
+            .take(3)
+            .map { ScanFund(it.titel, it.link, it.herkunft.ifBlank { it.quelle }, it.ts) }
+    }
 }
 AISNIP_EOF
 
@@ -11269,6 +12227,11 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.alpha
 
 /**
  * Eingabefeld wie bei WhatsApp: 😊 links tauscht die Tastatur gegen alle Emojis (zuletzt benutzte oben,
@@ -11281,7 +12244,9 @@ fun AntwortFeld(
     label: String,
     sendenAktiv: Boolean,
     onSenden: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    kompakt: Boolean = false,
+    extra: (@Composable () -> Unit)? = null
 ) {
     var wert by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
     // Änderungen von außen (z. B. Feld nach dem Senden leeren, Vorschlag übernehmen)
@@ -11308,6 +12273,12 @@ fun AntwortFeld(
         }
     }
 
+    val etikett: (@Composable () -> Unit)? = if (kompakt) null else {
+        { Text(label) }
+    }
+    val platzhalter: (@Composable () -> Unit)? = if (!kompakt) null else {
+        { Text(label, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+    }
     Column(modifier.bringIntoViewRequester(sichtbar)) {
         OutlinedTextField(
             value = wert,
@@ -11315,7 +12286,9 @@ fun AntwortFeld(
                 wert = it
                 onText(it.text)
             },
-            label = { Text(label) },
+            label = etikett,
+            placeholder = platzhalter,
+            shape = if (kompakt) androidx.compose.foundation.shape.RoundedCornerShape(26.dp) else androidx.compose.material3.OutlinedTextFieldDefaults.shape,
             maxLines = 5,
             interactionSource = quelle,
             leadingIcon = {
@@ -11331,8 +12304,11 @@ fun AntwortFeld(
                 }) { Text(if (emojis) "⌨" else "😊", fontSize = 20.sp) }
             },
             trailingIcon = {
-                IconButton(onClick = onSenden, enabled = sendenAktiv) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Senden", tint = MaterialTheme.colorScheme.primary)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    extra?.invoke()
+                    IconButton(onClick = onSenden, enabled = sendenAktiv) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Senden", tint = MaterialTheme.colorScheme.primary)
+                    }
                 }
             },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -11377,7 +12353,12 @@ fun AntwortFeld(
  * Discord: in den Kanal oder „@User antworten“ (mit Erwähnung). Dazu KI-Vorschläge und „Als gelesen“.
  */
 @Composable
-fun AntwortBereich(key: String, liste: List<Msg>) {
+fun AntwortBereich(
+    key: String,
+    liste: List<Msg>,
+    knoepfe: Boolean = true,
+    zusatz: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var text by remember(key) { mutableStateOf("") }
@@ -11417,13 +12398,8 @@ fun AntwortBereich(key: String, liste: List<Msg>) {
         }
     }
 
-    HorizontalDivider()
+    val tastaturOffen = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            if (direkt) "↩ Antworten – wird direkt gesendet" else "💬 Antworten über den Messenger (Benachrichtigung nicht mehr frisch)",
-            style = MaterialTheme.typography.labelLarge,
-            color = if (direkt) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-        )
         if (discord) {
             Umbruch(6.dp) {
                 FilterChip(selected = modus == "kanal", onClick = { modus = "kanal" }, label = { Text("In den Kanal") })
@@ -11442,55 +12418,115 @@ fun AntwortBereich(key: String, liste: List<Msg>) {
                 )
             }
         }
-        // KI-Antwortvorschläge
-        if (vorschlaege.isEmpty()) {
-            TextButton(onClick = {
-                laedt = true
-                scope.launch {
-                    try {
-                        vorschlaege = Antworten.vorschlaege(liste)
-                    } catch (e: Exception) {
-                        meldung = if (e is AiFehler) "${e.code}: ${e.message}" else "E999: ${e.javaClass.simpleName}"
-                    } finally {
-                        laedt = false
-                    }
+        // KI-Antwortvorschläge: gleiten über dem Feld auf, seitlich wischbar
+        Aufklappen(vorschlaege.isNotEmpty(), abstand = 0.dp) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                vorschlaege.forEach { v ->
+                    SuggestionChip(onClick = { text = v }, label = { Text(v, maxLines = 2) }, modifier = Modifier.widthIn(max = 260.dp))
                 }
-            }, enabled = !laedt) { Text(if (laedt) warteText("Vorschläge werden erstellt …") else "✨ Antwortvorschläge") }
-        } else {
-            Umbruch(6.dp) {
-                vorschlaege.forEach { v -> SuggestionChip(onClick = { text = v }, label = { Text(v, maxLines = 2) }) }
+                IconButton(onClick = { vorschlaege = emptyList() }) { Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
         AntwortFeld(
             text = text,
             onText = { text = it },
-            label = if (discord && modus == "user") "Antwort an @$an …" else "Antwort …",
+            label = when {
+                discord && modus == "user" -> "Antwort an @$an …"
+                direkt -> "Antwort an $chatName …"
+                else -> "Über den Messenger an $chatName …"
+            },
             sendenAktiv = text.isNotBlank(),
-            onSenden = { senden() }
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = { meldung = Antworten.ueberMessenger(ctx, key, fertigerText(), pkg, if (einzel) chatName else null) }) {
-                Text(if (discord) "💬 In Discord (mit Zitat)" else "💬 Zum Chat")
+            onSenden = { senden() },
+            kompakt = true,
+            extra = {
+                IconButton(
+                    onClick = {
+                        if (!laedt) {
+                            laedt = true
+                            scope.launch {
+                                try {
+                                    vorschlaege = Antworten.vorschlaege(liste)
+                                } catch (e: Exception) {
+                                    meldung = if (e is AiFehler) "${e.code}: ${e.message}" else "E999: ${e.javaClass.simpleName}"
+                                } finally {
+                                    laedt = false
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    if (laedt) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else Text("✨", fontSize = 20.sp)
+                }
             }
-            if (Antworten.gelesen.containsKey(key)) {
-                TextButton(onClick = {
-                    if (Antworten.alsGelesen(ctx, key)) Gelesen.markiere(ctx, liste)
-                    meldung = "Im Messenger als gelesen markiert"
-                }) { Text("✓ Als gelesen") }
+        )
+        // Knöpfe: gleiten beim Hochscrollen und bei offener Tastatur weg
+        androidx.compose.animation.AnimatedVisibility(
+            visible = knoepfe && !tastaturOffen,
+            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(220)) +
+                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)),
+            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(200)) +
+                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                LeistenKnopf("💬", if (discord) "Discord" else "Chat") {
+                    meldung = Antworten.ueberMessenger(ctx, key, fertigerText(), pkg, if (einzel) chatName else null)
+                }
+                if (Antworten.gelesen.containsKey(key)) {
+                    LeistenKnopf("✓", "Gelesen") {
+                        if (Antworten.alsGelesen(ctx, key)) Gelesen.markiere(ctx, liste)
+                        meldung = "Im Messenger als gelesen markiert"
+                    }
+                }
+                zusatz()
             }
         }
         if (!direkt && einzel && (pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b") && !kontakteOk && Antworten.nummer(ctx, key) == null) {
             TextButton(onClick = { kontakte.launch(android.Manifest.permission.READ_CONTACTS) }) {
-                Text("📇 Kontakte erlauben – dann steht dein Text direkt im WhatsApp-Feld")
+                Text("📇 Kontakte erlauben – dann steht dein Text direkt im WhatsApp-Feld", style = MaterialTheme.typography.bodySmall)
             }
         }
         if (discord && modus == "user") {
             Text(
-                "Echte Antwort mit Zitat: „💬 In Discord“ öffnet den Kanal, dein Text liegt in der Zwischenablage – Nachricht lange drücken → Antworten → einfügen.",
+                "Echte Antwort mit Zitat: „💬 Discord“ öffnet den Kanal, dein Text liegt in der Zwischenablage – Nachricht lange drücken → Antworten → einfügen.",
                 style = MaterialTheme.typography.bodySmall
             )
         }
         meldung?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+/** Kompakter Knopf der Antwortleiste: Symbol oben, kurze Beschriftung darunter. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun androidx.compose.foundation.layout.RowScope.LeistenKnopf(
+    symbol: String,
+    text: String,
+    hervor: Boolean = false,
+    aktiv: Boolean = true,
+    gewicht: Float = 1f,
+    onClick: () -> Unit
+) {
+    androidx.compose.material3.Surface(
+        onClick = onClick,
+        enabled = aktiv,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+        color = if (hervor) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = if (hervor) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.weight(gewicht).height(48.dp)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.alpha(if (aktiv) 1f else 0.5f)
+        ) {
+            Text(symbol, fontSize = 16.sp, lineHeight = 18.sp)
+            Text(text, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -11600,10 +12636,38 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /** Fenster, das beim Teilen eines Links oder beim Markieren von Text erscheint. */
+/** Geteilte Bilder (einzeln oder mehrere) aus einem Teilen-Intent. */
+fun bilderAus(i: Intent?): List<android.net.Uri> {
+    if (i == null || i.type?.startsWith("image/") != true) return emptyList()
+    val liste = mutableListOf<android.net.Uri>()
+    when (i.action) {
+        Intent.ACTION_SEND -> androidx.core.content.IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, android.net.Uri::class.java)?.let { liste += it }
+        Intent.ACTION_SEND_MULTIPLE -> androidx.core.content.IntentCompat.getParcelableArrayListExtra(i, Intent.EXTRA_STREAM, android.net.Uri::class.java)?.let { liste += it }
+    }
+    if (liste.isEmpty()) i.clipData?.let { c -> for (k in 0 until c.itemCount) c.getItemAt(k).uri?.let { liste += it } }
+    return liste.distinct()
+}
+
 class ShareActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Fotos (Screenshot, Zeitungsfoto …): gleich in AI Snip zuschneiden und scannen – ohne eigenes Teilen-Symbol
+        val bilder = bilderAus(intent)
+        if (bilder.isNotEmpty()) {
+            val pfade = ScanWerk.kopieren(this, bilder)
+            if (pfade.isNotEmpty()) {
+                startActivity(
+                    Intent(this, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putStringArrayListExtra("scanDateien", ArrayList(pfade))
+                )
+            } else {
+                Toast.makeText(this, "E720: Foto konnte nicht übernommen werden", Toast.LENGTH_SHORT).show()
+            }
+            finish()
+            return
+        }
         val (url, text) = auswerten(intent)
         if (url == null && text.isNullOrBlank()) {
             Toast.makeText(this, "AI Snip: Nichts zum Zusammenfassen gefunden", Toast.LENGTH_SHORT).show()
@@ -11778,8 +12842,8 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
         if (a != null) {
             if (a.url.isNotEmpty()) {
                 // Foto fast randlos: bis auf 1 Pixel an den Bildschirmrand
-                ArtikelBild(
-                    a.bild, a.url, a.titel, a.quelle, hoehe = if (imFenster) 190.dp else if (quer) 230.dp else 230.dp, nachladen = false,
+                ArtikelFotos(
+                    a, hoehe = if (imFenster) 190.dp else 230.dp,
                     modifier = if (quer) Modifier else Modifier.randlos(16.dp - randPx), ecken = 0.dp
                 )
             }
@@ -12312,6 +13376,15 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: Sc
         Karte("Bilder im News-Feed") {
             Chips(listOf("immer" to "Immer", "wlan" to "Nur im WLAN", "aus" to "Aus"), Einst.bilder) { Einst.bilder = it }
             Text("„Nur im WLAN“ spart mobile Daten. Ohne Bild erscheint eine Themenkarte.", style = MaterialTheme.typography.bodySmall)
+        }
+
+        Karte("📷 Artikelfotos (Collage & Galerie)") {
+            var af by remember { mutableStateOf(Einst.artikelFotos) }
+            Chips(listOf("immer" to "Immer", "wlan" to "Nur im WLAN", "aus" to "Aus"), af) { af = it; Einst.artikelFotos = it }
+            Text(
+                "Alle Fotos eines Artikels werden erst beim Öffnen geladen. Mobil erscheint bei „Nur im WLAN“ der Knopf „📷 Fotos laden“.",
+                style = MaterialTheme.typography.bodySmall
+            )
         }
 
         BriefingKarte(oeffne)
@@ -13142,6 +14215,12 @@ val FEHLERCODES = listOf(
     "E485" to "Chat-Bild nicht speicherbar",
     "E490" to "Teilen-Karte fehlgeschlagen",
     "E483" to "Mehrere Videos auf der Seite – im Browser geöffnet",
+    "E720" to "Scan: Foto konnte nicht übernommen werden / Kamera nicht verfügbar",
+    "E721" to "Scan: Texterkennung fehlgeschlagen (Google-Play-Dienste aktualisieren)",
+    "E722" to "Scan: Kaum Text erkannt – Foto gerader, näher, bei gutem Licht",
+    "E723" to "Scan: Auswertung fehlgeschlagen",
+    "E724" to "Scan: Google-News-Suche fehlgeschlagen",
+    "E725" to "Scan: Kalender nicht verfügbar",
     "E486" to "KI-Stimme ausgefallen – Handy-Stimme liest weiter",
     "E487" to "Kein abspielbares Video auf der Seite gefunden",
     "E488" to "Video-Wiedergabe / Bild-in-Bild fehlgeschlagen",
@@ -13611,6 +14690,7 @@ val HILFE = listOf(
         "Fotos/Videos, die WhatsApp nicht mitliefert, erscheinen als Kachel „im Messenger ansehen“ – antippen öffnet den Chat."
     ),
     "Antworten aus AI Snip" to listOf(
+        "Die Antwortleiste unten ist schmal: oben das Feld (✨ darin = KI-Antwortvorschläge, die seitlich wischbar darüber aufgleiten), darunter 💬 Chat · ✓ Gelesen · 📝 Zusammenfassen · ▲ Zu · ▶ Nächster. Beim Hochscrollen (ältere Nachrichten lesen) und bei offener Tastatur gleiten die Knöpfe weg – mehr Platz für den Chat.",
         "Chat aufklappen → unten „Antwort …“ eintippen und senden. ↩ an der Karte = die Antwort geht direkt raus (über das Antwortfeld der Benachrichtigung, wie bei einer Smartwatch).",
         "💬 an der Karte = die Benachrichtigung ist nicht mehr frisch. Dann öffnet AI Snip den Messenger: WhatsApp-Einzelchats und SMS mit fertigem Text (nur noch Senden tippen), sonst den Chat bzw. die App – dein Text liegt in der Zwischenablage.",
         "„💬 Zum Chat“ springt jederzeit in den Messenger. „✓ Als gelesen“ markiert den Chat auch dort als gelesen (wenn der Messenger das anbietet).",
@@ -13665,6 +14745,9 @@ val HILFE = listOf(
     "Fotos & Querformat" to listOf(
         "Artikel zeigen ihr Originalfoto. Fehlt eins, erscheint eine Themenkarte. Die 🔍-Lupe öffnet das Foto im Vollbild – mit zwei Fingern oder Doppeltippen zoomen, Teilen oder Speichern.",
         "Einstellungen → Bilder im News-Feed: Immer, Nur im WLAN oder Aus.",
+        "Hat ein Artikel kein Titelbild, nimmt der Feed das erste passende Foto aus dem Text (ohne Logos, Werbung und Mini-Bilder).",
+        "📷 Collage im Artikel: Hat ein Artikel mehrere Fotos, erscheinen sie beim Öffnen als Collage – oben groß, darunter Kacheln. Kachel antippen = wird zum großen Bild. 🔍 öffnet die Galerie: oben groß und zoombar, unten die Bilderleiste zum Wischen. Doppeltippen aufs große Foto = ganz allein im Vollbild (nochmal doppeltippen = zurück).",
+        "Einstellungen → 📷 Artikelfotos: Immer, Nur im WLAN (Standard – mobil erscheint „📷 Fotos laden“) oder Aus. Geladen wird erst beim Öffnen eines Artikels.",
         "Handy quer halten: schmale Navigation rechts. Im Feed steht ein Artikel pro Bildschirm – Foto links, Text rechts – und rastet beim Wischen sanft in der Mitte ein. Die News-Leiste oben verschwindet beim Scrollen (✏️ ⟳ ⚙ wandern dann in die rechte Leiste) und kommt ganz oben wieder.",
         "Geöffnete Artikel im Querformat: links Foto, Titel und alle Knöpfe, rechts die Zusammenfassung mit viel Platz zum Lesen."
     ),
@@ -13690,6 +14773,15 @@ val HILFE = listOf(
         "Paket nach rechts wischen = löschen. „↩ Zurück in die Liste“ macht die Artikel wieder ungelesen.",
         "Herz im Feed: rot = gemerkt (antippen entfernt ihn aus Gemerkt, auch aus einem Paket), gelb umrandet = schon einmal gemerkt, leer = noch nie.",
         "📴 Gemerkte Artikel werden samt Text gespeichert – ohne Netz öffnet sich die Offline-Kopie („offline lesbar“)."
+    ),
+    "Reiter „Scans“" to listOf(
+        "📷 Scannen: Kamera oder Galerie (auch mehrere Seiten). Oder in jeder App ein Bild teilen → „AI Snip“ (derselbe Eintrag wie für Links – kein zusätzliches Symbol). App-Symbol lange drücken → „Scannen“ öffnet direkt die Kamera.",
+        "✂ Zuschneiden: AI Snip sucht den Artikel im Foto automatisch (Überschrift + zugehörige Spalte, ohne Menüs und Werbung). Ecken ziehen – eine Lupe hilft beim genauen Setzen; schräg gezogene Ecken werden gerade entzerrt. ✨ Auto · ⟳ Drehen · ⬚ Ganzes Bild · ☀ Lesbar (mehr Kontrast für Papierfotos).",
+        "Typ oben wählen: 📰 Artikel oder 📄 Dokument (Brief, Rechnung, Bescheid) – AI Snip schlägt ihn selbst vor. Mehrere Seiten: ➕ Seite, ◀ ▶ zum Umsortieren, 🗑 zum Entfernen.",
+        "Die Texterkennung läuft auf dem Handy (Google ML Kit) – das Foto verlässt das Handy nicht, nur der erkannte Text geht an die KI.",
+        "Artikel: Zusammenfassung wie im Feed. „🔎 Artikel im Netz suchen“ sucht über Google News (kostenlos) und zeigt bis zu 3 Funde als aufklappbare Unterkarten – aufgeklappt wie ein Artikel aus dem Feed, mit „⚖ Vergleichen“ (Foto gegen Online-Fassung). Findet Google News nichts, sucht die KI im Web.",
+        "Dokument: Das Wichtigste – wer will was, was ist zu tun, Fristen und Beträge. Fristen lassen sich mit einem Tipp in den Kalender übernehmen.",
+        "Filter oben: Alle · Artikel · Dokumente · Online gefunden. Scan nach rechts wischen = löschen (Fotos werden mit gelöscht)."
     ),
     "Reiter „Verlauf“" to listOf(
         "Die letzten 50 Artikel-Zusammenfassungen und Überblicke. Antippen zum Lesen, Vorlesen oder Teilen.",
@@ -13855,6 +14947,7 @@ private val SCHNELLFRAGEN = listOf(
     "Wie richte ich das Morgen-Briefing ein?" to "Morgen-Briefing",
     "Wie bekomme ich das Widget?" to "Widget",
     "Wie bediene ich den Video-Player?" to "Videos",
+    "Wie scanne ich einen Artikel oder Brief?" to "Reiter „Scans“",
     "Wie stelle ich die Video-Auflösung ein?" to "Videos",
     "Wie ändere ich Farben und Verzierungen?" to "Aussehen & Sicherheit",
     "Was tun bei Anfragelimit?" to "Ausweich-Anbieter",
@@ -15673,6 +16766,865 @@ fun ThemenOptionen() {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiScan.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiScan.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.PointF
+import android.provider.CalendarContract
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val SCAN_DATUM = SimpleDateFormat("dd.MM.yy HH:mm", Locale.GERMANY)
+
+fun scanTypName(t: String) = when (t) {
+    "artikel" -> "📰 Artikel"
+    "dokument" -> "📄 Dokument"
+    else -> "📝 Text"
+}
+
+/** Kamera und Galerie für Scans – liefert die Fotos als Dateien in [ScanWerk.eingang]. */
+class ScanStarter(val kamera: () -> Unit, val galerie: () -> Unit)
+
+@Composable
+fun rememberScanStarter(weiter: () -> Unit, abbruch: () -> Unit = {}): ScanStarter {
+    val ctx = LocalContext.current
+    var kameraDatei by remember { mutableStateOf<File?>(null) }
+    val kamera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val f = kameraDatei
+        if (ok && f != null && f.length() > 0) {
+            ScanWerk.eingang = ScanWerk.eingang + f.absolutePath
+            weiter()
+        } else abbruch()
+    }
+    val galerie = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
+        if (uris.isNotEmpty()) {
+            ScanWerk.eingang = ScanWerk.eingang + ScanWerk.kopieren(ctx, uris)
+            weiter()
+        } else abbruch()
+    }
+    return remember {
+        ScanStarter(
+            kamera = {
+                try {
+                    val f = File(ScanWerk.eingangOrdner(ctx), "kamera_${System.currentTimeMillis()}.jpg")
+                    kameraDatei = f
+                    kamera.launch(FileProvider.getUriForFile(ctx, "com.mishkarockheart.aisnip.dateien", f))
+                } catch (e: Exception) {
+                    DevLog.log("E720", "Kamera nicht verfügbar", e)
+                    Toast.makeText(ctx, "E720: Kamera nicht verfügbar", Toast.LENGTH_SHORT).show()
+                }
+            },
+            galerie = { galerie.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+        )
+    }
+}
+
+// ======================= Reiter „Scans“ =======================
+
+@Composable
+fun ScansScreen(oeffne: (String) -> Unit, zeigeScan: (Long) -> Unit, listState: LazyListState = rememberLazyListState()) {
+    val ctx = LocalContext.current
+    val db = Db.get(ctx)
+    val rev = Live.rev
+    val alle = remember(rev) { db.scans() }
+    var filter by remember { mutableStateOf("alle") }
+    var menue by remember { mutableStateOf(false) }
+    val starter = rememberScanStarter(weiter = { oeffne("scannen") })
+    val liste = when (filter) {
+        "artikel" -> alle.filter { it.typ == "artikel" }
+        "dokument" -> alle.filter { it.typ == "dokument" }
+        "online" -> alle.filter { it.funde.isNotEmpty() }
+        else -> alle
+    }
+    TabGeruest(titel = "Scans", oeffneEinst = { oeffne("einstellungen") }, leisteZeigen = ganzOben(listState)) { pad ->
+        Box(Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp + LocalLeisteFrei.current, bottom = untenFrei() + 80.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (alle.isNotEmpty()) item(key = "filter") {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            "alle" to "Alle (${alle.size})",
+                            "artikel" to "📰 Artikel",
+                            "dokument" to "📄 Dokumente",
+                            "online" to "🔎 Online gefunden"
+                        ).forEach { (k, l) -> FilterChip(selected = filter == k, onClick = { filter = k }, label = { Text(l) }) }
+                    }
+                }
+                if (ScanWerk.laeuft) item(key = "laeuft") {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Text(ScanWerk.stand.ifBlank { "Scan wird ausgewertet …" })
+                        }
+                    }
+                }
+                ScanWerk.fehler?.let { f -> item(key = "fehler") { FehlerKarte(f) } }
+                if (alle.isEmpty() && !ScanWerk.laeuft) item(key = "leer") {
+                    LeerHinweis(
+                        "Noch nichts gescannt",
+                        "Fotografiere einen Zeitungsartikel, einen Brief oder mach einen Screenshot – AI Snip schneidet zu, " +
+                            "liest den Text und fasst ihn zusammen. Auch über „Teilen → AI Snip“ aus jeder App."
+                    )
+                }
+                items(liste, key = { it.id }) { s ->
+                    WischWeg(onWeg = { db.scanLoeschen(s.id) }, text = "Scan löschen", modifier = Modifier.animateItem()) {
+                        ScanKarte(s) { zeigeScan(s.id) }
+                    }
+                }
+            }
+            Box(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp + spielerPlatz(130.dp, 0.dp))) {
+                ExtendedFloatingActionButton(
+                    onClick = { menue = true },
+                    icon = { Text("📷") },
+                    text = { Text("Scannen") }
+                )
+                DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+                    DropdownMenuItem(text = { Text("📷  Kamera") }, onClick = { menue = false; starter.kamera() })
+                    DropdownMenuItem(text = { Text("🖼  Galerie (auch mehrere Seiten)") }, onClick = { menue = false; starter.galerie() })
+                }
+            }
+        }
+    }
+}
+
+/** Karte wie im Feed: Foto, Abzeichen, Titel, Quelle und Vorschau. */
+@Composable
+fun ScanKarte(s: Scan, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    Card(modifier = Modifier.fillMaxWidth().clickable { onClick() }) {
+        Column {
+            s.fotos.firstOrNull()?.let { f ->
+                Box(Modifier.fillMaxWidth().height(160.dp)) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(ctx).data(File(f)).size(900).crossfade(true).build(),
+                        contentDescription = s.titel,
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (s.fotos.size > 1) {
+                        Text(
+                            "📄 ${s.fotos.size} Seiten",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(10.dp)
+                                .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Abzeichen(scanTypName(s.typ))
+                    if (s.funde.isNotEmpty()) Abzeichen("🔎 ${s.funde.size} online")
+                    if (s.fristen.isNotEmpty()) Abzeichen("📅 ${s.fristen.size} Frist" + if (s.fristen.size > 1) "en" else "")
+                }
+                Text(s.titel, style = titelStil(), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(
+                    listOf(s.quelle, s.datum, "gescannt " + SCAN_DATUM.format(Date(s.ts))).filter { it.isNotBlank() }.joinToString(" · "),
+                    style = MaterialTheme.typography.labelMedium
+                )
+                Text(vorschauZeile(s.zf), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Abzeichen(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = Modifier
+            .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(50))
+            .padding(horizontal = 10.dp, vertical = 3.dp)
+    )
+}
+
+// ======================= Kamera direkt (App-Symbol lange drücken) =======================
+
+@Composable
+fun ScanKameraStart(onBack: () -> Unit, weiter: () -> Unit) {
+    val starter = rememberScanStarter(weiter = weiter, abbruch = onBack)
+    LaunchedEffect(Unit) { starter.kamera() }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+}
+
+// ======================= Zuschneiden =======================
+
+@Composable
+fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val seiten = remember { mutableStateListOf<Pair<String, ScanSeite>>() }
+    var aktiv by remember { mutableIntStateOf(0) }
+    var typ by remember { mutableStateOf("artikel") }
+    var typGewaehlt by remember { mutableStateOf(false) }
+    var sucht by remember { mutableStateOf(false) }
+    var hinzu by remember { mutableStateOf(false) }
+    val starter = rememberScanStarter(weiter = {})
+
+    suspend fun auto(s: ScanSeite, ersteSeite: Boolean) {
+        sucht = true
+        val z = ScanWerk.zeilen(s.bild)
+        if (ersteSeite && !typGewaehlt) typ = ScanWerk.typVorschlag(z)
+        val r = ScanWerk.artikelRahmen(z, s.bild.width, s.bild.height)
+        s.ecken = if (r != null) listOf(PointF(r.left, r.top), PointF(r.right, r.top), PointF(r.right, r.bottom), PointF(r.left, r.bottom))
+        else ScanSeite.ganz(s.bild)
+        sucht = false
+    }
+
+    // Neue Fotos übernehmen (vom Teilen, der Kamera oder der Galerie) und gleich den Artikel suchen
+    LaunchedEffect(ScanWerk.eingang) {
+        val neu = ScanWerk.eingang.filter { p -> seiten.none { it.first == p } }
+        for (p in neu) {
+            val b = withContext(Dispatchers.IO) { ScanWerk.laden(p) } ?: continue
+            val s = ScanSeite(b)
+            seiten.add(p to s)
+            aktiv = seiten.lastIndex
+            auto(s, seiten.size == 1)
+        }
+    }
+    // Abbrechen (Zurück): nicht übernommene Fotos verwerfen
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        ScanWerk.fehler = null
+        onDispose { if (!ScanWerk.laeuft) ScanWerk.eingang = emptyList() }
+    }
+    LaunchedEffect(ScanWerk.fertig) {
+        ScanWerk.fertig?.let {
+            ScanWerk.fertig = null
+            onFertig(it)
+        }
+    }
+
+    Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                // Kopf
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(end = 12.dp)) {
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück") }
+                    Column(Modifier.weight(1f)) {
+                        Text("✂ Zuschneiden", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            when {
+                                sucht -> "✨ Artikel wird gesucht …"
+                                seiten.size > 1 -> "Seite ${aktiv + 1} von ${seiten.size} · Ecken ziehen"
+                                else -> "Ecken ziehen – auch schräg, wird gerade entzerrt"
+                            },
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+                // Typ
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf("artikel" to "📰 Artikel", "dokument" to "📄 Dokument").forEach { (k, l) ->
+                        FilterChip(selected = typ == k, onClick = { typ = k; typGewaehlt = true }, label = { Text(l) })
+                    }
+                    if (!typGewaehlt && seiten.isNotEmpty()) Text("✨ Vorschlag", style = MaterialTheme.typography.labelSmall)
+                }
+                // Seiten
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    seiten.forEachIndexed { i, (_, s) ->
+                        val bild = remember(s.bild, s.version) { s.bild.asImageBitmap() }
+                        Box(
+                            Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .then(if (i == aktiv) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp)) else Modifier)
+                                .clickable { aktiv = i }
+                        ) {
+                            androidx.compose.foundation.Image(bild, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            Text(
+                                "${i + 1}", color = Color.White, style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.align(Alignment.BottomEnd).background(Color.Black.copy(alpha = 0.5f)).padding(horizontal = 4.dp)
+                            )
+                        }
+                    }
+                    Box {
+                        OutlinedButton(onClick = { hinzu = true }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("➕ Seite") }
+                        DropdownMenu(expanded = hinzu, onDismissRequest = { hinzu = false }) {
+                            DropdownMenuItem(text = { Text("📷  Kamera") }, onClick = { hinzu = false; starter.kamera() })
+                            DropdownMenuItem(text = { Text("🖼  Galerie") }, onClick = { hinzu = false; starter.galerie() })
+                        }
+                    }
+                    if (seiten.size > 1) {
+                        TextButton(onClick = {
+                            if (aktiv > 0) {
+                                val x = seiten.removeAt(aktiv); seiten.add(aktiv - 1, x); aktiv--
+                            }
+                        }, enabled = aktiv > 0) { Text("◀") }
+                        TextButton(onClick = {
+                            if (aktiv < seiten.lastIndex) {
+                                val x = seiten.removeAt(aktiv); seiten.add(aktiv + 1, x); aktiv++
+                            }
+                        }, enabled = aktiv < seiten.lastIndex) { Text("▶") }
+                        TextButton(onClick = {
+                            val p = seiten.removeAt(aktiv).first
+                            ScanWerk.eingang = ScanWerk.eingang - p
+                            aktiv = aktiv.coerceAtMost((seiten.size - 1).coerceAtLeast(0))
+                        }) { Text("🗑") }
+                    }
+                }
+                // Editor
+                Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp)) {
+                    val s = seiten.getOrNull(aktiv)?.second
+                    if (s != null) {
+                        ZuschnittEditor(s)
+                    } else {
+                        Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                            LeerHinweis("Kein Foto", "Nimm ein Foto auf oder wähle eines aus der Galerie.")
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(onClick = { starter.kamera() }) { Text("📷 Kamera") }
+                                FilledTonalButton(onClick = { starter.galerie() }) { Text("🖼 Galerie") }
+                            }
+                        }
+                    }
+                }
+                // Werkzeuge
+                val s = seiten.getOrNull(aktiv)?.second
+                if (s != null) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LeistenKnopf("✨", "Auto", aktiv = !sucht) { scope.launch { auto(s, aktiv == 0) } }
+                        LeistenKnopf("⟳", "Drehen", aktiv = !sucht) {
+                            scope.launch {
+                                s.bild = withContext(Dispatchers.Default) { ScanWerk.drehen(s.bild) }
+                                s.version++
+                                auto(s, false)
+                            }
+                        }
+                        LeistenKnopf("⬚", "Ganzes Bild") { s.ecken = ScanSeite.ganz(s.bild) }
+                        LeistenKnopf("☀", if (s.kontrast) "Lesbar ✓" else "Lesbar", hervor = s.kontrast) { s.kontrast = !s.kontrast }
+                    }
+                    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (aktiv < seiten.lastIndex) {
+                            OutlinedButton(onClick = { aktiv++ }, modifier = Modifier.weight(1f).height(52.dp)) { Text("Weiter ▶") }
+                        }
+                        Button(
+                            onClick = { ScanWerk.auswerten(ctx, seiten.map { it.second }, typ) },
+                            enabled = !ScanWerk.laeuft && !sucht,
+                            modifier = Modifier.weight(1.4f).height(52.dp)
+                        ) { Text(if (seiten.size > 1) "✓ ${seiten.size} Seiten übernehmen" else "✓ Übernehmen", maxLines = 1) }
+                    }
+                }
+                ScanWerk.fehler?.let { f ->
+                    Text(f, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                }
+            }
+            // Auswertung läuft: sanfter Schleier mit Fortschritt
+            androidx.compose.animation.AnimatedVisibility(
+                visible = ScanWerk.laeuft,
+                enter = androidx.compose.animation.fadeIn(tween(250)),
+                exit = androidx.compose.animation.fadeOut(tween(250))
+            ) {
+                Box(
+                    Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)).clickable(enabled = false) {},
+                    contentAlignment = Alignment.Center
+                ) {
+                    Card(shape = RoundedCornerShape(24.dp)) {
+                        Column(
+                            Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            CircularProgressIndicator()
+                            Text(ScanWerk.stand.ifBlank { "Einen Moment …" }, style = MaterialTheme.typography.bodyLarge)
+                            Text("Du kannst die Seite verlassen – der Scan erscheint im Reiter „Scans“.", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Foto mit Rahmen: 4 Ecken ziehen (Lupe hilft beim genauen Setzen), Rahmen innen verschieben. */
+@Composable
+fun ZuschnittEditor(s: ScanSeite) {
+    var groesse by remember { mutableStateOf(IntSize.Zero) }
+    val bild = remember(s.bild, s.version) { s.bild.asImageBitmap() }
+    val bw = s.bild.width.toFloat()
+    val bh = s.bild.height.toFloat()
+    val skala = if (groesse.width == 0) 1f else minOf(groesse.width / bw, groesse.height / bh)
+    val ox = (groesse.width - bw * skala) / 2f
+    val oy = (groesse.height - bh * skala) / 2f
+    var zieht by remember { mutableIntStateOf(-1) }
+    val farbe = MaterialTheme.colorScheme.primary
+
+    fun zuAnsicht(p: PointF) = Offset(ox + p.x * skala, oy + p.y * skala)
+    fun zuBild(o: Offset) = PointF(((o.x - ox) / skala).coerceIn(0f, bw), ((o.y - oy) / skala).coerceIn(0f, bh))
+
+    // Ecken gleiten weich an ihren Platz (z. B. nach ✨ Auto); beim Ziehen folgen sie direkt dem Finger
+    val anzeige = s.ecken.mapIndexed { i, p ->
+        animateOffsetAsState(
+            zuAnsicht(p),
+            if (zieht >= 0 || groesse.width == 0) snap() else tween(350),
+            label = "ecke$i"
+        ).value
+    }
+
+    Canvas(
+        Modifier
+            .fillMaxSize()
+            .onSizeChanged { groesse = it }
+            .pointerInput(s, skala, ox, oy) {
+                detectDragGestures(
+                    onDragStart = { o ->
+                        val e = s.ecken.map { zuAnsicht(it) }
+                        val i = e.indices.minByOrNull { (e[it] - o).getDistance() } ?: 0
+                        zieht = when {
+                            (e[i] - o).getDistance() < 48.dp.toPx() -> i
+                            o.x in minOf(e[0].x, e[3].x)..maxOf(e[1].x, e[2].x) && o.y in minOf(e[0].y, e[1].y)..maxOf(e[2].y, e[3].y) -> 4
+                            else -> -1
+                        }
+                    },
+                    onDragEnd = { zieht = -1 },
+                    onDragCancel = { zieht = -1 },
+                    onDrag = { change, d ->
+                        change.consume()
+                        when (zieht) {
+                            in 0..3 -> {
+                                val neu = s.ecken.toMutableList()
+                                neu[zieht] = zuBild(change.position)
+                                s.ecken = neu
+                            }
+                            4 -> {
+                                val dx = d.x / skala
+                                val dy = d.y / skala
+                                val minX = s.ecken.minOf { it.x }
+                                val maxX = s.ecken.maxOf { it.x }
+                                val minY = s.ecken.minOf { it.y }
+                                val maxY = s.ecken.maxOf { it.y }
+                                val gx = dx.coerceIn(-minX, bw - maxX)
+                                val gy = dy.coerceIn(-minY, bh - maxY)
+                                s.ecken = s.ecken.map { PointF(it.x + gx, it.y + gy) }
+                            }
+                        }
+                    }
+                )
+            }
+    ) {
+        if (groesse.width == 0) return@Canvas
+        val bildB = (bw * skala).toInt()
+        val bildH = (bh * skala).toInt()
+        drawImage(
+            bild, srcOffset = IntOffset.Zero, srcSize = IntSize(bild.width, bild.height),
+            dstOffset = IntOffset(ox.toInt(), oy.toInt()), dstSize = IntSize(bildB, bildH), filterQuality = FilterQuality.Medium
+        )
+        val p = anzeige
+        val rahmen = Path().apply {
+            moveTo(p[0].x, p[0].y); lineTo(p[1].x, p[1].y); lineTo(p[2].x, p[2].y); lineTo(p[3].x, p[3].y); close()
+        }
+        // außerhalb abdunkeln
+        clipPath(rahmen, clipOp = ClipOp.Difference) {
+            drawRect(Color.Black.copy(alpha = 0.55f), topLeft = Offset(ox, oy), size = Size(bw * skala, bh * skala))
+        }
+        drawPath(rahmen, Color.White.copy(alpha = 0.9f), style = Stroke(4.dp.toPx()))
+        drawPath(rahmen, farbe, style = Stroke(2.dp.toPx()))
+        p.forEachIndexed { i, e ->
+            val r = if (i == zieht) 14.dp.toPx() else 11.dp.toPx()
+            drawCircle(Color.Black.copy(alpha = 0.25f), r + 2.dp.toPx(), e + Offset(0f, 2.dp.toPx()))
+            drawCircle(Color.White, r, e)
+            drawCircle(farbe, r, e, style = Stroke(3.dp.toPx()))
+        }
+        // Lupe beim Ziehen einer Ecke
+        if (zieht in 0..3) {
+            val ecke = s.ecken[zieht]
+            val r = 56.dp.toPx()
+            val rand = 14.dp.toPx()
+            val links = zuAnsicht(ecke).x > size.width / 2
+            val mitte = Offset(if (links) r + rand else size.width - r - rand, r + rand)
+            val quelle = (2 * r / (skala * 2.5f)).toInt().coerceIn(8, minOf(bild.width, bild.height))
+            val sx = (ecke.x - quelle / 2f).toInt().coerceIn(0, bild.width - quelle)
+            val sy = (ecke.y - quelle / 2f).toInt().coerceIn(0, bild.height - quelle)
+            val lupe = Path().apply { addOval(Rect(mitte, r)) }
+            clipPath(lupe) {
+                drawRect(Color.Black, topLeft = mitte - Offset(r, r), size = Size(2 * r, 2 * r))
+                drawImage(
+                    bild, srcOffset = IntOffset(sx, sy), srcSize = IntSize(quelle, quelle),
+                    dstOffset = IntOffset((mitte.x - r).toInt(), (mitte.y - r).toInt()), dstSize = IntSize((2 * r).toInt(), (2 * r).toInt()),
+                    filterQuality = FilterQuality.Medium
+                )
+            }
+            drawCircle(Color.White, r, mitte, style = Stroke(3.dp.toPx()))
+            val f = 2 * r / quelle
+            val punkt = Offset(mitte.x - r + (ecke.x - sx) * f, mitte.y - r + (ecke.y - sy) * f)
+            drawCircle(farbe, 5.dp.toPx(), punkt)
+            drawCircle(Color.White, 5.dp.toPx(), punkt, style = Stroke(1.5f.dp.toPx()))
+        }
+    }
+}
+
+// ======================= Scan-Ansicht =======================
+
+private fun inKalender(ctx: Context, frist: String, titel: String) {
+    try {
+        val teile = frist.split("|", limit = 2)
+        val tag = java.time.LocalDate.parse(Regex("\\d{4}-\\d{2}-\\d{2}").find(teile[0])!!.value)
+        val ms = tag.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val was = teile.getOrNull(1)?.trim()?.ifBlank { null } ?: titel
+        ctx.startActivity(
+            Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
+                .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, ms)
+                .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, ms + 86_400_000L)
+                .putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, true)
+                .putExtra(CalendarContract.Events.TITLE, was)
+                .putExtra(CalendarContract.Events.DESCRIPTION, "Aus AI Snip: $titel")
+        )
+    } catch (e: Exception) {
+        DevLog.log("E725", "Kalender nicht verfügbar", e)
+        Toast.makeText(ctx, "E725: Kalender nicht verfügbar", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun fristText(f: String): String {
+    val d = Regex("(\\d{4})-(\\d{2})-(\\d{2})").find(f)
+    val was = f.substringAfter("|", "").trim()
+    val tag = d?.let { "${it.groupValues[3]}.${it.groupValues[2]}.${it.groupValues[1]}" } ?: f
+    return "📅 $tag" + if (was.isNotBlank()) " · $was" else ""
+}
+
+@Composable
+fun ScanAnsicht(id: Long, onBack: () -> Unit, zeigeArtikel: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val db = Db.get(ctx)
+    val rev = Live.rev
+    val s = remember(id, rev) { db.scan(id) }
+    if (s == null) {
+        Seite("Scan", onBack) { LeerHinweis("Scan nicht gefunden", "Er wurde vielleicht gelöscht.") }
+        return
+    }
+    var textOffen by remember { mutableStateOf(false) }
+    var sucht by remember { mutableStateOf(false) }
+    var gesucht by remember(id) { mutableStateOf(s.funde.isNotEmpty()) }
+    var webErgebnis by remember(id) { mutableStateOf<Ergebnis?>(null) }
+    var suchFehler by remember { mutableStateOf<String?>(null) }
+    val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+    val alsArtikel = remember(s) {
+        ArtikelText(
+            s.titel, s.quelle, "", s.text, false,
+            bild = s.fotos.firstOrNull()?.let { "file://$it" } ?: "",
+            fotos = s.fotos.drop(1).map { Foto("file://$it") }
+        )
+    }
+
+    fun suchen() {
+        sucht = true
+        suchFehler = null
+        scope.launch {
+            try {
+                val f = ScanWerk.onlineSuchen(s.titel, s.quelle)
+                db.setScanFunde(s.id, f)
+                if (f.isEmpty()) {
+                    // Nichts bei Google News: KI-Websuche
+                    webErgebnis = Ai.chat(
+                        alsArtikel, emptyList(),
+                        "Finde diesen Artikel im Internet. Nenne die passenden Fundstellen mit Titel, Quelle und Link " +
+                            "und sag kurz, ob sie zum fotografierten Text passen.",
+                        web = true
+                    )
+                }
+            } catch (e: Exception) {
+                suchFehler = fehlerText(e)
+            } finally {
+                sucht = false
+                gesucht = true
+            }
+        }
+    }
+
+    Seite(scanTypName(s.typ), onBack) {
+        if (s.fotos.isNotEmpty()) {
+            ArtikelFotos(alsArtikel, hoehe = 260.dp, ecken = 16.dp, lokal = true)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            Abzeichen(scanTypName(s.typ))
+            if (s.fotos.size > 1) Abzeichen("📄 ${s.fotos.size} Seiten")
+            Abzeichen("gescannt " + SCAN_DATUM.format(Date(s.ts)))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(s.titel, style = titelStil().copy(fontSize = MaterialTheme.typography.headlineSmall.fontSize), modifier = Modifier.weight(1f))
+            VorleseKnopf(s.zf, s.titel, bildUrl = alsArtikel.bild)
+        }
+        val unter = listOf(s.quelle, s.datum).filter { it.isNotBlank() }.joinToString(" · ")
+        if (unter.isNotBlank()) Text(unter, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+        // Fristen → Kalender
+        if (s.fristen.isNotEmpty()) {
+            Karte("📅 Fristen") {
+                s.fristen.forEach { f ->
+                    FilledTonalButton(onClick = { inKalender(ctx, f, s.titel) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(fristText(f) + "  → Kalender", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Formatiert(s.zf)
+                TextAktionen(s.zf, s.titel, bildUrl = alsArtikel.bild)
+            }
+        }
+        // Erkannter Text
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { textOffen = !textOffen }) {
+                    Text("📄 Erkannter Text", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    KlappPfeil(textOffen, MaterialTheme.colorScheme.onSurface)
+                }
+                Aufklappen(textOffen) {
+                    Text(s.text, style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = {
+                        clip.setText(androidx.compose.ui.text.AnnotatedString(s.text))
+                        Toast.makeText(ctx, "Text kopiert", Toast.LENGTH_SHORT).show()
+                    }) { Text("Text kopieren") }
+                }
+            }
+        }
+        // Im Netz suchen
+        if (s.typ == "artikel") {
+            Text("🔎 Im Netz", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+            if (!gesucht || (s.funde.isEmpty() && webErgebnis == null && suchFehler == null && !sucht)) {
+                Button(onClick = { suchen() }, enabled = !sucht, modifier = Modifier.fillMaxWidth().height(50.dp)) {
+                    Text(if (sucht) "Wird gesucht …" else "🔎 Artikel im Netz suchen")
+                }
+            }
+            if (sucht) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Google News wird durchsucht …", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            s.funde.forEachIndexed { i, f ->
+                FundKarte(f, s, alsArtikel, startOffen = i == 0, zeigeArtikel = zeigeArtikel)
+            }
+            webErgebnis?.let { e ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("🌐 KI-Websuche" + if (e.anbieter.isNotBlank()) " · via ${e.anbieter}" else "", style = MaterialTheme.typography.titleSmall)
+                        Formatiert(e.text)
+                    }
+                }
+            }
+            suchFehler?.let { FehlerKarte(it) { suchen() } }
+            if (gesucht && s.funde.isNotEmpty()) {
+                TextButton(onClick = { suchen() }, enabled = !sucht) { Text("↻ Erneut suchen") }
+            }
+        }
+        TextButton(onClick = { db.scanLoeschen(s.id); onBack() }) {
+            Text("🗑 Scan löschen", color = MaterialTheme.colorScheme.error)
+        }
+        Spacer(Modifier.height(untenFrei()))
+    }
+}
+
+/** Aufklappbare Unterkarte zu einem Online-Fund – aufgeklappt wie ein Artikel aus dem Feed. */
+@Composable
+private fun FundKarte(f: ScanFund, s: Scan, scanArtikel: ArtikelText, startOffen: Boolean, zeigeArtikel: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var offen by remember(f.link) { mutableStateOf(startOffen) }
+    var a by remember(f.link) { mutableStateOf<ArtikelText?>(null) }
+    var e by remember(f.link) { mutableStateOf<Ergebnis?>(null) }
+    var echt by remember(f.link) { mutableStateOf(f.link) }
+    var laedt by remember(f.link) { mutableStateOf(false) }
+    var fehler by remember(f.link) { mutableStateOf<String?>(null) }
+    var vergleich by remember { mutableStateOf<String?>(null) }
+    var vergleicht by remember { mutableStateOf(false) }
+
+    LaunchedEffect(offen) {
+        if (offen && a == null && !laedt) {
+            laedt = true
+            fehler = null
+            try {
+                if (f.link.contains("news.google.")) echt = GoogleAufloeser.aufloesen(f.link) ?: f.link
+                val t = withContext(Dispatchers.IO) { ArtikelLeser.lade(echt) }
+                a = t
+                e = Ai.artikel(ctx, t, Einst.artikelProfil(), Einst.laenge)
+            } catch (x: Exception) {
+                fehler = fehlerText(x)
+            } finally {
+                laedt = false
+            }
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.weichGroesse().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { offen = !offen }) {
+                Column(Modifier.weight(1f)) {
+                    Text(f.titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        listOf(f.quelle, if (f.ts > 0) SCAN_DATUM.format(Date(f.ts)) else "").filter { it.isNotBlank() }.joinToString(" · "),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+                KlappPfeil(offen, MaterialTheme.colorScheme.onSurface)
+            }
+            Aufklappen(offen) {
+                if (laedt) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Artikel wird geladen und zusammengefasst …", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                a?.let { t -> ArtikelFotos(t, hoehe = 180.dp, ecken = 12.dp) }
+                e?.let { r ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Zusammenfassung", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                        VorleseKnopf(r.text, a?.titel ?: f.titel, bildUrl = a?.bild ?: "")
+                    }
+                    Formatiert(r.text)
+                    TextAktionen(r.text, a?.titel ?: f.titel, bildUrl = a?.bild ?: "")
+                }
+                fehler?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { zeigeArtikel(echt) }, modifier = Modifier.weight(1f)) { Text("Ganzer Artikel", maxLines = 1) }
+                    OutlinedButton(
+                        onClick = {
+                            val t = a ?: return@OutlinedButton
+                            vergleicht = true
+                            scope.launch {
+                                vergleich = try {
+                                    Ai.vergleichen(listOf("Dein Foto (${s.quelle.ifBlank { "Scan" }})" to scanArtikel.text, t.quelle to t.text)).text
+                                } catch (x: Exception) {
+                                    fehlerText(x)
+                                } finally {
+                                    vergleicht = false
+                                }
+                            }
+                        },
+                        enabled = a != null && !vergleicht,
+                        modifier = Modifier.weight(1f)
+                    ) { Text(if (vergleicht) "…" else "⚖ Vergleichen", maxLines = 1) }
+                }
+            }
+        }
+    }
+    vergleich?.let { v ->
+        AlertDialog(
+            onDismissRequest = { vergleich = null },
+            title = { Text("⚖ Foto vs. online") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) { Formatiert(v) } },
+            confirmButton = { TextButton(onClick = { vergleich = null }) { Text("Schließen") } }
+        )
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiStart.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiStart.kt' <<'AISNIP_EOF'
 @file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -15768,6 +17720,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.animation.animateContentSize
 
 @Composable
 fun StartScreen(
@@ -16034,6 +17987,19 @@ fun StartScreen(
         val aktivChat = aktivKey?.let { k -> appGruppen.flatMap { it.second }.firstOrNull { it.first == k } }
         var leisteHoehe by remember { mutableStateOf(0) }
         val dichteL = androidx.compose.ui.platform.LocalDensity.current
+        // Knöpfe der Antwortleiste: beim Hochscrollen (ältere Nachrichten lesen) weg, beim Runterscrollen zurück
+        var leisteKnoepfe by remember { mutableStateOf(true) }
+        LaunchedEffect(listState) {
+            var letzt = listState.firstVisibleItemIndex.toLong() * 100_000L + listState.firstVisibleItemScrollOffset
+            androidx.compose.runtime.snapshotFlow {
+                listState.firstVisibleItemIndex.toLong() * 100_000L + listState.firstVisibleItemScrollOffset
+            }.collect { p ->
+                val d = p - letzt
+                if (d < -40) leisteKnoepfe = false
+                if (d > 40 || !listState.canScrollForward) leisteKnoepfe = true
+                if (kotlin.math.abs(d) > 40) letzt = p
+            }
+        }
         BoxWithConstraints(Modifier.fillMaxSize()) {
         val leisteMax = maxHeight * 0.5f
         // Inhalt endet unter der Statusleiste – die Uhrzeit liegt nie über dem Text
@@ -16289,7 +18255,7 @@ fun StartScreen(
                     .align(Alignment.BottomCenter)
                     .onSizeChanged { leisteHoehe = it.height }
             ) {
-                ChatKarte(k, aktivChat.second, fmt, teil = "leiste", einklappen = einklappen, naechster = naechster, leisteMax = leisteMax)
+                ChatKarte(k, aktivChat.second, fmt, teil = "leiste", einklappen = einklappen, naechster = naechster, leisteMax = leisteMax, knoepfe = leisteKnoepfe)
             }
         }
         Belohnung(belohnung)
@@ -16478,7 +18444,8 @@ fun ChatKarte(
     teil: String = "ganz",
     einklappen: (String) -> Unit = {},
     naechster: (String) -> Unit = {},
-    leisteMax: androidx.compose.ui.unit.Dp = 400.dp
+    leisteMax: androidx.compose.ui.unit.Dp = 400.dp,
+    knoepfe: Boolean = true
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -16537,38 +18504,24 @@ fun ChatKarte(
         ) {
             Column(
                 Modifier
+                    .animateContentSize(androidx.compose.animation.core.tween(220))
                     .heightIn(max = leisteMax)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    "↩ " + neueste.chat, style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-                AntwortBereich(schluessel, liste)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
-                        onClick = { zusammenfassen() }, enabled = !laeuft,
-                        contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.weight(1.2f)
-                    ) {
-                        Text(
-                            when {
-                                laeuft -> "📝 …"
-                                neuSeit.isNotEmpty() -> "📝 Neue (${neuSeit.size})"
-                                else -> "📝 Zusammenf."
-                            },
-                            maxLines = 1
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { einklappen(schluessel) },
-                        contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.weight(0.8f)
-                    ) { Text("▲ Zu", maxLines = 1) }
-                    Button(
-                        onClick = { naechster(schluessel) },
-                        contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.weight(1f)
-                    ) { Text("Nächster ▶", maxLines = 1) }
+                AntwortBereich(schluessel, liste, knoepfe = knoepfe) {
+                    LeistenKnopf(
+                        "📝",
+                        when {
+                            laeuft -> "…"
+                            neuSeit.isNotEmpty() -> "Neue (${neuSeit.size})"
+                            else -> "Zusammenf."
+                        },
+                        aktiv = !laeuft
+                    ) { zusammenfassen() }
+                    LeistenKnopf("▲", "Zu") { einklappen(schluessel) }
+                    LeistenKnopf("▶", "Nächster", hervor = true, gewicht = 1.2f) { naechster(schluessel) }
                 }
                 val f = fehler
                 if (f != null) Text(f, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -18315,6 +20268,8 @@ cat > 'app/src/main/res/values/strings.xml' <<'AISNIP_EOF'
     <string name="sendehelfer_name">AI Snip Sende-Helfer</string>
     <string name="sendehelfer_beschreibung">Setzt deine in AI Snip geschriebene Antwort im Messenger (WhatsApp, Discord, Telegram, Signal, SMS) ins Eingabefeld und drückt auf Wunsch Senden. Arbeitet nur direkt nachdem du in AI Snip auf Senden getippt hast und nur in den Apps, die du in AI Snip dafür freigegeben hast. Es werden keine Inhalte gespeichert oder weitergegeben.</string>
     <string name="widget_beschreibung">Neueste Schlagzeilen zu deinen Stichwörtern und ungelesene Chats</string>
+    <string name="kurz_scannen">Scannen</string>
+    <string name="lang_scannen">Foto scannen &amp; zusammenfassen</string>
 </resources>
 AISNIP_EOF
 
@@ -18349,6 +20304,7 @@ cat > 'app/src/main/res/xml/dateien.xml' <<'AISNIP_EOF'
 <paths>
     <cache-path name="teilen" path="teilen/" />
     <cache-path name="update" path="update/" />
+    <cache-path name="scan" path="scan/" />
 </paths>
 AISNIP_EOF
 
@@ -18363,6 +20319,28 @@ cat > 'app/src/main/res/xml/sendehelfer.xml' <<'AISNIP_EOF'
     android:description="@string/sendehelfer_beschreibung"
     android:notificationTimeout="100"
     android:packageNames="com.whatsapp,com.whatsapp.w4b,com.discord,org.telegram.messenger,org.thoughtcrime.securesms,com.google.android.apps.messaging,com.samsung.android.messaging" />
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/res/xml/shortcuts.xml")"
+cat > 'app/src/main/res/xml/shortcuts.xml' <<'AISNIP_EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="scannen"
+        android:shortcutLongLabel="@string/lang_scannen"
+        android:shortcutShortLabel="@string/kurz_scannen">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.mishkarockheart.aisnip.MainActivity"
+            android:targetPackage="com.mishkarockheart.aisnip">
+            <extra
+                android:name="seite"
+                android:value="scankamera" />
+        </intent>
+    </shortcut>
+</shortcuts>
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/res/xml/snip_widget.xml")"
