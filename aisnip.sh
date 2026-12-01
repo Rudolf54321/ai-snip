@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.8.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.8.2 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,6 +8,13 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.8.2 – Zuschnitt & Namen
+
+- ✎ **Ausgabe und Buch selbst benennen:** „➕ Neue Ausgabe …“ / „➕ Neues Buch …“ fragt nach dem Namen (z. B. „WWF Magazin 1“, beim Buch auch Autor). ✎ daneben benennt eine vorhandene um. Leer lassen = KI-Vorschlag.
+- ✂ **Zuschnitt eng am Text** bei Magazin, Buch und Dokument – links und rechts wird nichts mehr abgeschnitten, Ränder fallen weg. Typ wechseln setzt den Zuschnitt passend neu.
+- ☀ **Lesbar mit Vorschau:** Der Kontrast ist sofort im Foto zu sehen.
+- 🖼 **Presse-Service & Co.:** Bessere Titelbild-Suche (Logos und Wappen zählen nicht), „🖼 Bild suchen“ auf jeder Karte ohne Bild. Steht als Titel nur die Bildquelle („Foto / Agentur“), wird der erste Satz des Artikels zum Titel.
+
 ## Neu in AI Snip 3.8.1 – Bilder finden
 
 - 🖼 **Bessere Bildsuche im Feed:** Liest bei Bedarf mehr von der Seite (Titelbild-Angabe weiter hinten), nimmt sonst das erste passende Foto. Download-Vorschaubilder (z. B. Presse-Service) zählen nicht mehr als Werbung.
@@ -150,7 +157,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.8.1
+3.8.2
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -3236,7 +3243,7 @@ fun ArtikelBild(
     ) {
         Themenkarte(titel, quelle, Modifier.fillMaxSize())
         // Früher kein Bild gefunden: per Hand noch einmal suchen
-        if (!zeigen && erlaubt && link.startsWith("http") && (bild == "-" || sucht)) {
+        if (!zeigen && erlaubt && link.startsWith("http") && (bild == "-" || sucht || (bild.isEmpty() && !nachladen))) {
             androidx.compose.material3.TextButton(
                 onClick = { if (!sucht) { bild = ""; versuch++ } },
                 modifier = Modifier
@@ -3567,11 +3574,19 @@ object BildErsatz {
     // Titelbild-Angabe – sonst das größte Foto im Artikel (keine Logos/Icons, mind. 300 px breit)
     private const val OG_JS = "(function(){var m=document.querySelector('meta[property=\"og:image\"],meta[name=\"og:image\"]," +
         "meta[name=\"twitter:image\"],meta[property=\"twitter:image\"]');if(m&&m.content)return m.content;" +
-        "var b=null,g=0,bs=document.querySelectorAll('article img, main img, img');" +
-        "for(var i=0;i<bs.length;i++){var x=bs[i],s=x.currentSrc||x.getAttribute('data-src')||x.src||'';var r=x.getBoundingClientRect();" +
-        "var w=x.naturalWidth||parseInt(x.getAttribute('width'))||r.width||0;var h=x.naturalHeight||parseInt(x.getAttribute('height'))||r.height||w*0.6;" +
-        "if(!s||s.indexOf('data:')==0||/logo|icon|sprite|avatar|pixel|banner|werbung/i.test(s))continue;" +
-        "if(w<300||h<150)continue;if(w*h>g){g=w*h;b=s;}}return b||'';})()"
+        // Bilder werden im unsichtbaren Browser nicht geladen – deshalb nach Merkmalen bewerten statt nach Größe
+        "var b=null,g=-99,bs=document.querySelectorAll('img');" +
+        "for(var i=0;i<bs.length;i++){var x=bs[i],s=x.currentSrc||x.getAttribute('data-src')||x.src||'';" +
+        "var t=(s+' '+(x.alt||'')+' '+(x.className||'')+' '+(x.id||'')).toLowerCase();" +
+        "if(!s||s.indexOf('data:')==0)continue;" +
+        "if(/logo|icon|sprite|avatar|pixel|banner|werbung|wappen|header|kopf|emblem|badge|button|social|share/.test(t))continue;" +
+        "var w=x.naturalWidth||parseInt(x.getAttribute('width'))||0,h=x.naturalHeight||parseInt(x.getAttribute('height'))||0;" +
+        "if(w&&w<200)continue;if(h&&h<120)continue;var p=0;" +
+        "if(/\\.jpe?g(\\?|$)/i.test(s))p+=3;if(/\\.(png|gif|svg)(\\?|$)/i.test(s))p-=2;" +
+        "if(x.closest&&x.closest('article,main,figure,.content,#content'))p+=2;" +
+        "if(/foto|photo|bild|image|medi|upload|thumb|vorschau/.test(t))p+=1;" +
+        "if(w*h>0)p+=Math.min(3,w*h/200000);" +
+        "if(p>g){g=p;b=s;}}return g>0?(b||''):'';})()"
 
     suspend fun og(url: String, host: String): String? {
         // Seiten ohne Erfolg nach 3 Versuchen in dieser Sitzung nicht weiter belasten
@@ -4916,6 +4931,14 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
     }
 
     /** Aufgelöste echte Adresse eines Google-News-Artikels speichern. */
+    fun feedTitel(link: String): String =
+        readableDatabase.rawQuery("SELECT titel FROM feed WHERE link = ?", arrayOf(link)).use { if (it.moveToFirst()) it.getString(0) ?: "" else "" }
+
+    fun setTitel(link: String, titel: String) {
+        writableDatabase.update("feed", ContentValues().apply { put("titel", titel) }, "link = ?", arrayOf(link))
+        Live.rev++
+    }
+
     fun setOriginal(link: String, original: String) {
         writableDatabase.update("feed", ContentValues().apply { put("original", original) }, "link = ?", arrayOf(link))
     }
@@ -7090,6 +7113,17 @@ object GoogleAufloeser {
         if (ziel.contains("google.", ignoreCase = true)) return
         val db = Db.get(ctx)
         db.setOriginal(link, ziel)
+        // Titel ist nur ein Fotonachweis (z. B. „Stadt Dortmund / Roland Gorecki“): ersten Satz der Beschreibung nehmen
+        try {
+            val titel = db.feedTitel(link)
+            if (Regex("^[^.:!?]{3,50} / [^.:!?]{3,40}$").matches(titel.trim())) {
+                val a = ArtikelLeser.lade(ziel)
+                val satz = Regex("^(.{25,160}?[.!?])(\\s|$)").find(a.text.trim())?.groupValues?.get(1)
+                    ?: a.text.trim().lineSequence().firstOrNull { it.length > 25 }?.take(140)
+                if (!satz.isNullOrBlank()) db.setTitel(link, satz.trim())
+            }
+        } catch (_: Exception) {
+        }
         val bild = try {
             Feeds.ogBild(ziel)
         } catch (_: Exception) {
@@ -9509,6 +9543,35 @@ object ScanWerk {
         )
     }
 
+    /**
+     * Rahmen um den ganzen Text der Seite (Magazin, Buch, Dokument): eng an der äußersten Textzeile,
+     * einzelne Ausreißer (Schrift auf dem Tisch, einer Verpackung …) werden ignoriert.
+     */
+    fun textRahmen(z: List<ScanZeile>, bw: Int, bh: Int): RectF? {
+        val zeilen = z.filter { it.text.trim().length >= 3 && it.rahmen.width() > 4 }
+        if (zeilen.size < 3) return null
+        val hoehen = zeilen.map { it.rahmen.height() }.sorted()
+        val median = hoehen[hoehen.size / 2]
+        // Ausreißer: Zeilen, die weit weg von allen anderen liegen
+        val dicht = zeilen.filter { a ->
+            zeilen.count { b ->
+                b !== a && kotlin.math.abs(b.rahmen.centerY() - a.rahmen.centerY()) < 6 * median &&
+                    kotlin.math.abs(b.rahmen.centerX() - a.rahmen.centerX()) < bw * 0.5f
+            } >= 2
+        }.ifEmpty { zeilen }
+        fun rand(werte: List<Float>, anteil: Float) = werte.sorted().let { it[((it.size - 1) * anteil).toInt().coerceIn(0, it.lastIndex)] }
+        val viele = dicht.size >= 12
+        val l = if (viele) rand(dicht.map { it.rahmen.left }, 0.01f) else dicht.minOf { it.rahmen.left }
+        val t = if (viele) rand(dicht.map { it.rahmen.top }, 0.01f) else dicht.minOf { it.rahmen.top }
+        val r = if (viele) rand(dicht.map { it.rahmen.right }, 0.99f) else dicht.maxOf { it.rahmen.right }
+        val b = if (viele) rand(dicht.map { it.rahmen.bottom }, 0.99f) else dicht.maxOf { it.rahmen.bottom }
+        val abstand = median * 0.9f
+        return RectF(
+            (l - abstand).coerceAtLeast(0f), (t - abstand).coerceAtLeast(0f),
+            (r + abstand).coerceAtMost(bw.toFloat()), (b + abstand).coerceAtMost(bh.toFloat())
+        )
+    }
+
     /** Typ-Vorschlag aus dem erkannten Text. */
     fun typVorschlag(z: List<ScanZeile>): String {
         val t = z.joinToString(" ") { it.text }
@@ -9589,7 +9652,10 @@ object ScanWerk {
      */
     fun auswerten(
         ctx: Context, seiten: List<ScanSeite>, typ: String, sammlung: Long = 0L, manga: Boolean = false,
-        zielSprache: String = Einst.zielSprache
+        zielSprache: String = Einst.zielSprache,
+        /** Selbst vergebener Name für ein neues Buch / eine neue Ausgabe (leer = KI-Vorschlag). */
+        neuTitel: String = "",
+        neuAutor: String = ""
     ) {
         if (laeuft) return
         val c = ctx.applicationContext
@@ -9656,7 +9722,7 @@ object ScanWerk {
                 val datumHeute = java.text.SimpleDateFormat("dd.MM.", java.util.Locale.GERMANY).format(java.util.Date())
                 when (typ) {
                     "buch" -> {
-                        val sid = vorhanden?.id ?: db.sammlungNeu("buch", a.buch.ifBlank { "Buch vom $datumHeute" }, a.autor)
+                        val sid = vorhanden?.id ?: db.sammlungNeu("buch", neuTitel.ifBlank { a.buch.ifBlank { "Buch vom $datumHeute" } }, neuAutor.ifBlank { a.autor })
                         // Platzhalter-Titel durch den erkannten ersetzen
                         if (vorhanden != null && vorhanden.titel.startsWith("Buch vom") && a.buch.isNotBlank()) db.sammlungSetzen(sid, a.buch, a.autor.ifBlank { null })
                         else db.sammlungSetzen(sid)
@@ -9664,7 +9730,7 @@ object ScanWerk {
                         fertig = db.scanSpeichern(Scan(0, ts, "buch", a.titel, a.buch.ifBlank { vorhanden?.titel ?: "" }, a.datum, text, a.zf, pfade, emptyList(), emptyList(), sid))
                     }
                     "magazin" -> {
-                        val sid = vorhanden?.id ?: db.sammlungNeu("magazin", a.buch.ifBlank { "Magazin vom $datumHeute" }, "")
+                        val sid = vorhanden?.id ?: db.sammlungNeu("magazin", neuTitel.ifBlank { a.buch.ifBlank { "Magazin vom $datumHeute" } }, "")
                         db.sammlungSetzen(sid)
                         val teile = a.beitraege.ifEmpty { listOf(a.titel to a.zf) }
                         val ids = teile.mapIndexed { i, (titel, zf) ->
@@ -15885,7 +15951,7 @@ val HILFE = listOf(
     ),
     "Reiter „Scans“" to listOf(
         "📷 Scannen: Kamera oder Galerie (auch mehrere Seiten). Oder in jeder App ein Bild teilen → „AI Snip“ (derselbe Eintrag wie für Links – kein zusätzliches Symbol). App-Symbol lange drücken → „Scannen“ öffnet direkt die Kamera.",
-        "✂ Zuschneiden: AI Snip sucht den Artikel im Foto automatisch (Überschrift + zugehörige Spalte, ohne Menüs und Werbung). Ecken ziehen – eine Lupe hilft beim genauen Setzen; schräg gezogene Ecken werden gerade entzerrt. ✨ Auto · ⟳ Drehen · ⬚ Ganzes Bild · ☀ Lesbar (mehr Kontrast für Papierfotos).",
+        "✂ Zuschneiden: AI Snip sucht den Artikel im Foto automatisch (Überschrift + zugehörige Spalte, ohne Menüs und Werbung). Ecken ziehen – eine Lupe hilft beim genauen Setzen; schräg gezogene Ecken werden gerade entzerrt. ✨ Auto · ⟳ Drehen · ⬚ Ganzes Bild · ☀ Lesbar (mehr Kontrast für Papierfotos – sofort in der Vorschau sichtbar). Bei Magazin, Buch und Dokument schneidet Auto eng am Text zu; ein Typwechsel setzt den Zuschnitt neu.",
         "Typ oben wählen: 📰 Artikel oder 📄 Dokument (Brief, Rechnung, Bescheid) – AI Snip schlägt ihn selbst vor. Mehrere Seiten: ➕ Seite, ◀ ▶ zum Umsortieren, 🗑 zum Entfernen.",
         "Die Texterkennung läuft auf dem Handy (Google ML Kit) – das Foto verlässt das Handy nicht, nur der erkannte Text geht an die KI.",
         "Artikel: Zusammenfassung wie im Feed. „🔎 Artikel im Netz suchen“ sucht über Google News (kostenlos) und zeigt bis zu 3 Funde als aufklappbare Unterkarten – aufgeklappt wie ein Artikel aus dem Feed, mit „⚖ Vergleichen“ (Foto gegen Online-Fassung). Findet Google News nichts, sucht die KI im Web.",
@@ -15907,7 +15973,7 @@ val HILFE = listOf(
         "📖 Buch: Seiten scannen – AI Snip schreibt eine Inhaltsangabe (Roman: Handlung und Figuren, Sachbuch: Kernaussagen und Merksätze). Kopfzeilen und Seitenzahlen werden ignoriert.",
         "Bücherregal: Im Reiter „Scans“ unter „📖 Bücher“. Ein Tipp öffnet das Buch: „➕ Weiterlesen“ hängt neue Seiten an, „📜 Bisher passiert“ fasst alles bis zur letzten Seite zusammen – ohne Vorgriff auf später. 👥 Figuren bzw. 📚 Begriffe wachsen mit jedem Scan.",
         "Doppelseiten: Beim Typ Buch erscheint bei Querformat „⫿ Teilen“ – das Foto wird an der Mitte zwischen den Textspalten in linke und rechte Seite geteilt.",
-        "📘 Magazin: Eine Seite mit mehreren Beiträgen wird in einzelne Artikelkarten getrennt; die Ausgabe hält sie zusammen (Titel und Heftnummer werden erkannt). Jeder Beitrag kann einzeln im Netz gesucht werden.",
+        "📘 Magazin: Eine Seite mit mehreren Beiträgen wird in einzelne Artikelkarten getrennt; die Ausgabe hält sie zusammen (Titel und Heftnummer werden erkannt – oder selbst benennen: „➕ Neue Ausgabe …“ bzw. ✎ zum Umbenennen, z. B. „WWF Magazin 1“; bei Büchern auch Autor). Jeder Beitrag kann einzeln im Netz gesucht werden.",
         "💬 Comic: Hier schaut die KI auch auf die Bilder (Gemini, Claude oder ChatGPT nötig – kostet mehr Tokens). Lesereihenfolge links → rechts oder „⇠ Manga“. Fremdsprachige Sprechblasen werden übersetzt.",
         "Vorlesen: In Buch und Ausgabe liest „▶ Alle Abschnitte/Beiträge vorlesen“ alles nacheinander – ⏩ springt zum nächsten."
     ),
@@ -18255,6 +18321,10 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
     var typGewaehlt by remember { mutableStateOf(ScanWerk.zielTyp.isNotBlank()) }
     var ziel by remember { mutableStateOf(ScanWerk.ziel) }
     var zielMenue by remember { mutableStateOf(false) }
+    var neuTitel by remember { mutableStateOf("") }
+    var neuAutor by remember { mutableStateOf("") }
+    // Dialog: 0 = zu, 1 = neues Buch/neue Ausgabe benennen, 2 = gewählte umbenennen
+    var nameDialog by remember { mutableIntStateOf(0) }
     var manga by remember { mutableStateOf(false) }
     var zielSprache by remember { mutableStateOf(Einst.zielSprache) }
     val rev = Live.rev
@@ -18285,7 +18355,9 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
             z = ScanWerk.zeilen(s.bild)
         }
         if (ersteSeite && !typGewaehlt) typ = ScanWerk.typVorschlag(z)
-        val r = ScanWerk.artikelRahmen(z, s.bild.width, s.bild.height)
+        // Artikel: Überschrift + Spalte; Magazin/Buch/Dokument (oder keine Überschrift gefunden): eng um den ganzen Text
+        val r = (if (typ == "artikel" || typ == "uebersetzen") ScanWerk.artikelRahmen(z, s.bild.width, s.bild.height) else null)
+            ?: ScanWerk.textRahmen(z, s.bild.width, s.bild.height)
         s.ecken = if (r != null) listOf(PointF(r.left, r.top), PointF(r.right, r.top), PointF(r.right, r.bottom), PointF(r.left, r.bottom))
         else ScanSeite.ganz(s.bild)
         sucht = false
@@ -18354,7 +18426,14 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                         "artikel" to "📰 Artikel", "dokument" to "📄 Dokument", "buch" to "📖 Buch",
                         "magazin" to "📘 Magazin", "comic" to "💬 Comic", "uebersetzen" to "🌍 Übersetzen"
                     ).forEach { (k, l) ->
-                        FilterChip(selected = typ == k, onClick = { typ = k; typGewaehlt = true }, label = { Text(l) })
+                        FilterChip(selected = typ == k, onClick = {
+                            val artikelArt = { t: String -> t == "artikel" || t == "uebersetzen" }
+                            val neuerRahmen = artikelArt(typ) != artikelArt(k)
+                            typ = k; typGewaehlt = true
+                            // Anderer Typ → Zuschnitt passend neu setzen (Artikel: Spalte; sonst eng um den Text)
+                            val s = seiten.getOrNull(aktiv)?.second
+                            if (neuerRahmen && s != null && !sucht) scope.launch { auto(s, false, autoDrehen = false) }
+                        }, label = { Text(l) })
                     }
                     if (!typGewaehlt && seiten.isNotEmpty()) Text("✨ Vorschlag", style = MaterialTheme.typography.labelSmall)
                 }
@@ -18384,21 +18463,24 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                             Box {
                                 OutlinedButton(onClick = { zielMenue = true }, contentPadding = PaddingValues(horizontal = 12.dp)) {
                                     Text(
-                                        zielListe.firstOrNull { it.id == ziel }?.titel ?: (if (typ == "buch") "➕ Neues Buch" else "➕ Neue Ausgabe"),
+                                        zielListe.firstOrNull { it.id == ziel }?.titel
+                                            ?: neuTitel.ifBlank { if (typ == "buch") "➕ Neues Buch" else "➕ Neue Ausgabe" },
                                         maxLines = 1, overflow = TextOverflow.Ellipsis
                                     )
                                     Text(" ▾")
                                 }
                                 DropdownMenu(expanded = zielMenue, onDismissRequest = { zielMenue = false }) {
                                     DropdownMenuItem(
-                                        text = { Text(if (typ == "buch") "➕ Neues Buch" else "➕ Neue Ausgabe") },
-                                        onClick = { ziel = 0L; zielMenue = false }
+                                        text = { Text(if (typ == "buch") "➕ Neues Buch …" else "➕ Neue Ausgabe …") },
+                                        onClick = { ziel = 0L; zielMenue = false; nameDialog = 1 }
                                     )
                                     zielListe.forEach { z ->
                                         DropdownMenuItem(text = { Text((if (z.id == ziel) "✓ " else "") + z.titel) }, onClick = { ziel = z.id; zielMenue = false })
                                     }
                                 }
                             }
+                            // ✎ Namen geben bzw. ändern (z. B. „WWF Magazin 1“)
+                            IconButton(onClick = { nameDialog = if (ziel > 0) 2 else 1 }) { Text("✎") }
                         }
                     }
                 }
@@ -18504,7 +18586,8 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                         Button(
                             onClick = {
                                 ScanWerk.auswerten(
-                                    ctx, seiten.map { it.second }, typ, if (typ == "buch" || typ == "magazin") ziel else 0L, manga, zielSprache
+                                    ctx, seiten.map { it.second }, typ, if (typ == "buch" || typ == "magazin") ziel else 0L, manga, zielSprache,
+                                    neuTitel = neuTitel.trim(), neuAutor = neuAutor.trim()
                                 )
                             },
                             enabled = !ScanWerk.laeuft && !sucht,
@@ -18540,6 +18623,38 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                 }
             }
         }
+    }
+    if (nameDialog != 0) {
+        val vorhanden = zielListe.firstOrNull { it.id == ziel }
+        var t by remember(nameDialog) { mutableStateOf(if (nameDialog == 2) vorhanden?.titel ?: "" else neuTitel) }
+        var a by remember(nameDialog) { mutableStateOf(if (nameDialog == 2) vorhanden?.autor ?: "" else neuAutor) }
+        val buch = typ == "buch"
+        AlertDialog(
+            onDismissRequest = { nameDialog = 0 },
+            title = { Text(if (nameDialog == 2) "Umbenennen" else if (buch) "Neues Buch" else "Neue Ausgabe") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.OutlinedTextField(
+                        t, { t = it }, singleLine = true,
+                        label = { Text(if (buch) "Titel" else "Name, z. B. WWF Magazin 1") }
+                    )
+                    if (buch) androidx.compose.material3.OutlinedTextField(a, { a = it }, singleLine = true, label = { Text("Autor") })
+                    if (nameDialog == 1) Text("Leer lassen: Die KI schlägt einen Namen vor.", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (nameDialog == 2 && vorhanden != null) {
+                        db.sammlungSetzen(vorhanden.id, t.trim().ifBlank { vorhanden.titel }, a.trim())
+                    } else {
+                        neuTitel = t
+                        neuAutor = a
+                    }
+                    nameDialog = 0
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { nameDialog = 0 }) { Text("Abbrechen") } }
+        )
     }
 }
 
@@ -18612,9 +18727,16 @@ fun ZuschnittEditor(s: ScanSeite) {
         if (groesse.width == 0) return@Canvas
         val bildB = (bw * skala).toInt()
         val bildH = (bh * skala).toInt()
+        // „☀ Lesbar“: gleich in der Vorschau sehen (mehr Kontrast, helleres Papier) – wie später im Scan
+        val k = 1.35f
+        val v = (-0.5f * k + 0.5f) * 255f + 18f
+        val lesbar = if (s.kontrast) androidx.compose.ui.graphics.ColorFilter.colorMatrix(
+            androidx.compose.ui.graphics.ColorMatrix(floatArrayOf(k, 0f, 0f, 0f, v, 0f, k, 0f, 0f, v, 0f, 0f, k, 0f, v, 0f, 0f, 0f, 1f, 0f))
+        ) else null
         drawImage(
             bild, srcOffset = IntOffset.Zero, srcSize = IntSize(bild.width, bild.height),
-            dstOffset = IntOffset(ox.toInt(), oy.toInt()), dstSize = IntSize(bildB, bildH), filterQuality = FilterQuality.Medium
+            dstOffset = IntOffset(ox.toInt(), oy.toInt()), dstSize = IntSize(bildB, bildH), filterQuality = FilterQuality.Medium,
+            colorFilter = lesbar
         )
         val p = anzeige
         val rahmen = Path().apply {
