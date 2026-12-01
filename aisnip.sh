@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.7 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.8 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,6 +8,16 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.8 – Übersetzer & Handschrift
+
+- 🌍 **Übersetzer überall:** Unter jeder Zusammenfassung, jedem Originaltext und jedem Scan. Zielsprache wählbar (wird gemerkt), Vorlesen mit passender Stimme. Eigene Übersetzer-Seite (Scans → 📷 oder App-Symbol lange drücken).
+- ✍ **Handschrift & fremde Schriften:** Scanner-Typ „🌍 Übersetzen“ – die Bild-KI liest Handschrift, Sütterlin/Kurrent, Kyrillisch, Arabisch, Chinesisch … und liefert Abschrift + Übersetzung. Findet die Texterkennung kaum etwas, springt die Bild-KI auch bei anderen Typen ein.
+- 💬 **Chats:** 🌍 im Antwortfeld übersetzt deine Antwort in die Sprache des Chats – oder bei leerem Feld die letzten Nachrichten.
+- ✂ **Zuschnitt genauer:** Zentrierte Überschriften schneiden keine Textspalten mehr ab; Bildunterschriften und Text des Artikels darüber bleiben draußen.
+- 🔎 **Online-Funde wie Feed-Karten:** Kurz · Mittel · Ausführlich, Textstil, Fragen mit Websuche. Google News sucht mit Kernwörtern; findet es nichts, liefert die KI-Websuche ebenfalls Karten statt Text.
+- 🖼 **Keine Werbe-Bilder mehr** in Fotos von Artikeln (z. B. SPIEGEL-Teaser).
+- ⭐ **Gemerkt wie im Feed:** Karte antippen = öffnen, nach rechts wischen = entfernen, ❤ und ⇥ wie gewohnt.
+
 ## Neu in AI Snip 3.7 – Bücher, Magazine, Comics
 
 - 📖 **Bücher:** Seiten scannen → Inhaltsangabe. Bücherregal im Scans-Reiter, „➕ Weiterlesen“, „📜 Bisher passiert“ (ohne Spoiler), Figuren bzw. Begriffe wachsen mit. Doppelseiten lassen sich teilen.
@@ -133,7 +143,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.7
+3.8
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1104,6 +1114,74 @@ object Ai {
             beitraege = beitraege,
             anbieter = r.anbieter
         )
+    }
+
+    /** Übersetzung mit erkannter Ausgangssprache. */
+    data class Uebersetzung(val sprache: String, val text: String, val anbieter: String = "")
+
+    private fun teileUebersetzung(roh: String): Pair<String, String> {
+        val t = roh.trim()
+        val i = t.indexOf("\n---")
+        val kopf = if (i > 0) t.substring(0, i) else ""
+        val rumpf = (if (i > 0) t.substring(i + 4) else t).trim().removePrefix("-").trim()
+        val sprache = Regex("^\\s*\\**SPRACHE\\**\\s*:\\s*(.+)$", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+            .find(kopf)?.groupValues?.get(1)?.trim()?.trim('*') ?: ""
+        return sprache to rumpf
+    }
+
+    /** Text (auch Markdown) in die Zielsprache übersetzen – Formatierung bleibt. */
+    suspend fun uebersetzen(text: String, ziel: String): Uebersetzung = withContext(Dispatchers.IO) {
+        val r = anfrage(
+            "Übersetze den folgenden Text vollständig und natürlich ins $ziel. Behalte Absätze, Überschriften (##), " +
+                "Aufzählungen und **Fettdruck** bei. Namen bleiben, wie sie sind. Erkläre nichts. Antworte GENAU so:\n" +
+                "SPRACHE: erkannte Ausgangssprache (auf Deutsch, z. B. Englisch)\n---\nÜbersetzung",
+            text.take(16_000)
+        )
+        val (sprache, rumpf) = teileUebersetzung(r.text)
+        Uebersetzung(sprache, rumpf, r.anbieter)
+    }
+
+    /** Eigene Chat-Antwort in die Sprache des Chats übersetzen (aus den letzten Nachrichten erkannt). */
+    suspend fun antwortUebersetzen(antwort: String, verlauf: String): String = withContext(Dispatchers.IO) {
+        anfrage(
+            "Hier sind die letzten Nachrichten eines Chats und darunter meine Antwort. Übersetze meine Antwort in die Sprache, " +
+                "in der in diesem Chat geschrieben wird – im gleichen Ton (locker bleibt locker, Emojis bleiben). " +
+                "Gib NUR die übersetzte Antwort aus, ohne Anführungszeichen.",
+            "Chat:\n${verlauf.takeLast(2500)}\n\nMeine Antwort:\n$antwort"
+        ).text.trim().trim('"', '„', '“')
+    }
+
+    /** Ergebnis von „Foto übersetzen“. */
+    data class ScanUebersetzung(
+        val sprache: String, val titel: String, val inhalt: String, val abschrift: String, val uebersetzung: String, val anbieter: String
+    )
+
+    /**
+     * Liest Text von Fotos – auch Handschrift, alte Schriften (Sütterlin, Kurrent) und jede Sprache – über die Bild-KI,
+     * schreibt ihn lesbar ab und übersetzt ihn in die Zielsprache.
+     */
+    suspend fun scanUebersetzen(ocr: String, bilder: List<ByteArray>, ziel: String): ScanUebersetzung = withContext(Dispatchers.IO) {
+        val system = "Auf den angehängten Bildern steht Text – gedruckt oder handschriftlich, in beliebiger Sprache und Schrift " +
+            "(auch alte deutsche Schriften wie Sütterlin oder Kurrent). Darunter steht, was eine einfache Texterkennung gelesen hat; " +
+            "sie kann falsch oder lückenhaft sein – maßgeblich sind die Bilder. " +
+            "1. Schreib den Text vollständig und gut lesbar ab, in der Originalsprache, mit sinnvollen Absätzen. " +
+            "Markiere unsichere Wörter mit [?] und unlesbare Stellen mit […]. " +
+            "2. Übersetze ihn ins $ziel (ist er schon $ziel, schreib unter ÜBERSETZUNG nur: (bereits $ziel)). " +
+            "Antworte GENAU in diesem Format:\nSPRACHE: Originalsprache (auf Deutsch)\nTITEL: kurzer Titel\n" +
+            "INHALT: ein Satz, was das ist (z. B. Einkaufszettel, Brief von 1952, Speisekarte)\n=== ABSCHRIFT\n…\n=== ÜBERSETZUNG\n…"
+        val r = anfrage(system, "Texterkennung:\n" + ocr.take(8000).ifBlank { "(nichts erkannt)" }, bilder)
+        val t = r.text
+        val opt = setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
+        fun feld(n: String) = Regex("^\\s*\\**$n\\**\\s*:\\s*(.+)$", opt).find(t)?.groupValues?.get(1)?.trim()?.trim('*') ?: ""
+        val ab = Regex("===\\s*ABSCHRIFT", RegexOption.IGNORE_CASE).find(t)
+        val ue = Regex("===\\s*ÜBERSETZUNG|===\\s*UEBERSETZUNG", RegexOption.IGNORE_CASE).find(t)
+        val abschrift = when {
+            ab != null && ue != null && ue.range.first > ab.range.last -> t.substring(ab.range.last + 1, ue.range.first)
+            ab != null -> t.substring(ab.range.last + 1)
+            else -> t
+        }.trim()
+        val uebersetzung = if (ue != null) t.substring(ue.range.last + 1).trim() else ""
+        ScanUebersetzung(feld("SPRACHE"), feld("TITEL").ifBlank { "Übersetzung" }, feld("INHALT"), abschrift, uebersetzung, r.anbieter)
     }
 
     /** „Bisher passiert“: Zusammenfassung aller gelesenen Abschnitte eines Buchs – ohne Vorgriff. */
@@ -2145,15 +2223,44 @@ object ArtikelLeser {
         // Bilder in Links zu anderen Seiten sind Teaser (andere Artikel, Abo-Werbung) – raus
         val ohneTeaser = Regex("<a\\b[^>]*href=[\"']([^\"']*)[\"'][^>]*>(?:(?!</a>).){0,3000}?<img(?:(?!</a>).){0,3000}?</a>", OPT)
             .replace(bereich) { m ->
-                if (Regex("\\.(jpe?g|png|webp|avif)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(m.groupValues[1])) m.value else " "
+                val href = m.groupValues[1]
+                val gleich = try {
+                    href.startsWith("#") || java.net.URL(java.net.URL(basis), href).path.trimEnd('/') == java.net.URL(basis).path.trimEnd('/')
+                } catch (_: Exception) {
+                    false
+                }
+                if (gleich || Regex("\\.(jpe?g|png|webp|avif)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(href)) m.value else " "
             }
         val out = LinkedHashMap<String, Foto>()
         // Figuren zuerst (mit Bildunterschrift), dann lose Bilder
-        val figuren = Regex("<figure[\\s>].*?</figure>", OPT).findAll(ohneTeaser).map { it.value }.toList()
-        val stuecke = figuren + Regex("<img\\b[^>]*>", OPT).findAll(ohneTeaser.replace(Regex("<figure[\\s>].*?</figure>", OPT), " ")).map { it.value }
-        for (st in stuecke) {
+        // Steckt das Bild in einem Link auf eine andere Seite (Teaser, Werbung)? Unabhängig davon, wie lang der Link ist.
+        fun inLink(pos: Int): Boolean {
+            val vor = ohneTeaser.substring(maxOf(0, pos - 12_000), pos)
+            val auf = Regex("<a[\\s>]", RegexOption.IGNORE_CASE).findAll(vor).lastOrNull()?.range?.first ?: return false
+            val zu = vor.lastIndexOf("</a>", ignoreCase = true)
+            if (zu > auf) return false
+            val href = Regex("href=[\"']([^\"']*)[\"']", RegexOption.IGNORE_CASE).find(vor.substring(auf))?.groupValues?.get(1) ?: return false
+            if (href.isBlank() || href.startsWith("#") || href.startsWith("javascript", true)) return false
+            // Link auf denselben Artikel (z. B. Bildergalerie) ist kein Teaser
+            val gleich = try {
+                java.net.URL(java.net.URL(basis), href).path.trimEnd('/') == java.net.URL(basis).path.trimEnd('/')
+            } catch (_: Exception) {
+                false
+            }
+            return !gleich && !Regex("\\.(jpe?g|png|webp|avif)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(href)
+        }
+        val figurRx = Regex("<figure[\\s>].*?</figure>", OPT)
+        val figuren = figurRx.findAll(ohneTeaser).map { it.range.first to it.value }.toList()
+        val bereiche = figuren.map { f -> f.first until f.first + f.second.length }
+        val lose = Regex("<img\\b[^>]*>", OPT).findAll(ohneTeaser)
+            .filter { m -> bereiche.none { m.range.first in it } }.map { it.range.first to it.value }.toList()
+        val stuecke = (figuren + lose).sortedBy { it.first }
+        for ((pos, st) in stuecke) {
             val img = Regex("<img\\b[^>]*>", OPT).find(st)?.value ?: continue
-            if (TEASER.containsMatchIn(st.substringBefore("<img"))  || TEASER.containsMatchIn(img)) continue
+            if (inLink(pos)) continue
+            // Werbe-/Teaser-Kästen am Bild selbst oder kurz davor
+            val davor = ohneTeaser.substring(maxOf(0, pos - 250), pos)
+            if (TEASER.containsMatchIn(st.substringBefore("<img")) || TEASER.containsMatchIn(img) || TEASER.containsMatchIn(davor)) continue
             fun attr(n: String) = Regex("\\s$n\\s*=\\s*[\"']([^\"']+)[\"']", OPT).find(img)?.groupValues?.get(1)?.replace("&amp;", "&")
             val breite = attr("width")?.toIntOrNull()
             val hoehe = attr("height")?.toIntOrNull()
@@ -5201,6 +5308,8 @@ object Einst {
     var blickUeberspringen by BoolP("blick_ueberspringen", false)
     // 3.6: Fotos im Artikel (Collage/Galerie): immer, wlan, aus
     var artikelFotos by StrP("artikel_fotos", "wlan")
+    // 3.8: Übersetzer – Zielsprache (zuletzt gewählt)
+    var zielSprache by StrP("ziel_sprache", "Deutsch")
 
     // 2.7: Bezahlartikel nicht aufnehmen
     var ohneBezahl by BoolP("ohne_bezahl", false)
@@ -7214,7 +7323,7 @@ object KiStimme {
             .put("model", OPENAI_MODELL)
             .put("input", text)
             .put("voice", stimme("openai"))
-            .put("instructions", stilAnweisung() + " Die Sprache ist Deutsch.")
+            .put("instructions", stilAnweisung() + if (Sprecher.sprachCode == null) " Die Sprache ist Deutsch." else "")
             .put("response_format", "mp3")
         return senden(
             "https://api.openai.com/v1/audio/speech",
@@ -7231,7 +7340,7 @@ object KiStimme {
                     "contents", JSONArray().put(
                         JSONObject().put(
                             "parts", JSONArray().put(
-                                JSONObject().put("text", "${stilAnweisung()} Lies den folgenden deutschen Text genau so vor, ohne etwas hinzuzufügen:\n\n$text")
+                                JSONObject().put("text", "${stilAnweisung()} Lies den folgenden " + (if (Sprecher.sprachCode == null) "deutschen " else "") + "Text genau so vor, ohne etwas hinzuzufügen:\n\n$text")
                             )
                         )
                     )
@@ -7877,6 +7986,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                 onFertigSammlung = { id -> sammlungId = id; ersetze("sammlung") }
             )
             "sammlung" -> SammlungAnsicht(sammlungId, onBack = zurueck, oeffne = oeffne, zeigeScan = zeigeScan)
+            "uebersetzer" -> UebersetzerScreen(onBack = zurueck)
             "scankamera" -> ScanKameraStart(onBack = zurueck, weiter = { ersetze("scannen") })
             "scan" -> ScanAnsicht(scanId, onBack = zurueck, zeigeArtikel = zeigeArtikel, zeigeSammlung = zeigeSammlung)
             else -> {
@@ -9269,15 +9379,26 @@ object ScanWerk {
                 }
             }
         }
-        // 2. Spalte des Artikels = Breite der Überschrift (etwas Spielraum). Zeilen müssen fast ganz darin liegen,
-        //    sonst gehören sie zum Nachbarartikel.
-        val spiel = 1.5f * median
-        val links = kopf.left - spiel
-        val rechts = kopf.right + spiel
+        // Unterzeile (kleiner als der Titel, größer/breiter als Fließtext) direkt darunter gehört zum Kopf
+        for (l in zeilen.sortedBy { it.rahmen.top }) {
+            if (l in drin) continue
+            val q = l.rahmen
+            if (q.top >= kopf.bottom - median && q.top - kopf.bottom < 1.5f * median && q.height() >= 1.1f * median &&
+                minOf(q.right, kopf.right) - maxOf(q.left, kopf.left) > 0.5f * q.width()
+            ) {
+                drin += l; kopf.union(q)
+            }
+        }
+        // 2. Spalte des Artikels: Überschriften sind oft zentriert und schmaler als der Text darunter –
+        //    deshalb großzügiger Spielraum; Zeilen zählen, wenn sie überwiegend darin liegen.
+        val spiel = maxOf(4f * median, 0.12f * kopf.width())
+        var links = kopf.left - spiel
+        var rechts = kopf.right + spiel
         fun inSpalte(q: RectF): Boolean {
             val innen = minOf(q.right, rechts) - maxOf(q.left, links)
-            return innen >= 0.85f * q.width()
+            return innen >= 0.6f * q.width()
         }
+        val fremd = Regex("foto:|fotos:|dpa|afp|reuters|getty|imago|bild:", RegexOption.IGNORE_CASE)
         val r = RectF(kopf)
         var koerper = 0
         var geaendert = true
@@ -9293,8 +9414,13 @@ object ScanWerk {
                     // darunter: Lücke bis 4,5 Zeilen; neue große Überschrift nach Fließtext = nächster Artikel
                     q.top >= r.bottom - median && unten <= 4.5f * median ->
                         !(koerper >= 3 && q.height() >= 0.8f * titelH && titelH > 1.6f * median)
-                    // darüber: Dachzeile/Rubrik bis 2,5 Zeilen
-                    q.bottom <= r.top + median && oben <= 2.5f * median && koerper == 0 -> true
+                    // darüber nur eine kurze Dachzeile/Rubrik (z. B. „BIERBRANCHE“) – keine Bildunterschrift,
+                    // kein Fließtext des Artikels darüber (mehrere Zeilen nebeneinander)
+                    q.bottom <= r.top + median && oben <= 2.0f * median && koerper == 0 -> {
+                        val nebeneinander = zeilen.count { it !== l && kotlin.math.abs(it.rahmen.centerY() - q.centerY()) < median && it.rahmen.bottom <= r.top + median }
+                        q.width() < 0.6f * kopf.width() && nebeneinander == 0 && !fremd.containsMatchIn(l.text) &&
+                            q.centerX() in kopf.left..kopf.right
+                    }
                     // innerhalb (z. B. zweite Spalte desselben Artikels unter der Überschrift)
                     q.top >= r.top && q.bottom <= r.bottom + median -> true
                     else -> false
@@ -9302,6 +9428,9 @@ object ScanWerk {
                 if (passt) {
                     drin += l
                     r.union(q)
+                    // Spalte wächst mit den äußeren Textspalten mit – so wird nichts abgeschnitten
+                    links = maxOf(minOf(links, q.left), kopf.left - 2.5f * spiel)
+                    rechts = minOf(maxOf(rechts, q.right), kopf.right + 2.5f * spiel)
                     if (q.height() < 1.3f * median) koerper++
                     geaendert = true
                 }
@@ -9393,7 +9522,10 @@ object ScanWerk {
      * Alles fertig: zuschneiden, speichern, Text erkennen, auswerten. Ergebnis landet in [fertig] (bzw. [fertigSammlung]).
      * [sammlung]: Buch/Ausgabe, in die gescannt wird (0 = neu anlegen). [manga]: Comic von rechts nach links.
      */
-    fun auswerten(ctx: Context, seiten: List<ScanSeite>, typ: String, sammlung: Long = 0L, manga: Boolean = false) {
+    fun auswerten(
+        ctx: Context, seiten: List<ScanSeite>, typ: String, sammlung: Long = 0L, manga: Boolean = false,
+        zielSprache: String = Einst.zielSprache
+    ) {
         if (laeuft) return
         val c = ctx.applicationContext
         laeuft = true
@@ -9419,14 +9551,34 @@ object ScanWerk {
                     }
                     pfade += datei.absolutePath
                     texte += text(bmp)
-                    if (typ == "comic" && bilder.size < 4) bilder += withContext(Dispatchers.Default) { fuerKi(bmp) }
+                    // Bilder für die Bild-KI: Comics, Übersetzen (Handschrift, fremde Schriften) – und als Rettung,
+                    // falls die Texterkennung auf dem Handy kaum etwas findet (z. B. Handschrift)
+                    if (bilder.size < 4) bilder += withContext(Dispatchers.Default) { fuerKi(bmp) }
                 }
                 val text = texte.joinToString("\n\n").trim()
-                if (text.length < 40 && typ != "comic") {
+                val db = Db.get(c)
+                if (typ == "uebersetzen") {
+                    stand = "KI liest und übersetzt …"
+                    val u = Ai.scanUebersetzen(text, bilder, zielSprache)
+                    val schon = u.uebersetzung.isBlank() || u.uebersetzung.trim().startsWith("(bereits")
+                    val zf = buildString {
+                        if (u.inhalt.isNotBlank()) append("## Auf einen Blick\n${u.inhalt}\n\n")
+                        if (!schon) append("## Übersetzung ($zielSprache)\n${u.uebersetzung}\n\n")
+                        append("## Abschrift" + (if (u.sprache.isNotBlank()) " (${u.sprache})" else "") + "\n${u.abschrift}")
+                    }
+                    fertig = db.scanSpeichern(
+                        Scan(0, ts, "uebersetzung", u.titel, listOf(u.sprache, zielSprache).filter { it.isNotBlank() }.joinToString(" → "), "", u.abschrift, zf, pfade, emptyList(), emptyList())
+                    )
+                    eingang = emptyList()
+                    eingangOrdner(c).listFiles()?.forEach { it.delete() }
+                    return@launch
+                }
+                // Kaum Text auf dem Handy erkannt (Handschrift?) → die Bild-KI liest
+                val mitBildern = typ == "comic" || text.length < 40
+                if (text.length < 40 && bilder.isEmpty()) {
                     pfade.forEach { File(it).delete() }
                     throw AiFehler("E722", "Kaum Text erkannt – Foto gerader, näher und bei gutem Licht aufnehmen.")
                 }
-                val db = Db.get(c)
                 val vorhanden = if (sammlung > 0) db.sammlung(sammlung) else null
                 val bekannt = vorhanden?.figuren?.joinToString("; ") { it.split("|").drop(1).joinToString(": ") }?.take(1500) ?: ""
                 stand = when (typ) {
@@ -9435,7 +9587,7 @@ object ScanWerk {
                     "magazin" -> "KI trennt die Beiträge …"
                     else -> "KI fasst zusammen …"
                 }
-                val a = Ai.scanAuswerten(text, typ, bilder, manga, bekannt)
+                val a = Ai.scanAuswerten(text, typ, if (mitBildern) bilder else emptyList(), manga, bekannt)
                 val datumHeute = java.text.SimpleDateFormat("dd.MM.", java.util.Locale.GERMANY).format(java.util.Date())
                 when (typ) {
                     "buch" -> {
@@ -9476,11 +9628,53 @@ object ScanWerk {
     }
 
     /** Google News nach dem Titel durchsuchen (kostenlos, ohne KI) – bis zu 3 Funde. */
-    suspend fun onlineSuchen(titel: String, quelle: String): List<ScanFund> = withContext(Dispatchers.IO) {
-        val worte = titel.replace(Regex("[\"„“”«»]"), " ").trim().take(140)
-        val q = URLEncoder.encode(worte, "UTF-8")
+    /**
+     * KI-Websuche (Groq, Gemini …), wenn Google News nichts findet – als Funde (Titel, Quelle, Link) statt Fließtext.
+     * Liefert zusätzlich die KI-Antwort, falls sich keine Links herauslesen lassen.
+     */
+    suspend fun webFunde(a: ArtikelText): Pair<List<ScanFund>, Ergebnis> {
+        val e = Ai.chat(
+            a, emptyList(),
+            "Suche diesen Artikel bzw. Berichte über dasselbe Ereignis im Internet. Antworte NUR mit bis zu 3 Zeilen in genau " +
+                "diesem Format und ohne weiteren Text: Titel | Quelle | vollständige URL",
+            web = true
+        )
+        val url = Regex("https?://[^\\s|)\\]>\"'【】]+")
+        val funde = e.text.lines().mapNotNull { z ->
+            val u = url.find(z)?.value?.trimEnd('.', ',', ')', ';') ?: return@mapNotNull null
+            val teile = z.split("|").map { it.trim().trim('*', '-', ' ', '[', ']', '„', '“', '"') }
+            val titel = teile.getOrNull(0)?.replace(Regex("^\\d+[.)]\\s*"), "")?.takeIf { it.isNotBlank() && !it.startsWith("http") }
+                ?: ArtikelLeser.host(u)
+            val quelle = teile.getOrNull(1)?.takeIf { it.isNotBlank() && !it.startsWith("http") } ?: ArtikelLeser.host(u)
+            ScanFund(titel, u, quelle, 0L)
+        }.distinctBy { it.link }.take(3)
+        val alle = funde.ifEmpty {
+            e.links.take(3).map { (t, u) -> ScanFund(t.ifBlank { ArtikelLeser.host(u) }, u, ArtikelLeser.host(u), 0L) }
+        }
+        return alle to e
+    }
+
+    private val FUELL = setOf(
+        "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "und", "oder", "auf", "für", "mit", "von", "vom",
+        "zu", "zum", "zur", "im", "in", "an", "am", "bei", "bis", "aus", "nach", "über", "unter", "um", "ist", "sind", "wird", "werden",
+        "könnten", "könnte", "soll", "sollen", "nicht", "auch", "noch", "wie", "was", "sich", "es", "sie", "er", "wir"
+    )
+
+    /** Kernwörter des Titels (ohne Füllwörter) – findet bei Google News deutlich öfter etwas als der ganze Satz. */
+    private fun kernwoerter(titel: String): String =
+        titel.replace(Regex("[\"„“”«»:;,.!?()–-]"), " ").split(Regex("\\s+"))
+            .filter { it.length > 2 && it.lowercase() !in FUELL }.take(7).joinToString(" ")
+
+    private fun googleNews(suche: String): List<FeedArtikel> {
+        if (suche.isBlank()) return emptyList()
+        val q = URLEncoder.encode(suche, "UTF-8")
         val (_, xml) = Net.get("https://news.google.com/rss/search?q=$q&hl=de&gl=DE&ceid=DE:de", "E724", geduldig = false)
-        val liste = Feeds.parse(xml, "Google News").second
+        return Feeds.parse(xml, "Google News").second
+    }
+
+    suspend fun onlineSuchen(titel: String, quelle: String): List<ScanFund> = withContext(Dispatchers.IO) {
+        val kern = kernwoerter(titel)
+        val liste = googleNews(kern).ifEmpty { googleNews(listOf(kern.split(" ").take(4).joinToString(" "), quelle).joinToString(" ").trim()) }
         // Gleiche Quelle wie auf dem Foto zuerst
         liste.sortedByDescending { quelle.isNotBlank() && (it.herkunft + it.titel).contains(quelle, ignoreCase = true) }
             .take(3)
@@ -10108,6 +10302,13 @@ object Sprecher {
 
     /** Erst Stimme/Sprache setzen, dann das Tempo – manche Engines setzen das Tempo beim Stimmwechsel zurück. */
     private fun einstellen(t: TextToSpeech) {
+        // Fremdsprachiger Text (Übersetzung/Original): passende Sprache der Handy-Stimme
+        sprachCode?.let { code ->
+            t.language = Locale.forLanguageTag(code)
+            t.setSpeechRate(Einst.tempo)
+            t.setPitch(1f)
+            return
+        }
         val gewuenscht = Einst.stimme
         val v = if (gewuenscht.isNotEmpty()) t.voices?.firstOrNull { it.name == gewuenscht } else null
         if (v != null) {
@@ -10122,9 +10323,14 @@ object Sprecher {
     /** Startet oder setzt fort (bei gleichem Text an der aktuellen Stelle). */
     /** Satznummern, an denen ein neuer Abschnitt beginnt (⏩/⏪ springen dann abschnittsweise). */
     private var abschnittSaetze: List<Int> = emptyList()
+    /** Sprache des aktuellen Textes (z. B. „en“ für eine Übersetzung) – null = wie eingestellt. */
+    var sprachCode: String? = null
+        private set
+    private var naechsteSprache: String? = null
 
     /** Markdown vorlesen – lässt „Auf einen Blick“ auf Wunsch aus (Hervorhebung bleibt passend). */
-    fun vorlesen(ctx: Context, id: String, titel: String, markdown: String, bildUrl: String = "") {
+    fun vorlesen(ctx: Context, id: String, titel: String, markdown: String, bildUrl: String = "", sprache: String? = null) {
+        naechsteSprache = sprache
         val bl = Md.bloecke(markdown)
         val ab = if (Einst.blickUeberspringen) Md.nachBlick(bl) else 0
         start(ctx, id, titel, Md.klartext(bl), bildUrl, abOffset = ab)
@@ -10136,6 +10342,8 @@ object Sprecher {
     ) {
         if (textId != id) {
             allesStoppen()
+            sprachCode = naechsteSprache?.takeIf { it != "de" }
+            naechsteSprache = null
             textId = id
             this.titel = titel
             klar = klartext
@@ -12104,6 +12312,7 @@ fun TextAktionen(text: String, titel: String = "Zusammenfassung", id: String = t
     val clip = LocalClipboardManager.current
     val aktiv = Sprecher.textId == id
     val erlaubnis = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    var uebersetzen by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(Md.lesezeit(text), style = MaterialTheme.typography.labelSmall)
         Umbruch {
@@ -12118,8 +12327,10 @@ fun TextAktionen(text: String, titel: String = "Zusammenfassung", id: String = t
             }, enabled = !aktiv) { Text(if (aktiv) "🔊 Wird vorgelesen" else "🔊 Vorlesen") }
             OutlinedButton(onClick = { clip.setText(AnnotatedString(Md.whatsapp(text))) }) { Text("Kopieren") }
             OutlinedButton(onClick = { teilen(ctx, Md.whatsapp(text)) }) { Text("Teilen") }
+            OutlinedButton(onClick = { uebersetzen = true }) { Text("🌍 Übersetzen") }
         }
     }
+    if (uebersetzen) UebersetzenDialog(text, titel) { uebersetzen = false }
 }
 
 /** Platz unten, damit die angeheftete Vorlese-Leiste nichts verdeckt. */
@@ -12705,6 +12916,240 @@ object Ueberblick {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Uebersetzer.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Uebersetzer.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+
+/** Sprachen für den Übersetzer: Name (wie in der Anweisung an die KI) → Sprachcode (für die Vorlesestimme). */
+object Sprachen {
+    val LISTE = listOf(
+        "Deutsch" to "de", "Englisch" to "en", "Türkisch" to "tr", "Russisch" to "ru", "Ukrainisch" to "uk",
+        "Polnisch" to "pl", "Arabisch" to "ar", "Spanisch" to "es", "Französisch" to "fr", "Italienisch" to "it",
+        "Kroatisch" to "hr", "Serbisch" to "sr", "Rumänisch" to "ro", "Griechisch" to "el", "Niederländisch" to "nl",
+        "Portugiesisch" to "pt", "Persisch" to "fa", "Chinesisch" to "zh", "Japanisch" to "ja", "Vietnamesisch" to "vi"
+    )
+
+    /** Sprachcode zu einem (auch frei formulierten) Sprachnamen, z. B. „Englisch (USA)“ → en. */
+    fun code(name: String): String? {
+        val n = name.trim().lowercase()
+        return LISTE.firstOrNull { n.startsWith(it.first.lowercase()) }?.second
+    }
+}
+
+/** Auswahl der Zielsprache (merkt sich die letzte Wahl). */
+@Composable
+fun SprachWahl(wert: String, onWahl: (String) -> Unit) {
+    var offen by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { offen = true }) { Text("🌍 $wert ▾") }
+        DropdownMenu(expanded = offen, onDismissRequest = { offen = false }) {
+            Sprachen.LISTE.forEach { (name, _) ->
+                DropdownMenuItem(
+                    text = { Text((if (name == wert) "✓ " else "") + name) },
+                    onClick = {
+                        offen = false
+                        Einst.zielSprache = name
+                        onWahl(name)
+                    }
+                )
+            }
+        }
+    }
+}
+
+/** Übersetzung eines Textes im Fenster: Zielsprache wählen, lesen, vorlesen, kopieren, teilen. */
+@Composable
+fun UebersetzenDialog(text: String, titel: String, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val clip = LocalClipboardManager.current
+    var ziel by remember { mutableStateOf(Einst.zielSprache) }
+    var ergebnis by remember { mutableStateOf<Ai.Uebersetzung?>(null) }
+    var fehler by remember { mutableStateOf<String?>(null) }
+    var laedt by remember { mutableStateOf(false) }
+    LaunchedEffect(ziel) {
+        laedt = true
+        fehler = null
+        try {
+            ergebnis = Ai.uebersetzen(text, ziel)
+        } catch (e: Exception) {
+            fehler = fehlerText(e)
+        } finally {
+            laedt = false
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("🌍 Übersetzung", modifier = Modifier.weight(1f))
+                SprachWahl(ziel) { ziel = it }
+            }
+        },
+        text = {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (laedt) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(warteText("Wird übersetzt …"))
+                    }
+                }
+                val e = ergebnis
+                if (e != null && !laedt) {
+                    if (e.sprache.isNotBlank()) {
+                        Text("${e.sprache} → $ziel", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Formatiert(e.text)
+                }
+                fehler?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Schließen") } },
+        dismissButton = {
+            val e = ergebnis
+            if (e != null && !laedt) {
+                Row {
+                    TextButton(onClick = {
+                        Sprecher.vorlesen(ctx, "uebersetzt|" + textId(e.text), "$titel ($ziel)", e.text, sprache = Sprachen.code(ziel))
+                    }) { Text("▶") }
+                    TextButton(onClick = {
+                        clip.setText(AnnotatedString(Md.whatsapp(e.text)))
+                        Toast.makeText(ctx, "Kopiert", Toast.LENGTH_SHORT).show()
+                    }) { Text("Kopieren") }
+                    TextButton(onClick = { teilen(ctx, Md.whatsapp(e.text)) }) { Text("Teilen") }
+                }
+            }
+        }
+    )
+}
+
+/** Eigene Übersetzer-Seite: Text eintippen oder einfügen, Sprache wird erkannt, ⇄ tauscht die Richtung. */
+@Composable
+fun UebersetzerScreen(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clip = LocalClipboardManager.current
+    var eingabe by remember { mutableStateOf("") }
+    var ziel by remember { mutableStateOf(Einst.zielSprache) }
+    var ergebnis by remember { mutableStateOf<Ai.Uebersetzung?>(null) }
+    var laedt by remember { mutableStateOf(false) }
+    var fehler by remember { mutableStateOf<String?>(null) }
+
+    fun los() {
+        if (eingabe.isBlank()) return
+        laedt = true
+        fehler = null
+        scope.launch {
+            try {
+                ergebnis = Ai.uebersetzen(eingabe, ziel)
+            } catch (e: Exception) {
+                fehler = fehlerText(e)
+            } finally {
+                laedt = false
+            }
+        }
+    }
+
+    Seite("🌍 Übersetzer", onBack) {
+        OutlinedTextField(
+            value = eingabe,
+            onValueChange = { eingabe = it },
+            label = { Text("Text in beliebiger Sprache") },
+            minLines = 4,
+            maxLines = 12,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { clip.getText()?.text?.let { eingabe = it } }) { Text("📋 Einfügen") }
+            Spacer(Modifier.weight(1f))
+            SprachWahl(ziel) { ziel = it; if (eingabe.isNotBlank()) los() }
+        }
+        Button(onClick = { los() }, enabled = !laedt && eingabe.isNotBlank(), modifier = Modifier.fillMaxWidth().height(52.dp)) {
+            Text(if (laedt) "Wird übersetzt …" else "Übersetzen ins $ziel")
+        }
+        fehler?.let { FehlerKarte(it) { los() } }
+        val e = ergebnis
+        if (e != null && !laedt) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            (if (e.sprache.isNotBlank()) "${e.sprache} → " else "") + ziel,
+                            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
+                        )
+                        VorleseKnopf(e.text, "Übersetzung")
+                    }
+                    Formatiert(e.text)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            clip.setText(AnnotatedString(e.text))
+                            Toast.makeText(ctx, "Kopiert", Toast.LENGTH_SHORT).show()
+                        }) { Text("Kopieren") }
+                        // ⇄: Übersetzung wird zur Eingabe, Ziel = bisherige Ausgangssprache
+                        val zurueck = Sprachen.LISTE.firstOrNull { e.sprache.lowercase().startsWith(it.first.lowercase()) }?.first
+                        if (zurueck != null && zurueck != ziel) {
+                            OutlinedButton(onClick = {
+                                eingabe = e.text
+                                ziel = zurueck
+                                Einst.zielSprache = zurueck
+                                los()
+                            }) { Text("⇄ Zurück ins $zurueck") }
+                        }
+                    }
+                }
+            }
+        }
+        Text(
+            "Tipp: Fotos mit Text (auch Handschrift) übersetzt du im Reiter „Scans“ mit dem Typ „🌍 Übersetzen“.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Spacer(Modifier.height(untenFrei()))
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiAntwort.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiAntwort.kt' <<'AISNIP_EOF'
 @file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -12914,6 +13359,8 @@ fun AntwortBereich(
     ) { kontakteOk = it }
     val absender = liste.map { it.sender }.filter { it != "Ich" }.distinct()
     var modus by remember(key) { mutableStateOf("kanal") }
+    var uebersetzt by remember(key) { mutableStateOf(false) }
+    var chatUebersetzen by remember(key) { mutableStateOf(false) }
     var an by remember(key) { mutableStateOf(absender.firstOrNull() ?: "") }
 
     fun fertigerText(): String {
@@ -12980,6 +13427,28 @@ fun AntwortBereich(
             onSenden = { senden() },
             kompakt = true,
             extra = {
+                // 🌍: Text im Feld → in die Sprache des Chats übersetzen; Feld leer → Nachrichten des Chats übersetzen
+                IconButton(onClick = {
+                    if (text.isBlank()) {
+                        chatUebersetzen = true
+                    } else if (!uebersetzt) {
+                        uebersetzt = true
+                        scope.launch {
+                            try {
+                                text = Ai.antwortUebersetzen(
+                                    text, liste.take(12).reversed().joinToString("\n") { "${it.sender}: ${it.text}" }
+                                )
+                            } catch (e: Exception) {
+                                meldung = if (e is AiFehler) "${e.code}: ${e.message}" else "E999: ${e.javaClass.simpleName}"
+                            } finally {
+                                uebersetzt = false
+                            }
+                        }
+                    }
+                }) {
+                    if (uebersetzt) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else Text("🌍", fontSize = 18.sp)
+                }
                 IconButton(
                     onClick = {
                         if (!laedt) {
@@ -13034,6 +13503,12 @@ fun AntwortBereich(
             )
         }
         meldung?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+    if (chatUebersetzen) {
+        UebersetzenDialog(
+            liste.take(20).reversed().joinToString("\n\n") { "**${it.sender}:** ${it.text}" },
+            "Chat: $chatName"
+        ) { chatUebersetzen = false }
     }
 }
 
@@ -13274,6 +13749,9 @@ fun ArtikelAnsicht(
 ) {
     val istScan = url?.startsWith("scan:") == true
     var ersteScanRunde by remember(url) { mutableStateOf(istScan) }
+    // Übersetzte Fotos: keine Neu-Zusammenfassung über Kurz/Mittel/Ausführlich (das wäre keine Übersetzung mehr)
+    val scanTyp = remember(url) { if (istScan) url?.removePrefix("scan:")?.toLongOrNull()?.let { Db.get(ctx).scan(it)?.typ } else null }
+    var textUebersetzen by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var artikel by remember { mutableStateOf<ArtikelText?>(null) }
@@ -13419,16 +13897,23 @@ fun ArtikelAnsicht(
             if (mitOriginal && a.url.isNotEmpty()) {
                 OriginalBereich(a, offen = lesemodus, titel = if (istScan) "📄 Erkannter Text" else "📄 Originaltext") { lesemodus = !lesemodus }
             }
-            if (profile.size > 1) {
+            // Geteilter/markierter Text: direkt übersetzen
+            if (url == null && !text.isNullOrBlank()) {
+                androidx.compose.material3.FilledTonalButton(onClick = { textUebersetzen = true }) { Text("🌍 Text übersetzen") }
+                if (textUebersetzen) UebersetzenDialog(text, "Markierter Text") { textUebersetzen = false }
+            }
+            if (scanTyp != "uebersetzung" && profile.size > 1) {
                 Chips(profile.map { it.id to it.name }, profilId) { profilId = it }
             }
-            Chips(listOf("kurz" to "Kurz", "mittel" to "Mittel", "lang" to "Ausführlich"), laenge) {
-                laenge = it
-                Einst.laenge = it
-            }
-            Chips(listOf("gemischt" to "Gemischt", "fliess" to "Fließtext", "punkte" to "Stichpunkte"), stil) {
-                stil = it
-                Einst.stil = it
+            if (scanTyp != "uebersetzung") {
+                Chips(listOf("kurz" to "Kurz", "mittel" to "Mittel", "lang" to "Ausführlich"), laenge) {
+                    laenge = it
+                    Einst.laenge = it
+                }
+                Chips(listOf("gemischt" to "Gemischt", "fliess" to "Fließtext", "punkte" to "Stichpunkte"), stil) {
+                    stil = it
+                    Einst.stil = it
+                }
             }
         }
     }
@@ -15323,7 +15808,7 @@ val HILFE = listOf(
         "Automatisch: jede Woche eine Sicherung in Downloads/AI Snip (die letzten 4, ohne API-Keys). Abschaltbar in derselben Karte."
     ),
     "Reiter „Gemerkt“" to listOf(
-        "Hier landen Artikel, die du mit „Merken“ gespeichert hast.",
+        "Hier landen Artikel, die du mit „Merken“ gespeichert hast. Die Karten funktionieren wie im Feed: antippen = öffnen und zusammenfassen, nach rechts wischen oder ❤ antippen = aus Gemerkt entfernen, ⇥ = im Browser.",
         "📚 „Paket erstellen“ fasst bis zu 10 ungelesene gemerkte Artikel zusammen: jeder bekommt eine Kurz-Zusammenfassung, dazu ein gemeinsamer Überblick. Die Artikel gelten dann als gelesen und klappen mit dem Überblick in eine Paketkarte.",
         "Neue gemerkte Artikel? „Weitere zusammenfassen“ macht daraus ein neues Paket.",
         "Oben für alle Pakete: „▶ Gesamtüberblick“ liest eine Zusammenfassung über alle Artikel (z. B. 20 aus 2 Paketen), „▶ Einzeln“ liest jede Artikel-Zusammenfassung nacheinander.",
@@ -15341,7 +15826,16 @@ val HILFE = listOf(
         "Dokument: Das Wichtigste – wer will was, was ist zu tun, Fristen und Beträge. Fristen lassen sich mit einem Tipp in den Kalender übernehmen.",
         "Filter oben: Alle · Bücher · Magazine · Artikel · Dokumente · Comics · Online gefunden. Scan nach rechts wischen = löschen.",
         "Quer fotografiert? AI Snip erkennt die Schriftrichtung und dreht das Foto automatisch aufrecht. Der Rahmen hält sich an die Spalte der Überschrift – Nachbarartikel bleiben draußen.",
+        "Online-Funde sind aufklappbare Karten wie im Feed: Kurz · Mittel · Ausführlich, Textstil, Fragen mit 🌐 Websuche, ⚖ Vergleichen. Findet Google News nichts, sucht die KI im Web – auch daraus werden Karten.",
         "Ein Scan sieht aus wie ein Artikel aus dem Feed: Foto randlos (ganze Seite sichtbar), Kurz · Mittel · Ausführlich, Fragen zum Text mit 🌐 Websuche, ♡ Merken (auch für Pakete) und „Als Karte teilen“."
+    ),
+    "Übersetzer & Handschrift" to listOf(
+        "🌍 Übersetzen gibt es überall: unter jeder Zusammenfassung, jedem Originaltext und jedem Scan (neben Kopieren/Teilen). Zielsprache oben wählen – sie wird gemerkt. ▶ liest die Übersetzung mit passender Stimme vor.",
+        "Fotos übersetzen: Im Scanner den Typ „🌍 Übersetzen“ wählen. Die Bild-KI liest auch Handschrift, alte Schriften (Sütterlin, Kurrent) und fremde Schriften (Kyrillisch, Arabisch, Chinesisch …). Ergebnis: Abschrift im Original (unsichere Wörter mit [?]) und Übersetzung. Vorlesen wahlweise Übersetzung oder Original.",
+        "Auch bei anderen Typen gilt: Findet die Texterkennung auf dem Handy kaum etwas (z. B. Handschrift), liest automatisch die Bild-KI. Dafür braucht es Gemini, Claude oder ChatGPT.",
+        "Chats: 🌍 im Antwortfeld – mit Text darin wird deine Antwort in die Sprache des Chats übersetzt (Ton und Emojis bleiben), bei leerem Feld werden die letzten Nachrichten übersetzt.",
+        "Markierten Text teilen → „AI Snip“ → „🌍 Text übersetzen“.",
+        "Übersetzer-Seite: Scans → 📷 → „🌍 Übersetzer“ oder App-Symbol lange drücken → „Übersetzer“. Text eintippen oder einfügen, ⇄ übersetzt zurück."
     ),
     "Bücher, Magazine & Comics" to listOf(
         "📖 Buch: Seiten scannen – AI Snip schreibt eine Inhaltsangabe (Roman: Handlung und Figuren, Sachbuch: Kernaussagen und Merksätze). Kopfzeilen und Seitenzahlen werden ignoriert.",
@@ -15518,6 +16012,7 @@ private val SCHNELLFRAGEN = listOf(
     "Wie bediene ich den Video-Player?" to "Videos",
     "Wie scanne ich einen Artikel oder Brief?" to "Reiter „Scans“",
     "Wie scanne ich ein Buch?" to "Bücher, Magazine & Comics",
+    "Wie übersetze ich Handschrift oder ein Foto?" to "Übersetzer & Handschrift",
     "Wie stelle ich die Video-Auflösung ein?" to "Videos",
     "Wie ändere ich Farben und Verzierungen?" to "Aussehen & Sicherheit",
     "Was tun bei Anfragelimit?" to "Ausweich-Anbieter",
@@ -16657,16 +17152,35 @@ fun GemerktScreen(
             if (liste.isNotEmpty() && pakete.isNotEmpty()) item(key = "kopf_lose") {
                 Text("Ungelesen (${liste.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 4.dp))
             }
+            // Wie im Feed: Karte antippen = öffnen und zusammenfassen, nach rechts wischen = aus Gemerkt entfernen
             items(liste, key = { it.url }) { m ->
-                Box(Modifier.animateItem()) {
-                    Karte {
-                        ArtikelBild(m.bild, m.url, m.titel, m.quelle, hoehe = 150.dp, nachladen = false)
-                        Text(m.titel, style = titelStil())
-                        Text(m.quelle + if (m.offline) " · 📴 offline lesbar" else "", style = MaterialTheme.typography.bodySmall)
-                        Row {
-                            TextButton(onClick = { zeigeArtikel(m.url) }) { Text("Zusammenfassen") }
-                            TextButton(onClick = { oeffneUrl(ctx, m.url) }) { Text("Öffnen") }
-                            TextButton(onClick = { db.entferneMerk(m.url) }) { Text("Entfernen") }
+                WischWeg(onWeg = { db.entferneMerk(m.url) }, text = "Aus Gemerkt entfernen", modifier = Modifier.animateItem()) {
+                    Card(modifier = Modifier.fillMaxWidth().clickable { zeigeArtikel(m.url) }) {
+                        Column {
+                            ArtikelBild(
+                                m.bild, m.url, m.titel, m.quelle, hoehe = 190.dp, nachladen = false,
+                                onKlick = { zeigeArtikel(m.url) }, ecken = 0.dp
+                            )
+                            Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (!m.url.startsWith("scan:")) QuellenLogo(m.url)
+                                    Text(
+                                        "  " + m.quelle + if (m.offline) " · 📴 offline lesbar" else "",
+                                        style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    // ❤ antippen = aus Gemerkt entfernen (wie im Feed)
+                                    IconButton(onClick = { db.entferneMerk(m.url) }, modifier = Modifier.size(36.dp)) {
+                                        Icon(Icons.Default.Favorite, contentDescription = "Aus Gemerkt entfernen", tint = Color(0xFFE53935), modifier = Modifier.size(20.dp))
+                                    }
+                                    if (m.url.startsWith("http")) {
+                                        IconButton(onClick = { oeffneUrl(ctx, m.url) }, modifier = Modifier.size(36.dp)) {
+                                            Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Im Browser öffnen", modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                }
+                                Text(m.titel, style = titelStil())
+                            }
                         }
                     }
                 }
@@ -17447,6 +17961,7 @@ fun scanTypName(t: String) = when (t) {
     "buch" -> "📖 Buch"
     "magazin" -> "📘 Magazin"
     "comic" -> "💬 Comic"
+    "uebersetzung", "uebersetzen" -> "🌍 Übersetzung"
     else -> "📝 Text"
 }
 
@@ -17509,6 +18024,7 @@ fun ScansScreen(
         "artikel" -> alle.filter { it.typ == "artikel" }
         "dokument" -> alle.filter { it.typ == "dokument" }
         "comic" -> alle.filter { it.typ == "comic" }
+        "uebersetzung" -> alle.filter { it.typ == "uebersetzung" }
         "online" -> alle.filter { it.funde.isNotEmpty() }
         "buch", "magazin" -> emptyList()
         // Buchseiten stehen im Regal, nicht einzeln in „Alle“
@@ -17536,6 +18052,7 @@ fun ScansScreen(
                             "artikel" to "📰 Artikel",
                             "dokument" to "📄 Dokumente",
                             if (alle.any { it.typ == "comic" }) "comic" to "💬 Comics" else null,
+                            if (alle.any { it.typ == "uebersetzung" }) "uebersetzung" to "🌍 Übersetzungen" else null,
                             "online" to "🔎 Online gefunden"
                         ).forEach { (k, l) -> FilterChip(selected = filter == k, onClick = { filter = k }, label = { Text(l) }) }
                     }
@@ -17584,6 +18101,7 @@ fun ScansScreen(
                 DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
                     DropdownMenuItem(text = { Text("📷  Kamera") }, onClick = { menue = false; starter.kamera() })
                     DropdownMenuItem(text = { Text("🖼  Galerie (auch mehrere Seiten)") }, onClick = { menue = false; starter.galerie() })
+                    DropdownMenuItem(text = { Text("🌍  Übersetzer (Text eintippen)") }, onClick = { menue = false; oeffne("uebersetzer") })
                 }
             }
         }
@@ -17672,6 +18190,7 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
     var ziel by remember { mutableStateOf(ScanWerk.ziel) }
     var zielMenue by remember { mutableStateOf(false) }
     var manga by remember { mutableStateOf(false) }
+    var zielSprache by remember { mutableStateOf(Einst.zielSprache) }
     val rev = Live.rev
     val zielListe = remember(typ, rev) { if (typ == "buch" || typ == "magazin") db.sammlungen(typ) else emptyList() }
     // Buch: zuletzt gelesenes vorschlagen; Magazin: die Ausgabe von heute (sonst neu)
@@ -17767,11 +18286,23 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                 ) {
                     listOf(
                         "artikel" to "📰 Artikel", "dokument" to "📄 Dokument", "buch" to "📖 Buch",
-                        "magazin" to "📘 Magazin", "comic" to "💬 Comic"
+                        "magazin" to "📘 Magazin", "comic" to "💬 Comic", "uebersetzen" to "🌍 Übersetzen"
                     ).forEach { (k, l) ->
                         FilterChip(selected = typ == k, onClick = { typ = k; typGewaehlt = true }, label = { Text(l) })
                     }
                     if (!typGewaehlt && seiten.isNotEmpty()) Text("✨ Vorschlag", style = MaterialTheme.typography.labelSmall)
+                }
+                // Übersetzen: Zielsprache (Handschrift und fremde Schriften liest die Bild-KI)
+                if (typ == "uebersetzen") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Übersetzen ins", style = MaterialTheme.typography.labelLarge)
+                        SprachWahl(zielSprache) { zielSprache = it }
+                        Text("· auch Handschrift", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
                 // Buch/Magazin: wohin? · Comic: Leserichtung
                 if (typ == "buch" || typ == "magazin" || typ == "comic") {
@@ -17905,7 +18436,11 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                             OutlinedButton(onClick = { aktiv++ }, modifier = Modifier.weight(1f).height(52.dp)) { Text("Weiter ▶") }
                         }
                         Button(
-                            onClick = { ScanWerk.auswerten(ctx, seiten.map { it.second }, typ, if (typ == "buch" || typ == "magazin") ziel else 0L, manga) },
+                            onClick = {
+                                ScanWerk.auswerten(
+                                    ctx, seiten.map { it.second }, typ, if (typ == "buch" || typ == "magazin") ziel else 0L, manga, zielSprache
+                                )
+                            },
                             enabled = !ScanWerk.laeuft && !sucht,
                             modifier = Modifier.weight(1.4f).height(52.dp)
                         ) { Text(if (seiten.size > 1) "✓ ${seiten.size} Seiten übernehmen" else "✓ Übernehmen", maxLines = 1) }
@@ -18117,16 +18652,14 @@ fun ScanExtras(id: Long, onBack: () -> Unit, zeigeArtikel: (String) -> Unit, zei
         suchFehler = null
         scope.launch {
             try {
-                val f = ScanWerk.onlineSuchen(s.titel, s.quelle)
-                db.setScanFunde(s.id, f)
+                var f = ScanWerk.onlineSuchen(s.titel, s.quelle)
                 if (f.isEmpty()) {
-                    webErgebnis = Ai.chat(
-                        alsArtikel, emptyList(),
-                        "Finde diesen Artikel im Internet. Nenne die passenden Fundstellen mit Titel, Quelle und Link " +
-                            "und sag kurz, ob sie zum fotografierten Text passen.",
-                        web = true
-                    )
+                    // Nichts bei Google News: KI-Websuche – die Funde werden ebenfalls zu Karten
+                    val (web, e) = ScanWerk.webFunde(alsArtikel)
+                    f = web
+                    if (web.isEmpty()) webErgebnis = e
                 }
+                db.setScanFunde(s.id, f)
             } catch (e: Exception) {
                 suchFehler = fehlerText(e)
             } finally {
@@ -18148,6 +18681,24 @@ fun ScanExtras(id: Long, onBack: () -> Unit, zeigeArtikel: (String) -> Unit, zei
                     (if (sammlung.typ == "buch") "📖 Aus dem Buch: " else "📘 Aus der Ausgabe: ") + sammlung.titel + "  ›",
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+        if (s.typ == "uebersetzung") {
+            val sprachen = s.quelle.split("→").map { it.trim() }
+            val original = sprachen.getOrNull(0) ?: ""
+            val ziel = sprachen.getOrNull(1) ?: Einst.zielSprache
+            val uebersetzung = Regex("## Übersetzung[^\n]*\n(.*?)(\n## |$)", RegexOption.DOT_MATCHES_ALL).find(s.zf)?.groupValues?.get(1)?.trim() ?: ""
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (uebersetzung.isNotBlank()) {
+                    FilledTonalButton(
+                        onClick = { Sprecher.vorlesen(ctx, "ue|${s.id}", s.titel + " ($ziel)", uebersetzung, sprache = Sprachen.code(ziel)) },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("▶ Übersetzung", maxLines = 1) }
+                }
+                FilledTonalButton(
+                    onClick = { Sprecher.vorlesen(ctx, "orig|${s.id}", s.titel + " (Original)", s.text, sprache = Sprachen.code(original)) },
+                    modifier = Modifier.weight(1f)
+                ) { Text("▶ Original" + if (original.isNotBlank()) " ($original)" else "", maxLines = 1) }
             }
         }
         if (s.fristen.isNotEmpty()) {
@@ -18208,6 +18759,9 @@ private fun FundKarte(f: ScanFund, s: Scan, scanArtikel: ArtikelText, startOffen
     var fehler by remember(f.link) { mutableStateOf<String?>(null) }
     var vergleich by remember { mutableStateOf<String?>(null) }
     var vergleicht by remember { mutableStateOf(false) }
+    var laenge by remember { mutableStateOf(Einst.laenge) }
+    var stil by remember { mutableStateOf(Einst.stil) }
+    var fasst by remember(f.link) { mutableStateOf(false) }
 
     LaunchedEffect(offen) {
         if (offen && a == null && !laedt) {
@@ -18215,14 +18769,24 @@ private fun FundKarte(f: ScanFund, s: Scan, scanArtikel: ArtikelText, startOffen
             fehler = null
             try {
                 if (f.link.contains("news.google.")) echt = GoogleAufloeser.aufloesen(f.link) ?: f.link
-                val t = withContext(Dispatchers.IO) { ArtikelLeser.lade(echt) }
-                a = t
-                e = Ai.artikel(ctx, t, Einst.artikelProfil(), Einst.laenge)
+                a = withContext(Dispatchers.IO) { ArtikelLeser.lade(echt) }
             } catch (x: Exception) {
                 fehler = fehlerText(x)
             } finally {
                 laedt = false
             }
+        }
+    }
+    // Zusammenfassung wie im Feed – neu bei Kurz/Mittel/Ausführlich oder anderem Stil
+    LaunchedEffect(a, laenge, stil) {
+        val t = a ?: return@LaunchedEffect
+        fasst = true
+        try {
+            e = Ai.artikel(ctx, t, Einst.artikelProfil(), laenge)
+        } catch (x: Exception) {
+            fehler = fehlerText(x)
+        } finally {
+            fasst = false
         }
     }
 
@@ -18246,8 +18810,19 @@ private fun FundKarte(f: ScanFund, s: Scan, scanArtikel: ArtikelText, startOffen
                         Text("Artikel wird geladen und zusammengefasst …", style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                a?.let { t -> ArtikelFotos(t, hoehe = 180.dp, ecken = 12.dp) }
-                e?.let { r ->
+                a?.let { t ->
+                    ArtikelFotos(t, hoehe = 180.dp, ecken = 12.dp)
+                    Chips(listOf("kurz" to "Kurz", "mittel" to "Mittel", "lang" to "Ausführlich"), laenge) { laenge = it; Einst.laenge = it }
+                    Chips(listOf("gemischt" to "Gemischt", "fliess" to "Fließtext", "punkte" to "Stichpunkte"), stil) { stil = it; Einst.stil = it }
+                }
+                if (fasst) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(warteText("Wird zusammengefasst …"), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                e?.takeIf { !fasst }?.let { r ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Zusammenfassung", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                         VorleseKnopf(r.text, a?.titel ?: f.titel, bildUrl = a?.bild ?: "")
@@ -18275,6 +18850,13 @@ private fun FundKarte(f: ScanFund, s: Scan, scanArtikel: ArtikelText, startOffen
                         enabled = a != null && !vergleicht,
                         modifier = Modifier.weight(1f)
                     ) { Text(if (vergleicht) "…" else "⚖ Vergleichen", maxLines = 1) }
+                }
+                // Fragen zum Artikel (mit 🌐 Websuche) – wie in der Artikelansicht
+                val t = a
+                val r = e
+                if (t != null && r != null && !fasst) {
+                    androidx.compose.material3.HorizontalDivider()
+                    ArtikelChat(t, r.text)
                 }
             }
         }
@@ -21185,6 +21767,8 @@ cat > 'app/src/main/res/values/strings.xml' <<'AISNIP_EOF'
     <string name="widget_beschreibung">Neueste Schlagzeilen zu deinen Stichwörtern und ungelesene Chats</string>
     <string name="kurz_scannen">Scannen</string>
     <string name="lang_scannen">Foto scannen &amp; zusammenfassen</string>
+    <string name="kurz_uebersetzer">Übersetzer</string>
+    <string name="lang_uebersetzer">Text übersetzen</string>
 </resources>
 AISNIP_EOF
 
@@ -21253,6 +21837,21 @@ cat > 'app/src/main/res/xml/shortcuts.xml' <<'AISNIP_EOF'
             <extra
                 android:name="seite"
                 android:value="scankamera" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="uebersetzer"
+        android:shortcutLongLabel="@string/lang_uebersetzer"
+        android:shortcutShortLabel="@string/kurz_uebersetzer">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.mishkarockheart.aisnip.MainActivity"
+            android:targetPackage="com.mishkarockheart.aisnip">
+            <extra
+                android:name="seite"
+                android:value="uebersetzer" />
         </intent>
     </shortcut>
 </shortcuts>
