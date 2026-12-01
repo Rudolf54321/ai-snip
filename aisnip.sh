@@ -6355,6 +6355,8 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Fotos.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Fotos.kt' <<'AISNIP_EOF'
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.mishkarockheart.aisnip
 
 import android.content.Context
@@ -15364,8 +15366,8 @@ val HILFE = listOf(
     "KI-Stimme" to listOf(
         "Einstellungen → 🎙 KI-Stimme: Google Gemini oder OpenAI wählen – klingt deutlich natürlicher als die Handy-Stimme.",
         "Stimme (z. B. Kore, Charon) und Stil (Nachrichtensprecher, Ruhig, Freundlich, Lebendig) wählen und mit „▶ Probe anhören“ testen.",
-        "Gemini ist im kostenlosen Kontingent enthalten (kleines Limit,
-        "Kein Stocken beim Limit: Die nächsten zwei Abschnitte werden vorab erzeugt. Meldet die KI-Stimme „Limit erreicht“, liest die Handy-Stimme nahtlos weiter (Hinweis „🔈 Handy-Stimme · KI-Limit bis …“ in der Leiste). Ist ein OpenAI-Key eingetragen, springt zuerst die OpenAI-Stimme ein. Nach dem Reset geht es automatisch wieder mit der KI-Stimme."), OpenAI kostet etwa 1,5 Cent pro Minute und wird am 6. Januar 2027 eingestellt.",
+        "Gemini ist im kostenlosen Kontingent enthalten (kleines Limit), OpenAI kostet etwa 1,5 Cent pro Minute und wird am 6. Januar 2027 eingestellt.",
+        "Kein Stocken beim Limit: Die nächsten zwei Abschnitte werden vorab erzeugt. Meldet die KI-Stimme „Limit erreicht“, liest die Handy-Stimme nahtlos weiter (Hinweis „🔈 Handy-Stimme · KI-Limit bis …“ in der Leiste). Ist ein OpenAI-Key eingetragen, springt zuerst die OpenAI-Stimme ein. Nach dem Reset geht es automatisch wieder mit der KI-Stimme.",
         "Fertige Audios werden gespeichert: Dieselbe Zusammenfassung nochmal vorlesen kostet nichts. „Leeren“ gibt den Speicher frei.",
         "Beim ersten Satz dauert es kurz („Stimme wird erzeugt …“). Fehlt der Key oder gibt es einen Fehler, liest automatisch die Handy-Stimme weiter.",
         "Achtung: Zu viele Anfragen kurz hintereinander (z. B. mehrmals „Probe anhören“ oder schnelles Springen beim Vorlesen) lösen den Fehler E202 aus. Dann kurz warten – solange liest die Handy-Stimme weiter."
