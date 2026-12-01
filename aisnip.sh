@@ -1,13 +1,36 @@
 #!/bin/bash
-# AI Snip 3.8.2 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.9 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
 mkdir -p aisnip
 cd aisnip
 
+mkdir -p "$(dirname "INSTALLIEREN.md")"
+cat > 'INSTALLIEREN.md' <<'AISNIP_EOF'
+## 📲 Installieren
+
+**🇩🇪 Deutsch:** Die Datei `AI-Snip-….apk` unten unter „Assets“ antippen → herunterladen → öffnen. Android fragt einmal nach „Apps aus dieser Quelle installieren“ → erlauben. Warnt Google Play Protect: **„Mehr Details“ → „Trotzdem installieren“**. Blockiert es weiter: Play Store → Profilbild → Play Protect → ⚙ → „Apps mit Play Protect scannen“ kurz **aus**, installieren, danach **wieder einschalten**. Updates kommen danach direkt in der App.
+
+**🇬🇧 English:** Tap the `AI-Snip-….apk` file under “Assets” → download → open. Allow “Install unknown apps” once. If Google Play Protect warns you: **“More details” → “Install anyway”**. Still blocked? Play Store → profile picture → Play Protect → ⚙ → turn “Scan apps with Play Protect” **off**, install, then turn it **back on**. Later updates arrive inside the app.
+
+**🇹🇷 Türkçe:** „Assets“ altındaki `AI-Snip-….apk` dosyasına dokunun → indirin → açın. „Bilinmeyen uygulamaları yükle“ iznini bir kez verin. Play Protect uyarırsa: **„Diğer ayrıntılar“ → „Yine de yükle“**. Hâlâ engelliyorsa: Play Store → profil resmi → Play Protect → ⚙ → „Uygulamaları Play Protect ile tara“ seçeneğini geçici olarak **kapatın**, yükleyin, sonra **tekrar açın**.
+
+**🇷🇺 Русский:** Нажмите на файл `AI-Snip-….apk` в разделе «Assets» → скачайте → откройте. Один раз разрешите «Установку неизвестных приложений». Если Play Защита предупреждает: **«Подробнее» → «Всё равно установить»**. Если блокирует: Play Маркет → фото профиля → Play Защита → ⚙ → временно **отключите** «Проверять приложения», установите и **снова включите**.
+
+**🇨🇳 中文:** 点击 “Assets” 下的 `AI-Snip-….apk` 文件 → 下载 → 打开。首次需允许“安装未知应用”。如果 Play 保护机制发出警告：**“更多详情” → “仍然安装”**。若仍被阻止：Play 商店 → 头像 → Play 保护机制 → ⚙ → 暂时**关闭**“使用 Play 保护机制扫描应用”，安装后**重新开启**。
+
+---
+AISNIP_EOF
+
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.9 – Sprachen & Play Protect
+
+- 🌐 **Sprache wählen:** Gleich im ersten Schritt der Einrichtung: Deutsch, English, Türkçe, Русский oder 中文 (vereinfacht). Zusammenfassungen, Überblicke, Chat-Antworten und Vorlesen kommen in dieser Sprache, die News-Auswahl zeigt passende Quellen (BBC, DW, Meduza, Hürriyet, 联合早报 …). Die Menüs folgen später.
+- 🛡 **Updates installieren:** Neue Karte im Assistenten und 🛡 in der Update-Leiste – „Installieren erlauben“ mit einem Tipp, Tipp „Trotzdem installieren“ und direkter Sprung zu Play Protect (danach wieder einschalten).
+- 📄 **Release-Seite:** Kurze Installationsanleitung in 5 Sprachen für die erste Installation.
+
 ## Neu in AI Snip 3.8.2 – Zuschnitt & Namen
 
 - ✎ **Ausgabe und Buch selbst benennen:** „➕ Neue Ausgabe …“ / „➕ Neues Buch …“ fragt nach dem Namen (z. B. „WWF Magazin 1“, beim Buch auch Autor). ✎ daneben benennt eine vorhandene um. Leer lassen = KI-Vorschlag.
@@ -157,7 +180,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.8.2
+3.9
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -890,7 +913,7 @@ object Ai {
     /** Beantwortet eine Frage zur App anhand des Hilfetexts. */
     suspend fun hilfeFrage(frage: String, hilfe: String): Ergebnis = withContext(Dispatchers.IO) {
         anfrage(
-            "Du bist der Hilfe-Assistent der Android-App „AI Snip“. Antworte auf Deutsch, kurz und konkret, " +
+            "Du bist der Hilfe-Assistent der Android-App „AI Snip“. Antworte auf ${Einst.sprache}, kurz und konkret, " +
                 "in einfachen Schritten für Einsteiger. Nutze nur den folgenden Hilfetext. Steht die Antwort nicht darin, " +
                 "sag das ehrlich und nenne den nächstbesten Weg (z. B. Entwickler-Bereich → Bericht kopieren).\n\n=== Hilfetext ===\n$hilfe",
             frage
@@ -946,7 +969,9 @@ object Ai {
         } + ende
     }
 
-    private fun sprachZeile() = "\nAntworte ausschließlich auf ${Einst.sprache}."
+    private fun sprachZeile() = if (Einst.sprache.startsWith("Deutsch", ignoreCase = true)) "\nAntworte ausschließlich auf Deutsch."
+    else "\nAntworte ausschließlich auf ${Einst.sprache} – auch die vorgegebenen Überschriften (## …) übersetzt du in diese Sprache. " +
+        "Feste Kennwörter wie TITEL:, BUCH:, FIGUR:, SPRACHE: und Marker in eckigen Klammern bleiben unverändert."
 
     suspend fun artikel(ctx: Context, a: ArtikelText, profil: Profil, laenge: String): Ergebnis = withContext(Dispatchers.IO) {
         val quelle = a.url.ifEmpty { sha(a.text) }
@@ -1071,7 +1096,7 @@ object Ai {
                     (if (manga) "Manga: von RECHTS nach links, oben nach unten" else "von links nach rechts, oben nach unten") + "). " +
                     "Zusätzliche Kopfzeilen: BUCH: Name der Serie bzw. des Comics (wenn erkennbar), je Figur 'FIGUR: Name | wer sie ist (kurz)'. " +
                     "TITEL: kurzer Titel der Szene. Zusammenfassung: '## Auf einen Blick' (ein Satz), '## Was passiert' (Szene für Szene – Bild und Text), " +
-                    "'## Figuren'. Sind die Sprechblasen nicht auf Deutsch, zusätzlich '## Sprechblasen auf Deutsch' mit den übersetzten Dialogen " +
+                    "'## Figuren'. Sind die Sprechblasen nicht auf ${Einst.sprache}, zusätzlich '## Sprechblasen auf ${Einst.sprache}' mit den übersetzten Dialogen " +
                     "in Lesereihenfolge (Sprecher: Text)."
             else ->
                 "Es handelt sich vermutlich um einen Artikel (Zeitung, Magazin, Website). " + Einst.artikelProfil().anweisung +
@@ -2525,7 +2550,7 @@ fun Assistent(fertig: () -> Unit) {
                 AssistentErgebnis.zielTab = "news"
                 AssistentErgebnis.hintergrund.launch {
                     for (name in liste) {
-                        val adr = Feeds.VORSCHLAEGE.firstOrNull { it.first == name }?.second ?: continue
+                        val adr = Feeds.vorschlagAdresse(name) ?: continue
                         try {
                             Feeds.hinzufuegen(app, adr, name)
                         } catch (e: Exception) {
@@ -2627,8 +2652,72 @@ private fun Punkt(symbol: String, titel: String, text: String) {
     }
 }
 
+/** Sprachen des Assistenten: Code, Flagge, Name in der Sprache selbst, Name für die KI, Hinweis. */
+internal class AppSprache(val code: String, val flagge: String, val eigen: String, val ki: String, val hinweis: String)
+
+internal val SPRACHWAHL = listOf(
+    AppSprache("de", "🇩🇪", "Deutsch", "Deutsch", "Zusammenfassungen, Vorlesen und Chat-Antworten kommen auf Deutsch."),
+    AppSprache(
+        "en", "🇬🇧", "English", "Englisch",
+        "Summaries, read-aloud and chat replies will be in English. The menus are still German for now – an English version is on its way."
+    ),
+    AppSprache(
+        "tr", "🇹🇷", "Türkçe", "Türkisch",
+        "Özetler, sesli okuma ve sohbet yanıtları Türkçe olacak. Menüler şimdilik Almanca – Türkçe sürüm yolda."
+    ),
+    AppSprache(
+        "ru", "🇷🇺", "Русский", "Russisch",
+        "Сводки, озвучка и ответы в чатах будут на русском. Меню пока на немецком – русская версия уже в работе."
+    ),
+    AppSprache("zh", "🇨🇳", "中文", "Chinesisch (vereinfacht)", "摘要、朗读和聊天回复将使用简体中文。菜单暂时为德语——中文版即将推出。")
+)
+
+/** Sprache wählen (erster Schritt). Beim ersten Start wird die Handysprache vorgeschlagen. */
+@Composable
+private fun SprachAuswahl() {
+    var gewaehlt by remember {
+        mutableStateOf(
+            Einst.appSprache.ifBlank {
+                if (!Einst.sprache.startsWith("Deutsch", ignoreCase = true)) {
+                    // Schon eine eigene Antwortsprache eingestellt → nicht überschreiben
+                    Sprachen.code(Einst.sprache)?.takeIf { c -> SPRACHWAHL.any { it.code == c } } ?: ""
+                } else {
+                    val handy = java.util.Locale.getDefault().language
+                    val code = SPRACHWAHL.firstOrNull { it.code == handy }?.code ?: "de"
+                    waehleSprache(code)
+                    code
+                }
+            }
+        )
+    }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("🌐 Sprache · Language · Dil · Язык · 语言", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        Umbruch {
+            SPRACHWAHL.forEach { s ->
+                FilterChip(
+                    selected = gewaehlt == s.code,
+                    onClick = { gewaehlt = s.code; waehleSprache(s.code) },
+                    label = { Text("${s.flagge} ${s.eigen}") }
+                )
+            }
+        }
+        SPRACHWAHL.firstOrNull { it.code == gewaehlt }?.let {
+            Text(it.hinweis, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Setzt KI-Sprache, Übersetzer-Ziel und die (spätere) Oberflächensprache. */
+private fun waehleSprache(code: String) {
+    val s = SPRACHWAHL.firstOrNull { it.code == code } ?: return
+    Einst.appSprache = code
+    Einst.sprache = s.ki
+    Einst.zielSprache = s.ki
+}
+
 @Composable
 private fun SchrittWillkommen() {
+    SprachAuswahl()
     Ueberschrift("✂️", "Willkommen bei AI Snip", "Lies in Sekunden, wofür du sonst Minuten brauchst – KI fasst für dich zusammen.")
     Karte {
         Punkt("💬", "Chats", "WhatsApp, SMS, Telegram, Discord … in einer Zusammenfassung.")
@@ -2715,6 +2804,21 @@ private fun SchrittChats() {
 @Composable
 private fun SchrittNews(auswahl: MutableList<String>) {
     Ueberschrift("📰", "Deine News", "Tippe die Seiten an, die du lesen möchtest. Weitere kannst du später jederzeit hinzufügen.")
+    // Gewählte Sprache zuerst, deutsche Quellen darunter
+    Feeds.VORSCHLAEGE_SPRACHE[Einst.appSprache]?.let { eigene ->
+        val name = SPRACHWAHL.firstOrNull { it.code == Einst.appSprache }?.let { "${it.flagge} ${it.eigen}" } ?: ""
+        Text(name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Umbruch {
+            eigene.forEach { (n, _) ->
+                FilterChip(
+                    selected = n in auswahl,
+                    onClick = { if (n in auswahl) auswahl.remove(n) else auswahl.add(n) },
+                    label = { Text(n) }
+                )
+            }
+        }
+        Text("🇩🇪 Deutsch", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+    }
     Umbruch {
         Feeds.VORSCHLAEGE.forEach { (name, _) ->
             FilterChip(
@@ -2767,6 +2871,9 @@ private fun SchrittExtras() {
         } else {
             OutlinedButton(onClick = { erlaubnis.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Erlauben") }
         }
+    }
+    Karte("🛡 Updates installieren") {
+        SchutzHilfe()
     }
     Karte("App-Sperre") {
         Schalter("Mit Fingerabdruck / PIN schützen", Einst.sperreAn) { Einst.sperreAn = it }
@@ -5252,6 +5359,8 @@ object Einst {
     var maxNachrichten by IntP("max", 50)
     var loeschTage by IntP("tage", 14)
     var sprache by StrP("sprache", "Deutsch")
+    /** 3.9: Sprache im Assistenten gewählt (de/en/tr/ru/zh) – Grundlage für die spätere Übersetzung der Oberfläche. */
+    var appSprache by StrP("app_sprache", "")
     var zeitfilter by StrP("filter", "anzahl")
     var letzteZusammenfassung by LongP("letzte", 0L)
     var limitAn by BoolP("limit_an", false)
@@ -5921,6 +6030,45 @@ object Feeds {
         "Apollo News" to "apollo-news.net",
         "Google News" to "https://news.google.com/rss?hl=de&gl=DE&ceid=DE:de"
     )
+
+    /** Startauswahl je Sprache (Assistent) – Deutsch bleibt zusätzlich darunter wählbar. */
+    val VORSCHLAEGE_SPRACHE = mapOf(
+        "en" to listOf(
+            "BBC News" to "https://feeds.bbci.co.uk/news/world/rss.xml",
+            "The Guardian" to "https://www.theguardian.com/world/rss",
+            "Al Jazeera" to "https://www.aljazeera.com/xml/rss/all.xml",
+            "NPR" to "https://feeds.npr.org/1001/rss.xml",
+            "DW English" to "https://rss.dw.com/xml/rss-en-all",
+            "Google News (EN)" to "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en"
+        ),
+        "tr" to listOf(
+            "BBC Türkçe" to "https://feeds.bbci.co.uk/turkce/rss.xml",
+            "DW Türkçe" to "https://rss.dw.com/xml/rss-tur-all",
+            "Euronews Türkçe" to "tr.euronews.com",
+            "Hürriyet" to "hurriyet.com.tr",
+            "Sözcü" to "sozcu.com.tr",
+            "Google Haberler" to "https://news.google.com/rss?hl=tr&gl=TR&ceid=TR:tr"
+        ),
+        "ru" to listOf(
+            "Русская служба BBC" to "https://feeds.bbci.co.uk/russian/rss.xml",
+            "DW на русском" to "https://rss.dw.com/xml/rss-ru-all",
+            "Meduza" to "https://meduza.io/rss/all",
+            "Новая газета Европа" to "novayagazeta.eu",
+            "РБК" to "rbc.ru",
+            "Google Новости" to "https://news.google.com/rss?hl=ru&gl=RU&ceid=RU:ru"
+        ),
+        "zh" to listOf(
+            "BBC 中文" to "https://feeds.bbci.co.uk/zhongwen/simp/rss.xml",
+            "DW 中文" to "https://rss.dw.com/xml/rss-chi-all",
+            "RFI 中文" to "https://www.rfi.fr/cn/rss",
+            "联合早报" to "zaobao.com.sg",
+            "Google 新闻" to "https://news.google.com/rss?hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+        )
+    )
+
+    /** Adresse zu einem Vorschlagsnamen (alle Sprachen). */
+    fun vorschlagAdresse(name: String): String? =
+        (VORSCHLAEGE + VORSCHLAEGE_SPRACHE.values.flatten()).firstOrNull { it.first == name }?.second
 
     /** Bekannte Feed-Adressen großer Seiten (werden vor der automatischen Suche probiert). */
     private val BEKANNT = mapOf(
@@ -8370,8 +8518,8 @@ object Md {
                 }
                 val l = inhalt.lowercase()
                 gruppe = when {
-                    l.startsWith("auf einen blick") || l.startsWith("kurz gesagt") || l.startsWith("kernaussage") -> "blick"
-                    l.startsWith("fazit") -> "fazit"
+                    BLICK.any { l.startsWith(it) } -> "blick"
+                    FAZIT.any { l.startsWith(it) } -> "fazit"
                     else -> "normal"
                 }
             }
@@ -8420,6 +8568,14 @@ object Md {
     fun klartext(b: List<Block>): String = b.joinToString("\n") { it.text.text }
 
     fun klartext(roh: String): String = klartext(bloecke(roh))
+
+    /** „Auf einen Blick“ / „Fazit“ auch in den anderen KI-Sprachen erkennen (Englisch, Türkisch, Russisch, Chinesisch). */
+    private val BLICK = listOf(
+        "auf einen blick", "kurz gesagt", "kernaussage", "at a glance", "in brief", "in short", "key point", "summary",
+        "bir bakışta", "kısaca", "özetle", "özet", "вкратце", "коротко", "кратко", "в двух словах", "главное",
+        "一览", "概览", "速览", "要点", "摘要", "概要"
+    )
+    private val FAZIT = listOf("fazit", "conclusion", "bottom line", "verdict", "sonuç", "değerlendirme", "вывод", "итог", "结论", "总结", "小结")
 
     /** Position hinter einem „Auf einen Blick“-Teil am Anfang (0, wenn es keinen gibt). */
     fun nachBlick(b: List<Block>): Int {
@@ -10434,7 +10590,8 @@ object Sprecher {
     /** Erst Stimme/Sprache setzen, dann das Tempo – manche Engines setzen das Tempo beim Stimmwechsel zurück. */
     private fun einstellen(t: TextToSpeech) {
         // Fremdsprachiger Text (Übersetzung/Original): passende Sprache der Handy-Stimme
-        sprachCode?.let { code ->
+        // (Bei der eingestellten KI-Sprache gilt die gewählte Stimme weiter.)
+        sprachCode?.takeIf { it != Sprachen.code(Einst.sprache) || Einst.stimme.isEmpty() }?.let { code ->
             t.language = Locale.forLanguageTag(code)
             t.setSpeechRate(Einst.tempo)
             t.setPitch(1f)
@@ -10445,7 +10602,7 @@ object Sprecher {
         if (v != null) {
             if (t.voice?.name != v.name) t.voice = v
         } else {
-            t.language = if (Einst.sprache.startsWith("Deutsch", ignoreCase = true)) Locale.GERMAN else Locale.getDefault()
+            t.language = Sprachen.code(Einst.sprache)?.let { Locale.forLanguageTag(it) } ?: Locale.getDefault()
         }
         t.setSpeechRate(Einst.tempo)
         t.setPitch(1f)
@@ -10473,7 +10630,8 @@ object Sprecher {
     ) {
         if (textId != id) {
             allesStoppen()
-            sprachCode = naechsteSprache?.takeIf { it != "de" }
+            // Ohne eigene Angabe: die KI-Sprache (Zusammenfassungen kommen in dieser Sprache)
+            sprachCode = (naechsteSprache ?: Sprachen.code(Einst.sprache))?.takeIf { it != "de" }
             naechsteSprache = null
             textId = id
             this.titel = titel
@@ -11253,7 +11411,7 @@ object Sprecher {
     /** Installierte Stimmen der eingestellten Sprache – ohne Doppelte, Gerätestimmen bevorzugt. */
     fun stimmen(ctx: Context, fertig: (List<Voice>) -> Unit) {
         mitTts(ctx) { t ->
-            val sprache = if (Einst.sprache.startsWith("Deutsch", ignoreCase = true)) "de" else Locale.getDefault().language
+            val sprache = Sprachen.code(Einst.sprache) ?: Locale.getDefault().language
             val alle = (t.voices ?: emptySet()).filter { it.locale.language == sprache && !it.features.contains("notInstalled") }
             val eindeutig = alle.groupBy { grundname(it) + "|" + it.locale.country }.values.map { gruppe ->
                 gruppe.firstOrNull { !it.isNetworkConnectionRequired } ?: gruppe.first()
@@ -15967,6 +16125,7 @@ val HILFE = listOf(
         "Auch bei anderen Typen gilt: Findet die Texterkennung auf dem Handy kaum etwas (z. B. Handschrift), liest automatisch die Bild-KI. Dafür braucht es Gemini, Claude oder ChatGPT.",
         "Chats: 🌍 im Antwortfeld – mit Text darin wird deine Antwort in die Sprache des Chats übersetzt (Ton und Emojis bleiben), bei leerem Feld werden die letzten Nachrichten übersetzt.",
         "Markierten Text teilen → „AI Snip“ → „🌍 Text übersetzen“.",
+        "Sprache der App: Im Einrichtungs-Assistenten (erster Schritt) Deutsch, English, Türkçe, Русский oder 中文 wählen. Zusammenfassungen, Überblicke, Chat-Antworten und Vorlesen kommen dann in dieser Sprache; die News-Auswahl zeigt passende Quellen. Ändern: Einstellungen → Antwortsprache oder Assistent neu starten.",
         "Übersetzer-Seite: Scans → 📷 → „🌍 Übersetzer“ oder App-Symbol lange drücken → „Übersetzer“. Text eintippen oder einfügen, ⇄ übersetzt zurück."
     ),
     "Bücher, Magazine & Comics" to listOf(
@@ -16118,6 +16277,7 @@ val HILFE = listOf(
         "Gibt es eine neue Version, erscheint oben in allen Bereichen die Leiste „⬆ Update verfügbar“.",
         "„Installieren“ lädt das Update direkt in der App und öffnet die Installation. Beim ersten Mal fragt Android nach der Erlaubnis „Apps aus dieser Quelle installieren“.",
         "„Neu ▾“ zeigt, was sich geändert hat. ✕ blendet den Hinweis bis zur nächsten Version aus.",
+        "🛡 Blockiert? Warnt Google Play Protect, reicht meist „Mehr Details“ → „Trotzdem installieren“. Blockiert es weiter: 🛡 in der Update-Leiste → „Play Protect öffnen“ → „Apps mit Play Protect scannen“ kurz aus, installieren, danach wieder einschalten.",
         "Die neue Version installiert sich über die alte, alle Daten bleiben erhalten.",
         "AI Snip sucht beim Zurückholen der App (höchstens alle 15 Minuten) und alle 6 Stunden im Hintergrund nach Updates – eine neue Version meldet eine Benachrichtigung. Nach dem Hochladen braucht GitHub etwa 5–10 Minuten zum Bauen."
     )
@@ -20479,6 +20639,9 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.OutlinedButton
 
 /** [tag] z. B. v1.6.42, [apk] Direktlink zur APK, [neues] Text „Was ist neu“. */
 data class UpdateInfo(val version: String, val url: String, val tag: String = "", val apk: String = "", val neues: String = "")
@@ -20512,7 +20675,11 @@ object Updater {
                     }
                 }
             }
-            if (nr > BuildConfig.VERSION_CODE) UpdateInfo(name, j.optString("html_url"), tag, apk, j.optString("body").trim()) else null
+            if (nr > BuildConfig.VERSION_CODE) UpdateInfo(
+                name, j.optString("html_url"), tag, apk,
+                // Installationsanleitung der Release-Seite gehört nicht zu „Neu“
+                j.optString("body").trim().let { b -> if (b.startsWith("## 📲")) b.substringAfter("\n---\n", b).trim() else b }
+            ) else null
         } catch (e: Exception) {
             DevLog.log("E500", "Update-Prüfung fehlgeschlagen", e)
             null
@@ -20599,6 +20766,7 @@ fun UpdateLeiste() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var neuesOffen by remember { mutableStateOf(false) }
+    var schutzOffen by remember { mutableStateOf(false) }
     val laed = UpdateStand.fortschritt >= 0f
 
     fun installieren() {
@@ -20644,12 +20812,22 @@ fun UpdateLeiste() {
                 if (u.neues.isNotBlank()) {
                     TextButton(onClick = { neuesOffen = !neuesOffen }) { Text(if (neuesOffen) "Neu ▴" else "Neu ▾") }
                 }
+                // 🛡 Blockiert? → Play-Protect-Hilfe
+                IconButton(onClick = { schutzOffen = true }, modifier = Modifier.size(36.dp)) { Text("🛡") }
                 TextButton(onClick = { installieren() }, enabled = !laed) {
                     Text(if (laed) "${(UpdateStand.fortschritt * 100).toInt()} %" else "Installieren")
                 }
                 IconButton(onClick = { Einst.updateWeg = u.tag }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Default.Close, contentDescription = "Ausblenden", modifier = Modifier.size(18.dp))
                 }
+            }
+            if (schutzOffen) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { schutzOffen = false },
+                    title = { Text("🛡 Installation blockiert?") },
+                    text = { SchutzHilfe() },
+                    confirmButton = { TextButton(onClick = { schutzOffen = false }) { Text("OK") } }
+                )
             }
             if (laed) {
                 LinearProgressIndicator(
@@ -20723,6 +20901,98 @@ class UpdateWorker(ctx: Context, params: androidx.work.WorkerParameters) : andro
                     .enqueueUniquePeriodicWork("aisnip_update", androidx.work.ExistingPeriodicWorkPolicy.KEEP, req)
             } catch (e: Exception) {
                 DevLog.log("E610", "Update-Prüfung nicht planbar", e)
+            }
+        }
+    }
+}
+
+/**
+ * Play Protect & Installations-Freigabe: AI Snip kommt nicht aus dem Play Store,
+ * deshalb warnt bzw. blockiert Google Play Protect manchmal beim Installieren.
+ */
+object Schutz {
+    /** Darf AI Snip Updates installieren („Unbekannte Apps installieren“)? */
+    fun darfInstallieren(ctx: Context): Boolean = ctx.packageManager.canRequestPackageInstalls()
+
+    fun installErlauben(ctx: Context) {
+        try {
+            ctx.startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.packageName))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (e: Exception) {
+            DevLog.log("E502", "Freigabe-Einstellung nicht zu öffnen", e)
+            oeffneSicherheit(ctx)
+        }
+    }
+
+    /** Springt direkt zu Play Protect – sonst zu den Sicherheits-Einstellungen. */
+    fun playProtectOeffnen(ctx: Context) {
+        val versuche = listOf(
+            Intent().setClassName("com.google.android.gms", "com.google.android.gms.security.settings.VerifyAppsSettingsActivity"),
+            Intent("com.google.android.gms.security.settings.VerifyAppsSettingsActivity").setPackage("com.google.android.gms")
+        )
+        for (i in versuche) {
+            try {
+                ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            } catch (_: Exception) {
+            }
+        }
+        DevLog.log("E503", "Play Protect nicht direkt zu öffnen – Sicherheits-Einstellungen geöffnet")
+        Toast.makeText(ctx, "Dort „Google Play Protect“ antippen", Toast.LENGTH_LONG).show()
+        oeffneSicherheit(ctx)
+    }
+
+    private fun oeffneSicherheit(ctx: Context) {
+        try {
+            ctx.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            ctx.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+}
+
+/** Anleitung „Updates installieren“ – im Assistenten, in der Update-Leiste (🛡) und in der Hilfe. */
+@Composable
+fun SchutzHilfe() {
+    val ctx = LocalContext.current
+    var erlaubt by remember { mutableStateOf(Schutz.darfInstallieren(ctx)) }
+    // Nach der Rückkehr aus den Einstellungen den Haken sofort zeigen
+    LaunchedEffect(Unit) {
+        while (true) {
+            erlaubt = Schutz.darfInstallieren(ctx)
+            kotlinx.coroutines.delay(1_000)
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "AI Snip kommt nicht aus dem Play Store. Damit Updates mit einem Tipp klappen:",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("1", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(18.dp))
+            if (erlaubt) {
+                Text("✅ Installieren erlaubt", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
+            } else {
+                OutlinedButton(onClick = { Schutz.installErlauben(ctx) }) { Text("📥 Installieren erlauben") }
+            }
+        }
+        Row {
+            Text("2", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(18.dp))
+            Text(
+                "Warnt Play Protect: „Mehr Details“ → „Trotzdem installieren“ – fertig.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+        Row {
+            Text("3", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(18.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Wird es trotzdem blockiert: „Apps mit Play Protect scannen“ kurz ausschalten, installieren – und danach wieder einschalten.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                OutlinedButton(onClick = { Schutz.playProtectOeffnen(ctx) }) { Text("🛡 Play Protect öffnen") }
             }
         }
     }
