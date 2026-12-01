@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.4.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.5 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,6 +8,12 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.5
+
+- 🔁 **Keine Wiederholungen mehr:** Neue Zusammenfassungen nennen jede Aussage nur einmal – oben die Kernaussage (bei Überblicken nur die Themen), dann nur Neues, am Ende eine Einordnung statt Wiederholung. Der Stil „Gemischt“ hängt keine doppelten Kernpunkte mehr an.
+- ▶ **Vorlesen oben:** ▶/⏸ direkt neben dem Aufklapp-Pfeil bei Chat-Zusammenfassung, News-Überblick und Verlauf sowie oben im Artikel – auch zugeklappt.
+- ⚙ Neuer Schalter: „Auf einen Blick“ beim Vorlesen überspringen (für ältere Zusammenfassungen).
+
 ## Neu in AI Snip 3.4.1
 
 - ❤️ **Herz zum Umschalten:** Im Feed zeigt das Herz den echten Zustand (auch nach Neustart). Rot antippen entfernt den Artikel wieder aus Gemerkt – auch aus einem Paket.
@@ -108,7 +114,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.4.1
+3.5
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -857,19 +863,27 @@ object Ai {
 
     private fun b64(b: ByteArray): String = android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP)
 
+    /** Gegen Wiederholungen – beim Vorlesen fällt jede Doppelung sofort auf. */
+    const val KEINE_WDH = " WICHTIG – keine Wiederholungen: Jede Information, Zahl und Aussage kommt im ganzen Text genau einmal vor. " +
+        "Der Hauptteil bringt nur, was in 'Auf einen Blick' noch nicht steht. Das Fazit fasst nichts zusammen, sondern ordnet ein " +
+        "(was bedeutet das, wie geht es weiter). Keine Sätze wie 'Wie bereits erwähnt' oder 'Zusammenfassend'."
+
+    /** Für Überblicke über mehrere Artikel: oben nur die Themen, Details nur einmal im Hauptteil. */
+    const val BLICK_THEMEN = "Unter '## Auf einen Blick' nur die Themen als kurze Stichwortliste (je ein '- ' mit 2–5 Wörtern, ohne Details, ohne Zahlen)."
+
     val LAENGEN = mapOf(
-        "kurz" to "Halte dich sehr kurz: insgesamt höchstens 90 Wörter, nur 'Auf einen Blick', höchstens 3 Kernpunkte und das Fazit.",
+        "kurz" to "Halte dich sehr kurz: insgesamt höchstens 90 Wörter – 'Auf einen Blick' mit einem Satz, höchstens 3 weitere Punkte mit neuen Fakten und das Fazit.",
         "mittel" to "Umfang: insgesamt etwa 150 bis 250 Wörter.",
         "lang" to "Umfang: ausführlich, etwa 400 bis 600 Wörter, mit allen wichtigen Fakten, Zahlen und Zitaten."
     )
 
     fun stilZeile(stil: String = Einst.stil): String {
-        val anfang = "Formatiere mit Markdown. Beginne mit der Überschrift '## Auf einen Blick' und 1–2 Sätzen Kernaussage. "
-        val ende = "Hebe wichtige Zahlen, Namen und Begriffe mit **fett** hervor. Schließe mit '## Fazit' und einem einzigen Satz."
+        val anfang = "Formatiere mit Markdown. Beginne mit der Überschrift '## Auf einen Blick' und genau einem Satz Kernaussage. "
+        val ende = "Hebe wichtige Zahlen, Namen und Begriffe mit **fett** hervor. Schließe mit '## Fazit' und einem einzigen Satz Einordnung." + KEINE_WDH
         return "\n" + anfang + when (stil) {
             "fliess" -> "Danach 2–4 Abschnitte, jeweils mit '## Zwischenüberschrift' und kurzen Absätzen Fließtext – keine Aufzählungen. "
             "punkte" -> "Danach 2–4 Abschnitte, jeweils mit '## Zwischenüberschrift' und 2–4 Stichpunkten ('- '). "
-            else -> "Danach 1–3 Abschnitte mit '## Zwischenüberschrift' und kurzen Absätzen Fließtext, anschließend '## Kernpunkte' mit genau 3 Stichpunkten ('- '). "
+            else -> "Danach 1–3 Abschnitte mit '## Zwischenüberschrift' und kurzen Absätzen Fließtext; einzelne Zahlen und Fakten dürfen als Stichpunkte ('- ') im Abschnitt stehen, aber nicht noch einmal gesammelt am Ende. "
         } + ende
     }
 
@@ -933,8 +947,8 @@ object Ai {
         stand("Überblick wird geschrieben …")
         val system = Einst.artikelProfil().anweisung + "\n\nErstelle einen Überblick über die folgenden Artikel. " +
             "Nutze für jedes Thema eine '## Überschrift' mit kurzen Absätzen, nenne die Quelle in Klammern. " +
-            "Beginne mit '## Auf einen Blick' (die 3 wichtigsten Nachrichten in je einem Satz) und schließe mit '## Fazit'. " +
-            "Wichtige Zahlen und Namen **fett**." + sprachZeile()
+            "Beginne mit '## Auf einen Blick'. " + BLICK_THEMEN + " Schließe mit '## Fazit' (ein Satz Einordnung). " +
+            "Wichtige Zahlen und Namen **fett**." + KEINE_WDH + sprachZeile()
         val r = anfrage(system, texte.joinToString("\n\n"))
         if (fehlgeschlagen > 0) DevLog.log("E450", "$fehlgeschlagen gemerkte Artikel nicht ladbar")
         db.paketSpeichern(r.text, artikel)
@@ -949,7 +963,7 @@ object Ai {
         val n = pakete.sumOf { it.artikel.size }
         val system = "Fasse die folgenden Teil-Überblicke (zusammen $n Artikel) zu einem einzigen Gesamtüberblick zusammen. " +
             "Fasse gleiche Themen zusammen, sortiere nach Wichtigkeit, nutze '## Überschrift' je Thema mit kurzen Absätzen " +
-            "und nenne die Quellen in Klammern. Beginne mit '## Auf einen Blick' und schließe mit '## Fazit'. Wichtiges **fett**." + sprachZeile()
+            "und nenne die Quellen in Klammern. Beginne mit '## Auf einen Blick'. " + BLICK_THEMEN + " Schließe mit '## Fazit' (ein Satz Einordnung). Wichtiges **fett**." + KEINE_WDH + sprachZeile()
         val user = pakete.reversed().mapIndexed { i, p -> "# Teil ${i + 1}\n${p.text}" }.joinToString("\n\n")
         anfrage(system, user).copy(anzahl = n)
     }
@@ -961,8 +975,8 @@ object Ai {
         val system = "Erstelle aus diesen nummerierten Schlagzeilen einen kompakten Nachrichtenüberblick. " +
             "Fasse gleiche Themen zusammen, sortiere nach Wichtigkeit, nutze '## Überschrift' je Themenbereich mit kurzen Absätzen " +
             "und nenne die Quellen in Klammern. Hänge an jede Themen-Überschrift die Nummern der zugehörigen Schlagzeilen " +
-            "in eckigen Klammern an, z. B. '## Energiepreise [3, 12]'. Beginne mit '## Auf einen Blick' (ohne Nummern) " +
-            "und schließe mit '## Fazit' (ohne Nummern). Wichtiges **fett**." + sprachZeile()
+            "in eckigen Klammern an, z. B. '## Energiepreise [3, 12]'. Beginne mit '## Auf einen Blick' (ohne Nummern). " + BLICK_THEMEN +
+            " Schließe mit '## Fazit' (ohne Nummern, ein Satz Einordnung). Wichtiges **fett**." + KEINE_WDH + sprachZeile()
         val user = auswahl.mapIndexed { i, a -> "[${i + 1}] ${a.titel} (${a.anzeige}): ${a.beschreibung.take(200)}" }.joinToString("\n")
         val r = anfrage(system, user)
         val titel = "News-Überblick " + SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date())
@@ -4446,7 +4460,7 @@ data class Profil(val id: String, val name: String, val anweisung: String)
 
 const val ARTIKEL_ANWEISUNG =
     "Fasse den Artikel sachlich zusammen. Nenne zuerst die Kernaussage in einem Satz, " +
-        "dann die wichtigsten Fakten und Zahlen in Stichpunkten und zum Schluss ein kurzes Fazit."
+        "dann die wichtigsten Fakten und Zahlen in Stichpunkten und zum Schluss ein kurzes Fazit – ohne etwas zu wiederholen."
 
 object Crypto {
     private const val ALIAS = "aisnip_key"
@@ -4701,6 +4715,8 @@ object Einst {
     // 3.3: Standard-Auflösung (0 = Auto, sonst Zeilen wie 480)
     var videoQualiWlan by IntP("video_quali_wlan", 0)
     var videoQualiMobil by IntP("video_quali_mobil", 480)
+    // 3.5: beim Vorlesen „Auf einen Blick“ auslassen (für ältere Zusammenfassungen mit Doppelungen)
+    var blickUeberspringen by BoolP("blick_ueberspringen", false)
 
     // 2.7: Bezahlartikel nicht aufnehmen
     var ohneBezahl by BoolP("ohne_bezahl", false)
@@ -7164,6 +7180,13 @@ object Md {
 
     fun klartext(roh: String): String = klartext(bloecke(roh))
 
+    /** Position hinter einem „Auf einen Blick“-Teil am Anfang (0, wenn es keinen gibt). */
+    fun nachBlick(b: List<Block>): Int {
+        val i = b.indexOfFirst { it.gruppe == "blick" }
+        if (i < 0 || b.take(i).any { it.typ != "h" }) return 0
+        return b.drop(i).firstOrNull { it.gruppe != "blick" }?.start ?: 0
+    }
+
     /** Für WhatsApp: *fett*, • Aufzählungen, Überschriften fett. */
     fun whatsapp(roh: String): String = bloecke(roh).joinToString("\n") { b ->
         val t = buildString {
@@ -7689,7 +7712,7 @@ object PaketBau {
 
     /** Ein Markdown-Text als ein Abschnitt. */
     fun vorlesen(c: Context, id: String, titel: String, markdown: String) {
-        Sprecher.start(c, "paket|$id", titel, Md.klartext(markdown))
+        Sprecher.vorlesen(c, "paket|$id", titel, markdown)
     }
 
     /** Artikel für Artikel: kurze Ansage, dann die Kurz-Zusammenfassung. ⏩ springt zum nächsten Artikel. */
@@ -8637,7 +8660,17 @@ object Sprecher {
     /** Satznummern, an denen ein neuer Abschnitt beginnt (⏩/⏪ springen dann abschnittsweise). */
     private var abschnittSaetze: List<Int> = emptyList()
 
-    fun start(ctx: Context, id: String, titel: String, klartext: String, bildUrl: String = "", abschnitte: List<Int> = emptyList()) {
+    /** Markdown vorlesen – lässt „Auf einen Blick“ auf Wunsch aus (Hervorhebung bleibt passend). */
+    fun vorlesen(ctx: Context, id: String, titel: String, markdown: String, bildUrl: String = "") {
+        val bl = Md.bloecke(markdown)
+        val ab = if (Einst.blickUeberspringen) Md.nachBlick(bl) else 0
+        start(ctx, id, titel, Md.klartext(bl), bildUrl, abOffset = ab)
+    }
+
+    fun start(
+        ctx: Context, id: String, titel: String, klartext: String, bildUrl: String = "",
+        abschnitte: List<Int> = emptyList(), abOffset: Int = 0
+    ) {
         if (textId != id) {
             allesStoppen()
             textId = id
@@ -8646,7 +8679,7 @@ object Sprecher {
             saetze = teile(klartext)
             abschnittSaetze = abschnitte.map { off -> saetze.indexOfFirst { off <= it.last }.let { if (it < 0) saetze.lastIndex else it } }
                 .filter { it >= 0 }.distinct().sorted()
-            index = 0
+            index = if (abOffset > 0) saetze.indexOfFirst { abOffset <= it.last }.coerceAtLeast(0) else 0
             pausiertBei = -1
             bild = null
             modus = if (KiStimme.aktiv()) Modus.KI else Modus.GERAET
@@ -10593,7 +10626,7 @@ fun TextAktionen(text: String, titel: String = "Zusammenfassung", id: String = t
                     Einst.benachrichtigungGefragt = true
                     erlaubnis.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
-                Sprecher.start(ctx, id, titel, Md.klartext(text), bildUrl)
+                Sprecher.vorlesen(ctx, id, titel, text, bildUrl)
             }, enabled = !aktiv) { Text(if (aktiv) "🔊 Wird vorgelesen" else "🔊 Vorlesen") }
             OutlinedButton(onClick = { clip.setText(AnnotatedString(Md.whatsapp(text))) }) { Text("Kopieren") }
             OutlinedButton(onClick = { teilen(ctx, Md.whatsapp(text)) }) { Text("Teilen") }
@@ -10866,6 +10899,33 @@ fun KlappPfeil(offen: Boolean, farbe: Color, groesse: Dp = 24.dp) {
 fun Modifier.weichGroesse(): Modifier = this.animateContentSize(
     androidx.compose.animation.core.tween(250, easing = androidx.compose.animation.core.FastOutSlowInEasing)
 )
+
+/** Kleiner ▶/⏸-Knopf (z. B. neben dem Aufklapp-Pfeil) – liest auch zugeklappt vor. */
+@Composable
+fun VorleseKnopf(
+    text: String,
+    titel: String = "Zusammenfassung",
+    id: String = textId(text),
+    bildUrl: String = "",
+    farbe: Color = androidx.compose.material3.LocalContentColor.current
+) {
+    val ctx = LocalContext.current
+    val aktiv = Sprecher.textId == id
+    val laeuft = aktiv && Sprecher.spricht
+    IconButton(
+        onClick = {
+            when {
+                laeuft -> Sprecher.pause()
+                aktiv -> Sprecher.weiter(ctx)
+                else -> Sprecher.vorlesen(ctx, id, titel, text, bildUrl)
+            }
+        },
+        enabled = text.isNotBlank(),
+        modifier = Modifier.size(40.dp)
+    ) {
+        Text(if (laeuft) "⏸" else "▶", color = farbe, fontSize = 20.sp)
+    }
+}
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Themen.kt")"
@@ -11697,6 +11757,7 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
     val teilKopf: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("AI Snip", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            ergebnis?.let { e -> VorleseKnopf(e.text, artikel?.titel ?: "Zusammenfassung", bildUrl = artikel?.bild ?: "") }
             AnbieterChip()
             IconButton(onClick = {
                 if (imFenster) Sprecher.beenden(ctx)
@@ -12468,6 +12529,11 @@ fun VorleseKarte() {
             }
         ) { Einst.tempo = it.toFloat() }
         Schalter("Text beim Vorlesen mitscrollen", Einst.mitscrollen) { Einst.mitscrollen = it }
+        Schalter("„Auf einen Blick“ beim Vorlesen überspringen", Einst.blickUeberspringen) { Einst.blickUeberspringen = it }
+        Text(
+            "Nur für ältere Zusammenfassungen sinnvoll – neue wiederholen nichts mehr, dort steht oben die Kernaussage.",
+            style = MaterialTheme.typography.bodySmall
+        )
         Umbruch {
             OutlinedButton(onClick = { Sprecher.stimmen(ctx) { stimmen = it } }) { Text("Stimme wählen") }
             OutlinedButton(onClick = {
@@ -13418,7 +13484,7 @@ fun BriefingScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState
     LaunchedEffect(Unit) {
         if (Start.vorlesen && text.isNotBlank()) {
             Start.vorlesen = false
-            Sprecher.start(ctx, id, "Morgen-Briefing", Md.klartext(text))
+            Sprecher.vorlesen(ctx, id, "Morgen-Briefing", text)
         }
     }
 
@@ -13672,7 +13738,9 @@ val HILFE = listOf(
     ),
     "Darstellung & Textstil" to listOf(
         "Zusammenfassungen beginnen mit dem Kasten „Auf einen Blick“, danach Abschnitte mit Überschriften und am Ende das Fazit.",
-        "Textstil wählbar: Gemischt (Fließtext + 3 Kernpunkte), Fließtext oder Stichpunkte – im Artikel-Fenster oder in den Einstellungen.",
+        "Textstil wählbar: Gemischt (Fließtext mit einzelnen Stichpunkten), Fließtext oder Stichpunkte – im Artikel-Fenster oder in den Einstellungen.",
+        "Keine Wiederholungen: Jede Aussage steht nur einmal – oben die Kernaussage, dann nur Neues, am Ende eine Einordnung statt Wiederholung.",
+        "▶ neben dem Aufklapp-Pfeil (Chat-Zusammenfassung, News-Überblick, Verlauf) und oben im Artikel liest sofort vor, auch zugeklappt; während des Vorlesens wird er zu ⏸.",
         "Kopieren und Teilen wandeln Fettdruck automatisch ins WhatsApp-Format um."
     ),
     "Ausweich-Anbieter" to listOf(
@@ -14695,11 +14763,7 @@ fun UeberblickKarte(
                     Text("📰 News-Überblick", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text("$zeit · " + Md.lesezeit(text), style = MaterialTheme.typography.labelSmall)
                 }
-                if (liest) {
-                    IconButton(onClick = { if (Sprecher.spricht) Sprecher.pause() else Sprecher.weiter(ctx) }) {
-                        WiedergabeSymbol(Sprecher.spricht, MaterialTheme.colorScheme.onSurface, 20.dp)
-                    }
-                }
+                VorleseKnopf(text, "News-Überblick", id = id)
                 Box(
                     Modifier
                         .size(44.dp)
@@ -14998,8 +15062,13 @@ fun VerlaufScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberL
             items(liste, key = { it.id }) { v ->
                 Card(modifier = Modifier.fillMaxWidth().clickable { offen = v }) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("${v.quelle} · ${fmt.format(Date(v.ts))}", style = MaterialTheme.typography.labelSmall)
-                        Text(v.titel, style = titelStil())
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("${v.quelle} · ${fmt.format(Date(v.ts))}", style = MaterialTheme.typography.labelSmall)
+                                Text(v.titel, style = titelStil())
+                            }
+                            VorleseKnopf(v.text, v.titel)
+                        }
                         Text(v.text, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -16095,6 +16164,7 @@ fun StartScreen(
                                     )
                                 }
                             }
+                            VorleseKnopf(e.text)
                             Klappknopf(offen)
                         }
                         Aufklappen(offen) {
@@ -16508,7 +16578,12 @@ fun ChatKarte(
         if (e != null) {
             AlertDialog(
                 onDismissRequest = { ergebnis = null },
-                title = { Text("Zusammenfassung: " + neueste.chat, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Zusammenfassung: " + neueste.chat, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        VorleseKnopf(e.text, "Chat: " + neueste.chat)
+                    }
+                },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Formatiert(e.text)
