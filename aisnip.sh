@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.6 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.7 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -8,6 +8,16 @@ cd aisnip
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.7 – Bücher, Magazine, Comics
+
+- 📖 **Bücher:** Seiten scannen → Inhaltsangabe. Bücherregal im Scans-Reiter, „➕ Weiterlesen“, „📜 Bisher passiert“ (ohne Spoiler), Figuren bzw. Begriffe wachsen mit. Doppelseiten lassen sich teilen.
+- 📘 **Magazine:** Mehrere Beiträge auf einer Seite werden einzelne Artikelkarten, die Ausgabe hält sie zusammen.
+- 💬 **Comics:** Die KI schaut auf die Bilder, liest in der richtigen Reihenfolge (auch Manga) und übersetzt Sprechblasen.
+- 📰 **Scan wie ein Feed-Artikel:** Foto randlos und ganz sichtbar, Kurz · Mittel · Ausführlich, Fragen mit Websuche, ♡ Merken, Als Karte teilen.
+- ✂ **Bessere Auto-Erkennung:** Rahmen hält sich an die Spalte der Überschrift (kein Nachbarartikel mehr), quer fotografierte Seiten werden automatisch gedreht.
+- 🖼 **Galerie:** Bilderleiste höher, Wischen zwischen den Fotos. Doppelte Fotos (gleiches Bild in anderer Größe) und fremde Teaser fliegen raus – das schärfere bleibt.
+- 🔊 **KI-Stimme ohne Sprechpause:** Vorausladen, Limit wird gemerkt, nahtloser Wechsel (erst OpenAI-Stimme, dann Handy-Stimme), leiser Hinweis statt Meldung. Größere Abschnitte = weniger Anfragen.
+
 ## Neu in AI Snip 3.6 – Scans, Fotos & schlanke Antwortleiste
 
 - 📷 **Neuer Reiter „Scans“:** Zeitungsartikel, Screenshots oder Briefe fotografieren – AI Snip erkennt den Text auf dem Handy (ML Kit) und fasst ihn zusammen. Auch über „Teilen → AI Snip“ (kein zusätzliches Symbol) und per App-Symbol lange drücken → „Scannen“.
@@ -123,7 +133,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.6
+3.7
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -983,50 +993,128 @@ object Ai {
     }
 
     /** Ergebnis einer Scan-Auswertung. */
-    data class ScanAuswertung(val typ: String, val titel: String, val quelle: String, val datum: String, val fristen: List<String>, val zf: String)
+    data class ScanAuswertung(
+        val typ: String,
+        val titel: String,
+        val quelle: String,
+        val datum: String,
+        val fristen: List<String>,
+        val zf: String,
+        val buch: String = "",
+        val autor: String = "",
+        /** „F|Name|Beschreibung“ (Figur) bzw. „B|Begriff|Erklärung“ */
+        val figuren: List<String> = emptyList(),
+        /** Magazin: einzelne Beiträge (Titel, Zusammenfassung) */
+        val beitraege: List<Pair<String, String>> = emptyList(),
+        val anbieter: String = ""
+    )
 
     /**
-     * Wertet per Texterkennung gelesenen Text aus: erkennt Artikel oder Dokument, Titel, Quelle, Datum (und Fristen)
-     * und schreibt die Zusammenfassung. [typ]: artikel | dokument (vom Nutzer gewählt bzw. vorgeschlagen).
+     * Wertet per Texterkennung gelesenen Text aus. [typ]: artikel | dokument | buch | magazin | comic.
+     * Bei Comics gehen die Bilder mit (Bild-KI). [bekannt]: bisher bekannte Figuren/Begriffe des Buchs.
      */
-    suspend fun scanAuswerten(text: String, typ: String): ScanAuswertung = withContext(Dispatchers.IO) {
-        val art = if (typ == "dokument")
-            "Es handelt sich vermutlich um ein Dokument (Brief, Rechnung, Bescheid o. Ä.). Zusammenfassung: '## Auf einen Blick' " +
-                "(ein Satz: wer will was), '## Was zu tun ist' (Stichpunkte – Fristen, Beträge und Aktenzeichen **fett**), " +
-                "'## Details' (nur Wichtiges, kurz). Kein Fazit."
-        else
-            "Es handelt sich vermutlich um einen Artikel (Zeitung, Magazin, Website). " + Einst.artikelProfil().anweisung +
-                " Formatiere mit Markdown: '## Auf einen Blick' mit genau einem Satz Kernaussage, danach 1–3 Abschnitte mit " +
-                "'## Zwischenüberschrift' und kurzen Absätzen, zum Schluss '## Fazit' mit einem Satz Einordnung. Wichtiges **fett**." + KEINE_WDH
+    suspend fun scanAuswerten(
+        text: String,
+        typ: String,
+        bilder: List<ByteArray> = emptyList(),
+        manga: Boolean = false,
+        bekannt: String = ""
+    ): ScanAuswertung = withContext(Dispatchers.IO) {
+        val art = when (typ) {
+            "dokument" ->
+                "Es handelt sich vermutlich um ein Dokument (Brief, Rechnung, Bescheid o. Ä.). TYP: dokument. Zusammenfassung: '## Auf einen Blick' " +
+                    "(ein Satz: wer will was), '## Was zu tun ist' (Stichpunkte – Fristen, Beträge und Aktenzeichen **fett**), " +
+                    "'## Details' (nur Wichtiges, kurz). Kein Fazit."
+            "buch" ->
+                "Es handelt sich um Seiten aus einem Buch. TYP: buch. Ignoriere Kopfzeilen, Fußzeilen und Seitenzahlen. " +
+                    "Zusätzliche Kopfzeilen: BUCH: Buchtitel und AUTOR: Name (nur wenn erkennbar, z. B. Cover oder Kopfzeile, sonst leer). " +
+                    "TITEL ist ein kurzer Titel für diesen Abschnitt (Kapitelname oder worum es geht). " +
+                    "Erzählendes Buch (Roman): je vorkommender Person eine Zeile 'FIGUR: Name | wer sie ist (kurz)'. " +
+                    "Sachbuch: je wichtigem Begriff eine Zeile 'BEGRIFF: Begriff | kurze Erklärung'. " +
+                    (if (bekannt.isNotBlank()) "Bereits bekannt aus früheren Seiten: $bekannt. Ergänze oder präzisiere nur. " else "") +
+                    "Zusammenfassung bei Romanen: '## Auf einen Blick' (ein Satz), '## Was passiert' (Handlung chronologisch in kurzen Absätzen), " +
+                    "'## Figuren hier' (nur Name – Rolle in diesem Abschnitt). Bei Sachbüchern: '## Auf einen Blick', '## Kernaussagen' (Stichpunkte), " +
+                    "'## Merksätze' (2–4). Nimm nichts vorweg, was nicht in diesem Text steht." + KEINE_WDH
+            "magazin" ->
+                "Es handelt sich um eine Magazinseite, die mehrere Beiträge enthalten kann. TYP: magazin. Zusätzliche Kopfzeilen: " +
+                    "MAGAZIN: Name des Magazins und AUSGABE: Heftnummer oder Datum (nur wenn erkennbar). TITEL: Thema der Seite. " +
+                    "Nach dem --- folgt für JEDEN Beitrag eine eigene Zeile '=== Titel des Beitrags' und darunter seine Zusammenfassung " +
+                    "('## Auf einen Blick' mit einem Satz, 1–2 kurze Abschnitte mit '## Zwischenüberschrift', '## Fazit' mit einem Satz Einordnung). " +
+                    "Werbung, Inhaltsverzeichnis und Bildnachweise weglassen." + KEINE_WDH
+            "comic" ->
+                "Es handelt sich um eine Comicseite – die Bilder sind angehängt, der Text darunter stammt aus der Texterkennung und kann " +
+                    "Lücken haben. TYP: comic. Lies die Panels in Lesereihenfolge (" +
+                    (if (manga) "Manga: von RECHTS nach links, oben nach unten" else "von links nach rechts, oben nach unten") + "). " +
+                    "Zusätzliche Kopfzeilen: BUCH: Name der Serie bzw. des Comics (wenn erkennbar), je Figur 'FIGUR: Name | wer sie ist (kurz)'. " +
+                    "TITEL: kurzer Titel der Szene. Zusammenfassung: '## Auf einen Blick' (ein Satz), '## Was passiert' (Szene für Szene – Bild und Text), " +
+                    "'## Figuren'. Sind die Sprechblasen nicht auf Deutsch, zusätzlich '## Sprechblasen auf Deutsch' mit den übersetzten Dialogen " +
+                    "in Lesereihenfolge (Sprecher: Text)."
+            else ->
+                "Es handelt sich vermutlich um einen Artikel (Zeitung, Magazin, Website). " + Einst.artikelProfil().anweisung +
+                    " Formatiere mit Markdown: '## Auf einen Blick' mit genau einem Satz Kernaussage, danach 1–3 Abschnitte mit " +
+                    "'## Zwischenüberschrift' und kurzen Absätzen, zum Schluss '## Fazit' mit einem Satz Einordnung. Wichtiges **fett**." + KEINE_WDH
+        }
         val system = "Du bekommst Text, der per Texterkennung von Fotos gelesen wurde – er kann Lesefehler, getrennte Wörter " +
             "oder Reste von Nachbarspalten enthalten; ignoriere offensichtliche Fremdteile (Werbung, Menüs). " +
             "Antworte GENAU in diesem Format, ohne Einleitung:\n" +
-            "TYP: artikel oder dokument oder text\nTITEL: Überschrift (oder ein kurzer passender Titel)\n" +
+            "TYP: artikel, dokument, buch, magazin, comic oder text\nTITEL: Überschrift (oder ein kurzer passender Titel)\n" +
             "QUELLE: Zeitung/Website/Absender, wenn erkennbar, sonst leer\nDATUM: Datum, wenn erkennbar, sonst leer\n" +
-            "FRIST: JJJJ-MM-TT | was bis dahin zu tun ist (nur bei Dokumenten, je Frist eine Zeile, sonst weglassen)\n---\n" +
+            "FRIST: JJJJ-MM-TT | was bis dahin zu tun ist (nur bei Dokumenten, je Frist eine Zeile, sonst weglassen)\n" +
+            "(weitere Kopfzeilen je nach Art, siehe unten)\n---\n" +
             "danach die Zusammenfassung. " + art + sprachZeile()
-        val r = anfrage(system, text.take(14_000))
+        val r = anfrage(system, text.take(14_000).ifBlank { "(kein Text erkannt – nur die Bilder)" }, bilder)
         val roh = r.text.trim()
         val teil = roh.indexOf("\n---")
         val kopf = if (teil > 0) roh.substring(0, teil) else ""
-        val zf = (if (teil > 0) roh.substring(teil + 4) else roh).trim().removePrefix("-").trim()
-        fun feld(n: String) = Regex("^\\s*\\**$n\\**\\s*:\\s*(.*)$", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
-            .find(kopf)?.groupValues?.get(1)?.trim()?.trim('*')?.trim() ?: ""
+        val rumpf = (if (teil > 0) roh.substring(teil + 4) else roh).trim().removePrefix("-").trim()
+        val opt = setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
+        fun feld(n: String) = Regex("^\\s*\\**$n\\**\\s*:\\s*(.*)$", opt)
+            .find(kopf)?.groupValues?.get(1)?.trim()?.trim('*')?.trim()?.takeIf { !it.equals("leer", true) && it != "-" } ?: ""
+        fun zeilen(n: String) = Regex("^\\s*\\**$n\\**\\s*:\\s*(.+)$", opt).findAll(kopf).map { it.groupValues[1].trim() }.toList()
         val erkannt = feld("TYP").lowercase()
-        val fristen = Regex("^\\s*FRIST\\s*:\\s*(.+)$", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)).findAll(kopf)
-            .map { it.groupValues[1].trim() }.filter { Regex("\\d{4}-\\d{2}-\\d{2}").containsMatchIn(it) }.toList()
+        val fristen = zeilen("FRIST").filter { Regex("\\d{4}-\\d{2}-\\d{2}").containsMatchIn(it) }
+        val figuren = zeilen("FIGUR").map { "F|" + it.substringBefore("|").trim() + "|" + it.substringAfter("|", "").trim() } +
+            zeilen("BEGRIFF").map { "B|" + it.substringBefore("|").trim() + "|" + it.substringAfter("|", "").trim() }
+        // Magazin: Beiträge an „=== Titel“ trennen
+        val beitraege = if (typ == "magazin") {
+            Regex("^\\s*===\\s*(.+)$", RegexOption.MULTILINE).findAll(rumpf).toList().let { marken ->
+                marken.mapIndexed { i, m ->
+                    val ende = if (i + 1 < marken.size) marken[i + 1].range.first else rumpf.length
+                    m.groupValues[1].trim().trim('*', '#', ' ') to rumpf.substring(m.range.last + 1, ende).trim()
+                }.filter { it.second.length > 40 }
+            }
+        } else emptyList()
+        val endTyp = when {
+            typ in setOf("buch", "magazin", "comic") -> typ
+            erkannt.startsWith("dok") -> "dokument"
+            erkannt.startsWith("art") -> "artikel"
+            erkannt.isNotBlank() -> "text"
+            else -> typ
+        }
         ScanAuswertung(
-            typ = when {
-                erkannt.startsWith("dok") -> "dokument"
-                erkannt.startsWith("art") -> "artikel"
-                erkannt.isNotBlank() -> "text"
-                else -> typ
-            },
+            typ = endTyp,
             titel = feld("TITEL").ifBlank { text.lineSequence().firstOrNull { it.trim().length > 8 }?.trim()?.take(90) ?: "Scan" },
-            quelle = feld("QUELLE").takeIf { !it.equals("leer", true) && it != "-" } ?: "",
-            datum = feld("DATUM").takeIf { !it.equals("leer", true) && it != "-" } ?: "",
+            quelle = feld("QUELLE").ifBlank { feld("MAGAZIN") },
+            datum = feld("DATUM").ifBlank { feld("AUSGABE") },
             fristen = fristen,
-            zf = zf
+            zf = if (beitraege.isNotEmpty()) beitraege.joinToString("\n\n") { "## ${it.first}\n${it.second}" } else rumpf,
+            buch = feld("BUCH").ifBlank { listOf(feld("MAGAZIN"), feld("AUSGABE")).filter { it.isNotBlank() }.joinToString(" ") },
+            autor = feld("AUTOR"),
+            figuren = figuren.filter { it.split("|").getOrNull(1)?.isNotBlank() == true },
+            beitraege = beitraege,
+            anbieter = r.anbieter
+        )
+    }
+
+    /** „Bisher passiert“: Zusammenfassung aller gelesenen Abschnitte eines Buchs – ohne Vorgriff. */
+    suspend fun bisherPassiert(titel: String, autor: String, abschnitte: List<String>): Ergebnis = withContext(Dispatchers.IO) {
+        anfrage(
+            "Fasse zusammen, was bisher in dem Buch „$titel“" + (if (autor.isNotBlank()) " von $autor" else "") +
+                " passiert ist – nur auf Grundlage der folgenden Abschnitte in Lesereihenfolge. Nimm NICHTS vorweg, " +
+                "was danach kommen könnte, und ergänze kein Wissen über das Buch von außen (keine Spoiler). " +
+                "Bei Romanen: '## Bisher' (Handlung chronologisch, kurze Absätze), '## Wichtige Figuren' (Name – Rolle). " +
+                "Bei Sachbüchern: '## Bisher gelernt' (Kernaussagen), '## Begriffe'." + KEINE_WDH + sprachZeile(),
+            abschnitte.mapIndexed { i, a -> "### Abschnitt ${i + 1}\n${a.take(3000)}" }.joinToString("\n\n").takeLast(28_000)
         )
     }
 
@@ -2020,6 +2108,28 @@ object ArtikelLeser {
         return teile.minByOrNull { kotlin.math.abs(it.second - 1000) }?.first
     }
 
+    /** Kennung eines Fotos ohne Größenangaben – dasselbe Bild in mehreren Größen ergibt dieselbe Kennung. */
+    fun fotoSchluessel(u: String): String {
+        val pfad = u.substringBefore('?').substringBefore('#').lowercase()
+        Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").find(pfad)?.let { return it.value }
+        val datei = pfad.substringAfterLast('/')
+        Regex("[0-9a-f]{20,}").find(datei)?.let { return it.value }
+        val stamm = datei.substringBeforeLast('.').replace(
+            Regex("(^|[-_.,])(w|h|q|c|r|s|fp[xy]|v|width|height|crop|size|quality)?\\d{1,4}(\\.\\d+)?(x\\d{1,4})?(?=[-_.,]|$)"), ""
+        )
+        return stamm.ifBlank { pfad }
+    }
+
+    /** Breite aus der Adresse (z. B. _w948, ?w=1200, -800x600) – größer = schärfer. */
+    fun fotoBreite(u: String): Int =
+        Regex("(?:[_-]w|[?&](?:w|width|imwidth)=|[-_/])(\\d{3,4})(?=w\\b|[_x.&/-]|$)", RegexOption.IGNORE_CASE).findAll(u)
+            .mapNotNull { it.groupValues[1].toIntOrNull() }.filter { it in 100..4000 }.maxOrNull() ?: 0
+
+    private val TEASER = Regex(
+        "class=[\"'][^\"']*(teaser|related|promo|recommend|empfehl|newsletter|abo-|paywall|advert|sponsor|banner|weitere|more-)",
+        RegexOption.IGNORE_CASE
+    )
+
     /**
      * Alle Fotos aus dem Artikeltext – auch nachgeladene (data-src, srcset). Logos, Icons, Werbung,
      * Zählpixel und Mini-Bilder werden übersprungen. Bildunterschriften aus figcaption oder alt.
@@ -2032,12 +2142,18 @@ object ArtikelLeser {
         }
         val bereich = Regex("<article[\\s>].*?</article>", OPT).findAll(rumpf).maxByOrNull { it.value.length }?.value
             ?: Regex("<main[\\s>].*?</main>", OPT).find(rumpf)?.value ?: rumpf
+        // Bilder in Links zu anderen Seiten sind Teaser (andere Artikel, Abo-Werbung) – raus
+        val ohneTeaser = Regex("<a\\b[^>]*href=[\"']([^\"']*)[\"'][^>]*>(?:(?!</a>).){0,3000}?<img(?:(?!</a>).){0,3000}?</a>", OPT)
+            .replace(bereich) { m ->
+                if (Regex("\\.(jpe?g|png|webp|avif)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(m.groupValues[1])) m.value else " "
+            }
         val out = LinkedHashMap<String, Foto>()
         // Figuren zuerst (mit Bildunterschrift), dann lose Bilder
-        val figuren = Regex("<figure[\\s>].*?</figure>", OPT).findAll(bereich).map { it.value }.toList()
-        val stuecke = figuren + Regex("<img\\b[^>]*>", OPT).findAll(bereich.replace(Regex("<figure[\\s>].*?</figure>", OPT), " ")).map { it.value }
+        val figuren = Regex("<figure[\\s>].*?</figure>", OPT).findAll(ohneTeaser).map { it.value }.toList()
+        val stuecke = figuren + Regex("<img\\b[^>]*>", OPT).findAll(ohneTeaser.replace(Regex("<figure[\\s>].*?</figure>", OPT), " ")).map { it.value }
         for (st in stuecke) {
             val img = Regex("<img\\b[^>]*>", OPT).find(st)?.value ?: continue
+            if (TEASER.containsMatchIn(st.substringBefore("<img"))  || TEASER.containsMatchIn(img)) continue
             fun attr(n: String) = Regex("\\s$n\\s*=\\s*[\"']([^\"']+)[\"']", OPT).find(img)?.groupValues?.get(1)?.replace("&amp;", "&")
             val breite = attr("width")?.toIntOrNull()
             val hoehe = attr("height")?.toIntOrNull()
@@ -2054,8 +2170,14 @@ object ArtikelLeser {
             if (!url.startsWith("http") || FOTO_WEG.containsMatchIn(url)) continue
             val unterschrift = Regex("<figcaption[^>]*>(.*?)</figcaption>", OPT).find(st)?.groupValues?.get(1)?.let { ohneHtml(it) }
                 ?: attr("alt") ?: ""
-            val schluessel = url.substringBefore('?').substringAfterLast('/').replace(Regex("[-_]?\\d{2,4}x\\d{2,4}"), "").lowercase()
-            if (!out.containsKey(schluessel)) out[schluessel] = Foto(url, unterschrift.take(300))
+            val schluessel = fotoSchluessel(url)
+            val alt = out[schluessel]
+            if (alt == null) {
+                out[schluessel] = Foto(url, unterschrift.take(300))
+            } else if (fotoBreite(url) > fotoBreite(alt.url)) {
+                // gleiches Foto, aber schärfer → das schärfere behalten
+                out[schluessel] = Foto(url, alt.text.ifBlank { unterschrift.take(300) })
+            }
             if (out.size >= max) break
         }
         return out.values.toList()
@@ -2086,7 +2208,21 @@ object ArtikelLeser {
         .replace("&#39;", "'").replace("&apos;", "'").replace("&amp;", "&")
 
     /** Lädt den Artikel – klappt das nicht, wird die Offline-Kopie eines gemerkten Artikels genutzt. */
-    suspend fun lade(url: String): ArtikelText = try {
+    /** Eigener Scan (scan:<id>) als Artikel – Fotos aus dem Handy-Speicher. */
+    fun scanArtikel(url: String): ArtikelText? {
+        val id = url.removePrefix("scan:").toLongOrNull() ?: return null
+        val s = Db.get(App.ctx).scan(id) ?: return null
+        val quelle = listOf(s.quelle, s.datum).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "Eigener Scan" }
+        return ArtikelText(
+            s.titel, quelle, url, s.text, false,
+            bild = s.fotos.firstOrNull()?.let { "file://$it" } ?: "",
+            fotos = s.fotos.drop(1).map { Foto("file://$it") }
+        )
+    }
+
+    suspend fun lade(url: String): ArtikelText = if (url.startsWith("scan:")) {
+        scanArtikel(url) ?: throw AiFehler("E723", "Scan nicht gefunden – vielleicht gelöscht")
+    } else try {
         ladeOnline(url).also { if (it.paywall) Bezahl.gefunden(url, ausblenden = true) }
     } catch (e: Exception) {
         if (e is AiFehler && e.code == "E451") Bezahl.gefunden(url, ausblenden = true)
@@ -3833,7 +3969,22 @@ data class AppEintrag(val pkg: String, val label: String, val enabled: Boolean)
 data class VerlaufEintrag(val id: Long, val url: String, val titel: String, val quelle: String, val text: String, val ts: Long)
 
 private const val SCAN_TABELLE = "CREATE TABLE IF NOT EXISTS scan(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, typ TEXT, " +
-    "titel TEXT, quelle TEXT, datum TEXT, text TEXT, zf TEXT, fotos TEXT, funde TEXT, fristen TEXT)"
+    "titel TEXT, quelle TEXT, datum TEXT, text TEXT, zf TEXT, fotos TEXT, funde TEXT, fristen TEXT, sammlung INTEGER DEFAULT 0)"
+
+private const val SAMMLUNG_TABELLE = "CREATE TABLE IF NOT EXISTS sammlung(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, typ TEXT, " +
+    "titel TEXT, autor TEXT, figuren TEXT, bisher TEXT, bisherSig TEXT)"
+
+/** Buch (Regal) oder Magazin-Ausgabe: fasst mehrere Scans zusammen. figuren: „F|Name|Beschreibung“ bzw. „B|Begriff|Erklärung“ */
+data class Sammlung(
+    val id: Long,
+    val ts: Long,
+    val typ: String,
+    val titel: String,
+    val autor: String,
+    val figuren: List<String>,
+    val bisher: String,
+    val bisherSig: String
+)
 
 /** Online-Fund zu einem Scan (Google News). */
 data class ScanFund(val titel: String, val link: String, val quelle: String, val ts: Long)
@@ -3850,7 +4001,8 @@ data class Scan(
     val zf: String,
     val fotos: List<String>,
     val funde: List<ScanFund>,
-    val fristen: List<String>
+    val fristen: List<String>,
+    val sammlung: Long = 0
 )
 
 /** Ein Artikel in einem Überblick-Paket (mit eigener Kurz-Zusammenfassung). */
@@ -3922,7 +4074,7 @@ object Bekannt {
 fun sha(s: String): String =
     MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 12) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 13) {
 
     companion object {
         @Volatile
@@ -4002,6 +4154,14 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
                 }
             }
         }
+        if (oldVersion < 13) {
+            // 3.7: Bücher und Magazin-Ausgaben
+            db.execSQL(SAMMLUNG_TABELLE)
+            try {
+                db.execSQL("ALTER TABLE scan ADD COLUMN sammlung INTEGER DEFAULT 0")
+            } catch (_: Exception) {
+            }
+        }
         if (oldVersion < 12) {
             // 3.6: Scans (Foto → Artikel/Dokument)
             db.execSQL(SCAN_TABELLE)
@@ -4030,6 +4190,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
 
     private fun tabellenV2(db: SQLiteDatabase) {
         db.execSQL(SCAN_TABELLE)
+        db.execSQL(SAMMLUNG_TABELLE)
         db.execSQL("CREATE TABLE IF NOT EXISTS merkalt(url TEXT PRIMARY KEY)")
         db.execSQL("CREATE TABLE IF NOT EXISTS paket(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, text TEXT, artikel TEXT)")
         db.execSQL("CREATE TABLE IF NOT EXISTS verlauf(id INTEGER PRIMARY KEY AUTOINCREMENT, schluessel TEXT UNIQUE, url TEXT, titel TEXT, quelle TEXT, text TEXT, ts INTEGER)")
@@ -4322,6 +4483,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
             put("fotos", org.json.JSONArray(s.fotos).toString())
             put("funde", fundeJson(s.funde))
             put("fristen", org.json.JSONArray(s.fristen).toString())
+            put("sammlung", s.sammlung)
         }
         val id = writableDatabase.insert("scan", null, cv)
         Live.rev++
@@ -4346,19 +4508,20 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         }
         return Scan(
             c.getLong(0), c.getLong(1), c.getString(2) ?: "text", c.getString(3) ?: "", c.getString(4) ?: "", c.getString(5) ?: "",
-            c.getString(6) ?: "", c.getString(7) ?: "", liste(c.getString(8)), funde, liste(c.getString(10))
+            c.getString(6) ?: "", c.getString(7) ?: "", liste(c.getString(8)), funde, liste(c.getString(10)),
+            if (c.columnCount > 11) c.getLong(11) else 0L
         )
     }
 
     fun scans(): List<Scan> {
         val out = mutableListOf<Scan>()
-        readableDatabase.rawQuery("SELECT id, ts, typ, titel, quelle, datum, text, zf, fotos, funde, fristen FROM scan ORDER BY ts DESC", null)
+        readableDatabase.rawQuery("SELECT id, ts, typ, titel, quelle, datum, text, zf, fotos, funde, fristen, IFNULL(sammlung, 0) FROM scan ORDER BY ts DESC", null)
             .use { c -> while (c.moveToNext()) out += scanAus(c) }
         return out
     }
 
     fun scan(id: Long): Scan? =
-        readableDatabase.rawQuery("SELECT id, ts, typ, titel, quelle, datum, text, zf, fotos, funde, fristen FROM scan WHERE id = ?", arrayOf(id.toString()))
+        readableDatabase.rawQuery("SELECT id, ts, typ, titel, quelle, datum, text, zf, fotos, funde, fristen, IFNULL(sammlung, 0) FROM scan WHERE id = ?", arrayOf(id.toString()))
             .use { c -> if (c.moveToFirst()) scanAus(c) else null }
 
     fun setScanFunde(id: Long, f: List<ScanFund>) {
@@ -4366,10 +4529,95 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         Live.rev++
     }
 
-    /** Scan löschen – die Fotodateien gleich mit. */
+    /** Scan löschen – die Fotodateien gleich mit (außer ein anderer Scan nutzt sie noch, z. B. Magazinseite). */
     fun scanLoeschen(id: Long) {
-        scan(id)?.fotos?.forEach { try { java.io.File(it).delete() } catch (_: Exception) { } }
+        scan(id)?.fotos?.forEach { pfad ->
+            val geteilt = readableDatabase.rawQuery("SELECT COUNT(*) FROM scan WHERE id != ? AND fotos LIKE ?", arrayOf(id.toString(), "%$pfad%"))
+                .use { if (it.moveToFirst()) it.getInt(0) else 0 } > 0
+            if (!geteilt) try {
+                java.io.File(pfad).delete()
+            } catch (_: Exception) {
+            }
+        }
         writableDatabase.delete("scan", "id = ?", arrayOf(id.toString()))
+        Live.rev++
+    }
+
+    /** Scans eines Buchs / einer Ausgabe in Lesereihenfolge. */
+    fun scansIn(sammlung: Long): List<Scan> {
+        val out = mutableListOf<Scan>()
+        readableDatabase.rawQuery(
+            "SELECT id, ts, typ, titel, quelle, datum, text, zf, fotos, funde, fristen, IFNULL(sammlung, 0) FROM scan WHERE sammlung = ? ORDER BY ts ASC, id ASC",
+            arrayOf(sammlung.toString())
+        ).use { c -> while (c.moveToNext()) out += scanAus(c) }
+        return out
+    }
+
+    // ---------- Bücher & Magazin-Ausgaben ----------
+    private fun sammlungAus(c: android.database.Cursor): Sammlung {
+        val fig = try {
+            val a = org.json.JSONArray(c.getString(5) ?: "[]")
+            (0 until a.length()).map { a.getString(it) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return Sammlung(c.getLong(0), c.getLong(1), c.getString(2) ?: "buch", c.getString(3) ?: "", c.getString(4) ?: "", fig, c.getString(6) ?: "", c.getString(7) ?: "")
+    }
+
+    fun sammlungen(typ: String? = null): List<Sammlung> {
+        val out = mutableListOf<Sammlung>()
+        val sql = "SELECT id, ts, typ, titel, autor, figuren, bisher, bisherSig FROM sammlung" + (if (typ != null) " WHERE typ = ?" else "") + " ORDER BY ts DESC"
+        readableDatabase.rawQuery(sql, if (typ != null) arrayOf(typ) else null).use { c -> while (c.moveToNext()) out += sammlungAus(c) }
+        return out
+    }
+
+    fun sammlung(id: Long): Sammlung? =
+        readableDatabase.rawQuery("SELECT id, ts, typ, titel, autor, figuren, bisher, bisherSig FROM sammlung WHERE id = ?", arrayOf(id.toString()))
+            .use { c -> if (c.moveToFirst()) sammlungAus(c) else null }
+
+    fun sammlungNeu(typ: String, titel: String, autor: String): Long {
+        val cv = ContentValues().apply {
+            put("ts", System.currentTimeMillis()); put("typ", typ); put("titel", titel); put("autor", autor)
+            put("figuren", "[]"); put("bisher", ""); put("bisherSig", "")
+        }
+        val id = writableDatabase.insert("sammlung", null, cv)
+        Live.rev++
+        return id
+    }
+
+    /** Titel/Autor ändern; „zuletzt benutzt“ auffrischen (Regal sortiert danach). */
+    fun sammlungSetzen(id: Long, titel: String? = null, autor: String? = null) {
+        val cv = ContentValues().apply {
+            put("ts", System.currentTimeMillis())
+            titel?.let { put("titel", it) }
+            autor?.let { put("autor", it) }
+        }
+        writableDatabase.update("sammlung", cv, "id = ?", arrayOf(id.toString()))
+        Live.rev++
+    }
+
+    /** Figuren/Begriffe zusammenführen – gleicher Name wird aktualisiert, Neues angehängt. */
+    fun figurenMischen(id: Long, neue: List<String>) {
+        val alt = sammlung(id)?.figuren ?: return
+        val liste = alt.toMutableList()
+        for (n in neue) {
+            val name = n.split("|").getOrNull(1)?.trim()?.lowercase() ?: continue
+            val i = liste.indexOfFirst { it.split("|").getOrNull(1)?.trim()?.lowercase() == name }
+            if (i >= 0) liste[i] = n else liste += n
+        }
+        writableDatabase.update("sammlung", ContentValues().apply { put("figuren", org.json.JSONArray(liste.take(120)).toString()) }, "id = ?", arrayOf(id.toString()))
+        Live.rev++
+    }
+
+    fun setBisher(id: Long, text: String, sig: String) {
+        writableDatabase.update("sammlung", ContentValues().apply { put("bisher", text); put("bisherSig", sig) }, "id = ?", arrayOf(id.toString()))
+        Live.rev++
+    }
+
+    /** Buch/Ausgabe löschen – mit allen Seiten. */
+    fun sammlungLoeschen(id: Long) {
+        scansIn(id).forEach { scanLoeschen(it.id) }
+        writableDatabase.delete("sammlung", "id = ?", arrayOf(id.toString()))
         Live.rev++
     }
 
@@ -6179,6 +6427,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.imageLoader
+import androidx.compose.foundation.layout.heightIn
+import kotlinx.coroutines.launch
 
 /** Darf der Artikel seine Fotos laden? (Einstellung „Artikelfotos“: immer · nur WLAN · aus) */
 fun artikelFotosErlaubt(ctx: Context): Boolean = when (Einst.artikelFotos) {
@@ -6191,9 +6442,52 @@ fun artikelFotosErlaubt(ctx: Context): Boolean = when (Einst.artikelFotos) {
 fun alleFotos(titelbild: String, fotos: List<Foto>): List<Foto> {
     val liste = mutableListOf<Foto>()
     if (titelbild.startsWith("http") || titelbild.startsWith("file:")) liste += Foto(titelbild)
-    fun stamm(u: String) = u.substringBefore('?').substringAfterLast('/').replace(Regex("[-_]?\\d{2,4}x\\d{2,4}"), "").lowercase()
-    fotos.forEach { f -> if (liste.none { stamm(it.url) == stamm(f.url) }) liste += f }
+    fotos.forEach { f ->
+        val i = liste.indexOfFirst { ArtikelLeser.fotoSchluessel(it.url) == ArtikelLeser.fotoSchluessel(f.url) }
+        when {
+            i < 0 -> liste += f
+            // gleiches Foto in schärfer → ersetzen
+            ArtikelLeser.fotoBreite(f.url) > ArtikelLeser.fotoBreite(liste[i].url) -> liste[i] = f.copy(text = f.text.ifBlank { liste[i].text })
+        }
+    }
     return liste
+}
+
+/** Kleiner Bild-Fingerabdruck (8×8 Helligkeit): gleiche Fotos – auch anders benannt – haben fast denselben. */
+suspend fun fotoFingerabdruck(ctx: Context, url: String): Long? = try {
+    val req = ImageRequest.Builder(ctx).data(url).size(32, 32).allowHardware(false).build()
+    val bmp = (ctx.imageLoader.execute(req).drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+    if (bmp == null) null else {
+        val k = android.graphics.Bitmap.createScaledBitmap(bmp, 8, 8, true)
+        val px = IntArray(64)
+        k.getPixels(px, 0, 8, 0, 0, 8, 8)
+        val grau = px.map { ((it shr 16) and 255) * 30 + ((it shr 8) and 255) * 59 + (it and 255) * 11 }
+        val mittel = grau.average()
+        var h = 0L
+        grau.forEachIndexed { i, g -> if (g > mittel) h = h or (1L shl i) }
+        h
+    }
+} catch (_: Exception) {
+    null
+}
+
+/** Doppelte Fotos (gleiches Bild, andere Größe/Adresse) finden – behalten wird das schärfere. */
+suspend fun doppelteFotos(ctx: Context, fotos: List<Foto>): Set<String> {
+    val behalten = mutableListOf<Pair<Foto, Long>>()
+    val weg = mutableSetOf<String>()
+    for (f in fotos) {
+        val h = fotoFingerabdruck(ctx, f.url) ?: continue
+        val i = behalten.indexOfFirst { java.lang.Long.bitCount(it.second xor h) <= 6 }
+        if (i < 0) {
+            behalten += f to h
+        } else if (ArtikelLeser.fotoBreite(f.url) > ArtikelLeser.fotoBreite(behalten[i].first.url)) {
+            weg += behalten[i].first.url
+            behalten[i] = f to h
+        } else {
+            weg += f.url
+        }
+    }
+    return weg
 }
 
 /**
@@ -6207,13 +6501,18 @@ fun ArtikelFotos(
     hoehe: Dp,
     modifier: Modifier = Modifier,
     ecken: Dp = 0.dp,
-    /** Eigene Fotos (Scans): immer zeigen, auch ein einzelnes in der Galerie öffnen. */
+    /** Eigene Fotos (Scans): immer zeigen, ganze Seite sichtbar (nicht angeschnitten), auch ein einzelnes in der Galerie. */
     lokal: Boolean = false
 ) {
     val ctx = LocalContext.current
     var erlaubt by remember(a.url) { mutableStateOf(lokal || artikelFotosErlaubt(ctx)) }
     val alle = remember(a.url, a.bild, a.fotos) { alleFotos(a.bild, a.fotos) }
-    val fotos = if (erlaubt) alle else alle.take(1)
+    // Gleiche Fotos in anderer Größe/Adresse aussortieren (schärferes bleibt)
+    var doppelt by remember(a.url) { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(alle, erlaubt) {
+        if (erlaubt && !lokal && alle.size > 1) doppelt = doppelteFotos(ctx, alle)
+    }
+    val fotos = (if (erlaubt) alle else alle.take(1)).filter { it.url !in doppelt }
     var gewaehlt by remember(a.url) { mutableIntStateOf(0) }
     var galerie by remember { mutableStateOf(false) }
 
@@ -6233,11 +6532,11 @@ fun ArtikelFotos(
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(hoehe)
+                .then(if (lokal) Modifier.heightIn(min = 120.dp, max = 560.dp) else Modifier.height(hoehe))
                 .clip(RoundedCornerShape(ecken))
                 .clickable { galerie = true }
         ) {
-            Themenkarte(a.titel, a.quelle, Modifier.fillMaxSize())
+            if (!lokal) Themenkarte(a.titel, a.quelle, Modifier.fillMaxSize())
             AnimatedContent(
                 targetState = sicher,
                 transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(300)) },
@@ -6246,8 +6545,9 @@ fun ArtikelFotos(
                 AsyncImage(
                     model = ImageRequest.Builder(ctx).data(fotos[i].url).crossfade(true).build(),
                     contentDescription = fotos[i].text.ifBlank { a.titel },
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+                    contentScale = if (lokal) ContentScale.FillWidth else ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    modifier = if (lokal) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
                 )
             }
             // Bildunterschrift dezent unten auf einem Verlauf
@@ -6349,9 +6649,12 @@ fun FotoGalerie(
     onClose: () -> Unit
 ) {
     val ctx = LocalContext.current
-    var index by remember { mutableIntStateOf(start.coerceIn(0, (fotos.size - 1).coerceAtLeast(0))) }
+    val erster = start.coerceIn(0, (fotos.size - 1).coerceAtLeast(0))
+    val pager = androidx.compose.foundation.pager.rememberPagerState(initialPage = erster) { fotos.size }
+    val index = pager.currentPage
     var allein by remember { mutableStateOf(false) }
     val leiste = rememberLazyListState()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     LaunchedEffect(index) {
         onWahl(index)
         leiste.animateScrollToItem((index - 1).coerceAtLeast(0))
@@ -6382,15 +6685,13 @@ fun FotoGalerie(
                         IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Schließen", tint = Color.White) }
                     }
                 }
-                // Großes Foto, zoombar
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    AnimatedContent(
-                        targetState = index,
-                        transitionSpec = { fadeIn(tween(250)) togetherWith fadeOut(tween(200)) },
-                        label = "galerie"
-                    ) { i ->
-                        ZoomFoto(fotos[i].url, fotos[i].text.ifBlank { titel }) { allein = !allein }
-                    }
+                // Großes Foto, zoombar; ungezoomt seitlich wischen = nächstes Foto
+                androidx.compose.foundation.pager.HorizontalPager(
+                    state = pager,
+                    beyondViewportPageCount = 1,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) { i ->
+                    ZoomFoto(fotos[i].url, fotos[i].text.ifBlank { titel }) { allein = !allein }
                 }
                 // Bildunterschrift + Leiste
                 AnimatedVisibility(
@@ -6398,7 +6699,7 @@ fun FotoGalerie(
                     enter = fadeIn(tween(250)) + slideInVertically(tween(250)) { it / 2 },
                     exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 2 }
                 ) {
-                    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 10.dp)) {
+                    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 26.dp)) {
                         val text = fotos.getOrNull(index)?.text ?: ""
                         if (text.isNotBlank()) {
                             Text(
@@ -6413,7 +6714,11 @@ fun FotoGalerie(
                         LazyRow(
                             state = leiste,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp)
+                                .fillMaxWidth()
+                                .background(Color.White.copy(alpha = 0.07f), RoundedCornerShape(22.dp))
                         ) {
                             itemsIndexed(fotos) { i, f ->
                                 val aktiv = i == index
@@ -6424,7 +6729,7 @@ fun FotoGalerie(
                                         .graphicsLayer { scaleX = groesse; scaleY = groesse; alpha = if (aktiv) 1f else 0.6f }
                                         .clip(RoundedCornerShape(14.dp))
                                         .then(if (aktiv) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp)) else Modifier)
-                                        .clickable { index = i }
+                                        .clickable { scope.launch { pager.animateScrollToPage(i) } }
                                 ) {
                                     AsyncImage(
                                         model = ImageRequest.Builder(ctx).data(f.url).size(300).crossfade(true).build(),
@@ -6473,7 +6778,8 @@ fun ZoomFoto(url: String, beschreibung: String, onDoppel: () -> Unit) {
                     onDoppel()
                 })
             }
-            .transformable(zustand)
+            // nur gezoomt verschieben – sonst wischt der Finger zum nächsten Foto
+            .transformable(zustand, canPan = { zoom > 1f })
             .graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = versatz.x, translationY = versatz.y)
     )
 }
@@ -6761,16 +7067,52 @@ object KiStimme {
 
     fun stimmen(anbieter: String): List<Pair<String, String>> = if (anbieter == "openai") OPENAI_STIMMEN else GEMINI_STIMMEN
 
-    /** Ist eine KI-Stimme gewählt und der passende Key vorhanden? */
+    /** Ist eine KI-Stimme gewählt, der Key vorhanden und (sie oder die Ausweich-Stimme) nicht im Limit? */
     fun aktiv(): Boolean {
         val a = Einst.kiStimme
-        return a.isNotEmpty() && ANBIETER.any { it.first == a } && Einst.bereit(a)
+        return a.isNotEmpty() && ANBIETER.any { it.first == a } && Einst.bereit(a) && reihenfolge().isNotEmpty()
     }
 
-    fun stimme(): String {
-        val liste = stimmen(Einst.kiStimme)
+    // ---------- Limit merken: nach „Limit erreicht“ nicht erneut probieren, bis es wieder frei ist ----------
+    private fun pauseBis(a: String): Long = try {
+        Einst.p.getLong("kis_pause_$a", 0L)
+    } catch (_: Exception) {
+        0L
+    }
+
+    fun pausiert(a: String) = pauseBis(a) > System.currentTimeMillis()
+
+    /** Tageslimit: bis 9 Uhr deutscher Zeit (Mitternacht in Kalifornien), sonst nach Angabe des Anbieters (mind. 2 Min). */
+    private fun pausieren(a: String, e: AiFehler) {
+        val bis = if (e.warte < 0 || e.warte > 3600) {
+            val jetzt = java.time.ZonedDateTime.now(java.time.ZoneId.of("America/Los_Angeles"))
+            jetzt.toLocalDate().plusDays(1).atStartOfDay(jetzt.zone).toInstant().toEpochMilli()
+        } else System.currentTimeMillis() + maxOf(e.warte, 120) * 1000L
+        try {
+            Einst.p.edit().putLong("kis_pause_$a", bis).apply()
+        } catch (_: Exception) {
+        }
+        DevLog.log("E202", "KI-Stimme ($a) im Limit bis " + java.text.SimpleDateFormat("dd.MM. HH:mm", java.util.Locale.GERMANY).format(java.util.Date(bis)))
+    }
+
+    /** Kurztext für die Vorleseleiste, z. B. „KI-Limit bis 09:00“. */
+    fun pauseText(): String? {
+        val a = Einst.kiStimme
+        if (!pausiert(a)) return null
+        return "KI-Limit bis " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY).format(java.util.Date(pauseBis(a)))
+    }
+
+    /** Gewählte KI-Stimme zuerst, dann die andere (falls Key vorhanden) – jeweils nur, wenn nicht im Limit. */
+    fun reihenfolge(): List<String> {
+        val erste = Einst.kiStimme
+        return (listOf(erste) + ANBIETER.map { it.first }.filter { it != erste && Einst.bereit(it) })
+            .filter { it.isNotEmpty() && !pausiert(it) }
+    }
+
+    fun stimme(anbieter: String = Einst.kiStimme): String {
+        val liste = stimmen(anbieter)
         val gewaehlt = Einst.kiStimmeName
-        return if (liste.any { it.first == gewaehlt }) gewaehlt else liste.first().first
+        return if (anbieter == Einst.kiStimme && liste.any { it.first == gewaehlt }) gewaehlt else liste.first().first
     }
 
     private fun stilAnweisung(): String = when (Einst.kiStimmStil) {
@@ -6789,8 +7131,10 @@ object KiStimme {
             laenge += saetze[i].last - saetze[i].first + 2
             val grenze = when {
                 out.isEmpty() -> 320
-                Einst.kiStimme == "gemini" -> 2200
-                else -> 1400
+                out.size == 1 -> 1400
+                // größere Abschnitte = weniger Anfragen, das Tageslimit reicht länger
+                Einst.kiStimme == "gemini" -> 4000
+                else -> 3400
             }
             if (laenge >= grenze || i == saetze.lastIndex) {
                 out += start..i
@@ -6807,20 +7151,41 @@ object KiStimme {
         MessageDigest.getInstance("SHA-1").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
     /** Liefert die Audiodatei zum Text – aus dem Speicher oder neu erzeugt (blockiert, nur im Hintergrund aufrufen). */
-    fun datei(ctx: Context, text: String): File {
-        val anbieter = Einst.kiStimme
+    private fun dateiFuer(ctx: Context, anbieter: String, text: String): File {
         val endung = if (anbieter == "openai") "mp3" else "wav"
-        val f = File(ordner(ctx), hash("$anbieter|${stimme()}|${Einst.kiStimmStil}|$text") + "." + endung)
-        if (f.exists() && f.length() > 1000) {
-            f.setLastModified(System.currentTimeMillis())
-            return f
+        return File(ordner(ctx), hash("$anbieter|${stimme(anbieter)}|${Einst.kiStimmStil}|$text") + "." + endung)
+    }
+
+    /** Liegt der Text schon fertig als Audio vor (gewählte oder Ausweich-Stimme)? */
+    fun imSpeicher(ctx: Context, text: String): File? =
+        (listOf(Einst.kiStimme) + ANBIETER.map { it.first }).distinct().filter { it.isNotEmpty() }
+            .map { dateiFuer(ctx, it, text) }.firstOrNull { it.exists() && it.length() > 1000 }
+
+    /**
+     * Liefert die Audiodatei zum Text – aus dem Speicher oder neu erzeugt (blockiert, nur im Hintergrund).
+     * Meldet die gewählte Stimme „Limit erreicht“, wird das gemerkt und sofort die andere KI-Stimme versucht.
+     */
+    fun datei(ctx: Context, text: String): File {
+        imSpeicher(ctx, text)?.let {
+            it.setLastModified(System.currentTimeMillis())
+            return it
         }
-        val daten = if (anbieter == "openai") openai(text) else gemini(text)
-        val tmp = File(f.parentFile, f.name + ".tmp")
-        tmp.writeBytes(daten)
-        tmp.renameTo(f)
-        aufraeumen(ctx)
-        return f
+        var letzter: AiFehler? = null
+        for (anbieter in reihenfolge()) {
+            try {
+                val f = dateiFuer(ctx, anbieter, text)
+                val daten = if (anbieter == "openai") openai(text) else gemini(text)
+                val tmp = File(f.parentFile, f.name + ".tmp")
+                tmp.writeBytes(daten)
+                tmp.renameTo(f)
+                aufraeumen(ctx)
+                return f
+            } catch (e: AiFehler) {
+                letzter = e
+                if (e.code == "E202") pausieren(anbieter, e) else throw e
+            }
+        }
+        throw letzter ?: AiFehler("E202", "KI-Stimme im Limit")
     }
 
     /** Hält den Audio-Speicher unter 80 MB (älteste zuerst löschen). */
@@ -6846,7 +7211,7 @@ object KiStimme {
         val body = JSONObject()
             .put("model", OPENAI_MODELL)
             .put("input", text)
-            .put("voice", stimme())
+            .put("voice", stimme("openai"))
             .put("instructions", stilAnweisung() + " Die Sprache ist Deutsch.")
             .put("response_format", "mp3")
         return senden(
@@ -6874,7 +7239,7 @@ object KiStimme {
                         .put("responseModalities", JSONArray().put("AUDIO"))
                         .put(
                             "speechConfig", JSONObject().put(
-                                "voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", stimme()))
+                                "voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", stimme("gemini")))
                             )
                         )
                 )
@@ -6930,7 +7295,7 @@ object KiStimme {
             val c = URL(url).openConnection() as HttpURLConnection
             con = c
             c.requestMethod = "POST"
-            c.connectTimeout = 20_000
+            c.connectTimeout = 8_000
             c.readTimeout = 120_000
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -7378,6 +7743,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
     var tab by rememberSaveable { mutableStateOf(AssistentErgebnis.zielTab ?: "chats") }
     var artikelUrl by rememberSaveable { mutableStateOf("") }
     var scanId by rememberSaveable { mutableStateOf(0L) }
+    var sammlungId by rememberSaveable { mutableStateOf(0L) }
     // Verlauf der geöffneten Seiten: Zurück führt immer dorthin, woher man kam
     var stapel by rememberSaveable { mutableStateOf(listOf<String>()) }
 
@@ -7409,8 +7775,15 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
         scanId = it
         oeffne("scan")
     }
+    val zeigeSammlung: (Long) -> Unit = {
+        sammlungId = it
+        oeffne("sammlung")
+    }
     val zeigeArtikel: (String) -> Unit = {
-        if (it.startsWith("video:")) {
+        if (it.startsWith("scan:")) {
+            scanId = it.removePrefix("scan:").toLongOrNull() ?: 0L
+            oeffne("scan")
+        } else if (it.startsWith("video:")) {
             artikelUrl = it.removePrefix("video:")
             oeffne("video")
         } else {
@@ -7496,9 +7869,14 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
             "videoeinst" -> Seite("🎬 Video-Player", zurueck, sc("videoeinst")) { VideoPlayerKarte() }
             "suche" -> SucheScreen(onBack = zurueck, zeigeArtikel = zeigeArtikel)
             "briefing" -> BriefingScreen(onBack = zurueck, scroll = sc("briefing"))
-            "scannen" -> ScanNeuScreen(onBack = zurueck, onFertig = { id -> scanId = id; ersetze("scan") })
+            "scannen" -> ScanNeuScreen(
+                onBack = zurueck,
+                onFertig = { id -> scanId = id; ersetze("scan") },
+                onFertigSammlung = { id -> sammlungId = id; ersetze("sammlung") }
+            )
+            "sammlung" -> SammlungAnsicht(sammlungId, onBack = zurueck, oeffne = oeffne, zeigeScan = zeigeScan)
             "scankamera" -> ScanKameraStart(onBack = zurueck, weiter = { ersetze("scannen") })
-            "scan" -> ScanAnsicht(scanId, onBack = zurueck, zeigeArtikel = zeigeArtikel)
+            "scan" -> ScanAnsicht(scanId, onBack = zurueck, zeigeArtikel = zeigeArtikel, zeigeSammlung = zeigeSammlung)
             else -> {
                 val reiter = listOf(
                     Triple("chats", "Chats", Icons.Default.Email),
@@ -7531,7 +7909,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                         "news" -> NewsScreen(oeffne, zeigeArtikel, newsState)
                         "gemerkt" -> GemerktScreen(oeffne, zeigeArtikel, gemerktState)
                         "verlauf" -> VerlaufScreen(oeffne, verlaufState)
-                        "scans" -> ScansScreen(oeffne, zeigeScan, scansState)
+                        "scans" -> ScansScreen(oeffne, zeigeScan, scansState, zeigeSammlung)
                         else -> StartScreen(schnell, schnellErledigt, oeffne, chatsState)
                     }
                 }
@@ -8722,8 +9100,8 @@ import java.net.URLEncoder
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** Eine erkannte Textzeile mit Rahmen (Bild-Koordinaten). */
-data class ScanZeile(val text: String, val rahmen: RectF)
+/** Eine erkannte Textzeile mit Rahmen (Bild-Koordinaten) und Schriftrichtung in Grad (0 = waagerecht). */
+data class ScanZeile(val text: String, val rahmen: RectF, val winkel: Float = 0f)
 
 /** Eine Seite im Zuschnitt: Bild, Ecken (oben links, oben rechts, unten rechts, unten links) und Kontrast. */
 class ScanSeite(var bild: Bitmap) {
@@ -8751,6 +9129,11 @@ object ScanWerk {
     var fehler by mutableStateOf<String?>(null)
     /** Fertig ausgewerteter Scan (zum Öffnen). */
     var fertig by mutableStateOf<Long?>(null)
+    /** Fertige Magazin-Ausgabe mit mehreren Beiträgen (zum Öffnen der Ausgabe). */
+    var fertigSammlung by mutableStateOf<Long?>(null)
+    /** „➕ Weiterlesen“: in dieses Buch / diese Ausgabe scannen. */
+    var ziel by mutableStateOf(0L)
+    var zielTyp by mutableStateOf("")
     private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     fun eingangOrdner(ctx: Context) = File(ctx.cacheDir, "scan").apply { mkdirs() }
@@ -8799,7 +9182,15 @@ object ScanWerk {
 
     suspend fun zeilen(b: Bitmap): List<ScanZeile> = try {
         erkennen(b).textBlocks.flatMap { bl ->
-            bl.lines.mapNotNull { l -> l.boundingBox?.let { ScanZeile(l.text, RectF(it)) } }
+            bl.lines.mapNotNull { l ->
+                val r = l.boundingBox ?: return@mapNotNull null
+                // Richtung aus den Eckpunkten (oben links → oben rechts der Schrift)
+                val p = l.cornerPoints
+                val w = if (p != null && p.size >= 2) {
+                    Math.toDegrees(kotlin.math.atan2((p[1].y - p[0].y).toDouble(), (p[1].x - p[0].x).toDouble())).toFloat()
+                } else 0f
+                ScanZeile(l.text, RectF(r), w)
+            }
         }
     } catch (e: Exception) {
         DevLog.log("E721", "Texterkennung fehlgeschlagen (Google-Play-Dienste aktuell?)", e)
@@ -8828,6 +9219,28 @@ object ScanWerk {
     }
 
     /**
+     * Um wie viel Grad das Bild gedreht werden muss, damit die Schrift waagerecht steht (0, 90, 180, 270).
+     * Gewichtet nach Zeilenlänge, damit Überschriften und Fließtext zählen, nicht Bildschnipsel.
+     */
+    fun drehungNoetig(z: List<ScanZeile>): Int {
+        val gewichte = IntArray(4)
+        for (l in z) {
+            if (l.text.trim().length < 4) continue
+            val viertel = (((Math.round(l.winkel / 90f) % 4) + 4) % 4)
+            gewichte[viertel] += l.text.length
+        }
+        val summe = gewichte.sum()
+        if (summe < 30) return 0
+        val best = gewichte.indices.maxByOrNull { gewichte[it] } ?: 0
+        if (best == 0 || gewichte[best] < summe * 0.6f) return 0
+        // Schrift läuft z. B. nach unten (90°) → Bild um 270° (= -90°) drehen
+        return (360 - best * 90) % 360
+    }
+
+    fun drehen(b: Bitmap, grad: Int): Bitmap =
+        if (grad % 360 == 0) b else Bitmap.createBitmap(b, 0, 0, b.width, b.height, Matrix().apply { postRotate(grad.toFloat()) }, true)
+
+    /**
      * Findet den Artikel im Bild: die größte Schrift (Überschrift) und alle Zeilen darüber/darunter in derselben Spalte,
      * bis eine große Lücke oder eine neue Überschrift kommt. Menüs, Werbung und Nachbarartikel bleiben draußen.
      */
@@ -8838,30 +9251,50 @@ object ScanWerk {
         val median = hoehen[hoehen.size / 2]
         val titel = zeilen.filter { it.text.trim().length >= 8 }.maxByOrNull { it.rahmen.height() } ?: return null
         val titelH = titel.rahmen.height()
-        val r = RectF(titel.rahmen)
         val drin = mutableSetOf(titel)
-        var koerper = 0
-        fun ueberlappt(a: RectF): Boolean {
-            val ol = minOf(a.right, r.right) - maxOf(a.left, r.left)
-            return ol > 0.3f * minOf(a.width(), r.width())
+        // 1. Überschrift komplett (mehrzeilig): Zeilen in ähnlicher Größe direkt darüber/darunter
+        val kopf = RectF(titel.rahmen)
+        var mehr = true
+        while (mehr) {
+            mehr = false
+            for (l in zeilen) {
+                if (l in drin || l.rahmen.height() < 0.75f * titelH) continue
+                val q = l.rahmen
+                val nah = q.top - kopf.bottom < 0.8f * titelH && kopf.top - q.bottom < 0.8f * titelH
+                val ol = minOf(q.right, kopf.right) - maxOf(q.left, kopf.left)
+                if (nah && ol > 0.2f * minOf(q.width(), kopf.width())) {
+                    drin += l; kopf.union(q); mehr = true
+                }
+            }
         }
-        // Zeilen derselben Überschrift (mehrzeilige Titel) und nahe Zeilen in Lesereihenfolge
+        // 2. Spalte des Artikels = Breite der Überschrift (etwas Spielraum). Zeilen müssen fast ganz darin liegen,
+        //    sonst gehören sie zum Nachbarartikel.
+        val spiel = 1.5f * median
+        val links = kopf.left - spiel
+        val rechts = kopf.right + spiel
+        fun inSpalte(q: RectF): Boolean {
+            val innen = minOf(q.right, rechts) - maxOf(q.left, links)
+            return innen >= 0.85f * q.width()
+        }
+        val r = RectF(kopf)
+        var koerper = 0
         var geaendert = true
         while (geaendert) {
             geaendert = false
             for (l in zeilen.sortedBy { it.rahmen.top }) {
                 if (l in drin) continue
                 val q = l.rahmen
+                if (!inSpalte(q)) continue
                 val unten = q.top - r.bottom
                 val oben = r.top - q.bottom
                 val passt = when {
-                    // darunter: Lücke bis 4,5 Zeilen
-                    q.top >= r.bottom - median && unten <= 4.5f * median && ueberlappt(q) -> {
-                        // neue Überschrift nach Fließtext = nächster Artikel
+                    // darunter: Lücke bis 4,5 Zeilen; neue große Überschrift nach Fließtext = nächster Artikel
+                    q.top >= r.bottom - median && unten <= 4.5f * median ->
                         !(koerper >= 3 && q.height() >= 0.8f * titelH && titelH > 1.6f * median)
-                    }
                     // darüber: Dachzeile/Rubrik bis 2,5 Zeilen
-                    q.bottom <= r.top + median && oben <= 2.5f * median && ueberlappt(q) && drin.size <= 3 -> true
+                    q.bottom <= r.top + median && oben <= 2.5f * median && koerper == 0 -> true
+                    // innerhalb (z. B. zweite Spalte desselben Artikels unter der Überschrift)
+                    q.top >= r.top && q.bottom <= r.bottom + median -> true
                     else -> false
                 }
                 if (passt) {
@@ -8925,19 +9358,53 @@ object ScanWerk {
         return hell
     }
 
-    /** Alles fertig: zuschneiden, speichern, Text erkennen, auswerten. Ergebnis landet in [fertig]. */
-    fun auswerten(ctx: Context, seiten: List<ScanSeite>, typ: String) {
+    /** Doppelseite (Buch) in linke und rechte Seite teilen – an der Lücke zwischen den Textspalten nahe der Mitte. */
+    fun doppelseite(b: Bitmap, z: List<ScanZeile>): Pair<Bitmap, Bitmap> {
+        val mitte = b.width / 2f
+        val bereich = (b.width * 0.35f)..(b.width * 0.65f)
+        // Spalte im mittleren Drittel suchen, die von keiner Zeile überdeckt wird
+        var bestX = mitte
+        var bestAbstand = Float.MAX_VALUE
+        var x = bereich.start
+        while (x <= bereich.endInclusive) {
+            val frei = z.none { it.rahmen.left < x && it.rahmen.right > x }
+            if (frei && kotlin.math.abs(x - mitte) < bestAbstand) {
+                bestAbstand = kotlin.math.abs(x - mitte)
+                bestX = x
+            }
+            x += b.width / 100f
+        }
+        val t = bestX.toInt().coerceIn(1, b.width - 1)
+        return Bitmap.createBitmap(b, 0, 0, t, b.height) to Bitmap.createBitmap(b, t, 0, b.width - t, b.height)
+    }
+
+    /** Bild für die Bild-KI (Comics): verkleinert, als JPEG. */
+    private fun fuerKi(b: Bitmap): ByteArray {
+        val f = maxOf(b.width, b.height) / 1400f
+        val k = if (f > 1f) Bitmap.createScaledBitmap(b, (b.width / f).toInt(), (b.height / f).toInt(), true) else b
+        val out = java.io.ByteArrayOutputStream()
+        k.compress(Bitmap.CompressFormat.JPEG, 82, out)
+        return out.toByteArray()
+    }
+
+    /**
+     * Alles fertig: zuschneiden, speichern, Text erkennen, auswerten. Ergebnis landet in [fertig] (bzw. [fertigSammlung]).
+     * [sammlung]: Buch/Ausgabe, in die gescannt wird (0 = neu anlegen). [manga]: Comic von rechts nach links.
+     */
+    fun auswerten(ctx: Context, seiten: List<ScanSeite>, typ: String, sammlung: Long = 0L, manga: Boolean = false) {
         if (laeuft) return
         val c = ctx.applicationContext
         laeuft = true
         fehler = null
         fertig = null
+        fertigSammlung = null
         stand = "Fotos werden zugeschnitten …"
         bereich.launch {
             try {
                 val ts = System.currentTimeMillis()
                 val pfade = mutableListOf<String>()
                 val texte = mutableListOf<String>()
+                val bilder = mutableListOf<ByteArray>()
                 seiten.forEachIndexed { i, s ->
                     stand = if (seiten.size > 1) "Seite ${i + 1} von ${seiten.size}: Text wird erkannt …" else "Text wird erkannt …"
                     val bmp = withContext(Dispatchers.Default) { zuschneiden(s) }
@@ -8950,20 +9417,52 @@ object ScanWerk {
                     }
                     pfade += datei.absolutePath
                     texte += text(bmp)
+                    if (typ == "comic" && bilder.size < 4) bilder += withContext(Dispatchers.Default) { fuerKi(bmp) }
                 }
                 val text = texte.joinToString("\n\n").trim()
-                if (text.length < 40) {
+                if (text.length < 40 && typ != "comic") {
                     pfade.forEach { File(it).delete() }
                     throw AiFehler("E722", "Kaum Text erkannt – Foto gerader, näher und bei gutem Licht aufnehmen.")
                 }
-                stand = "KI fasst zusammen …"
-                val a = Ai.scanAuswerten(text, typ)
-                val id = Db.get(c).scanSpeichern(
-                    Scan(0, ts, a.typ, a.titel, a.quelle, a.datum, text, a.zf, pfade, emptyList(), a.fristen)
-                )
+                val db = Db.get(c)
+                val vorhanden = if (sammlung > 0) db.sammlung(sammlung) else null
+                val bekannt = vorhanden?.figuren?.joinToString("; ") { it.split("|").drop(1).joinToString(": ") }?.take(1500) ?: ""
+                stand = when (typ) {
+                    "comic" -> "KI betrachtet die Bilder …"
+                    "buch" -> "KI schreibt die Inhaltsangabe …"
+                    "magazin" -> "KI trennt die Beiträge …"
+                    else -> "KI fasst zusammen …"
+                }
+                val a = Ai.scanAuswerten(text, typ, bilder, manga, bekannt)
+                val datumHeute = java.text.SimpleDateFormat("dd.MM.", java.util.Locale.GERMANY).format(java.util.Date())
+                when (typ) {
+                    "buch" -> {
+                        val sid = vorhanden?.id ?: db.sammlungNeu("buch", a.buch.ifBlank { "Buch vom $datumHeute" }, a.autor)
+                        // Platzhalter-Titel durch den erkannten ersetzen
+                        if (vorhanden != null && vorhanden.titel.startsWith("Buch vom") && a.buch.isNotBlank()) db.sammlungSetzen(sid, a.buch, a.autor.ifBlank { null })
+                        else db.sammlungSetzen(sid)
+                        if (a.figuren.isNotEmpty()) db.figurenMischen(sid, a.figuren)
+                        fertig = db.scanSpeichern(Scan(0, ts, "buch", a.titel, a.buch.ifBlank { vorhanden?.titel ?: "" }, a.datum, text, a.zf, pfade, emptyList(), emptyList(), sid))
+                    }
+                    "magazin" -> {
+                        val sid = vorhanden?.id ?: db.sammlungNeu("magazin", a.buch.ifBlank { "Magazin vom $datumHeute" }, "")
+                        db.sammlungSetzen(sid)
+                        val teile = a.beitraege.ifEmpty { listOf(a.titel to a.zf) }
+                        val ids = teile.mapIndexed { i, (titel, zf) ->
+                            db.scanSpeichern(Scan(0, ts + i, "artikel", titel, a.quelle, a.datum, text, zf, pfade, emptyList(), emptyList(), sid))
+                        }
+                        if (ids.size > 1) fertigSammlung = sid else fertig = ids.firstOrNull()
+                    }
+                    else -> {
+                        fertig = db.scanSpeichern(
+                            Scan(0, ts, a.typ, a.titel, a.quelle.ifBlank { if (typ == "comic") a.buch else "" }, a.datum, text, a.zf, pfade, emptyList(), a.fristen)
+                        )
+                    }
+                }
                 eingang = emptyList()
+                ziel = 0L
+                zielTyp = ""
                 eingangOrdner(c).listFiles()?.forEach { it.delete() }
-                fertig = id
             } catch (e: Exception) {
                 fehler = fehlerText(e)
                 DevLog.log(if (e is AiFehler) e.code else "E723", "Scan-Auswertung fehlgeschlagen", e)
@@ -9487,6 +9986,10 @@ object Sprecher {
     var folgen by mutableStateOf(true)
     var bild: Bitmap? = null
     var modus by mutableStateOf(Modus.GERAET)
+    /** Leiser Hinweis in der Vorleseleiste (z. B. „Handy-Stimme · KI-Limit bis 09:00“) statt eines Toasts. */
+    var hinweis by mutableStateOf<String?>(null)
+    /** Vorausladen ist am Limit gescheitert → beim nächsten Abschnitt ohne Wartezeit zur Handy-Stimme. */
+    private var kiAusfall = false
     /** KI-Stimme wird erzeugt bzw. Video puffert. */
     var laedt by mutableStateOf(false)
 
@@ -9642,6 +10145,8 @@ object Sprecher {
             bild = null
             modus = if (KiStimme.aktiv()) Modus.KI else Modus.GERAET
             bloecke = if (modus == Modus.KI) KiStimme.bloecke(saetze) else emptyList()
+            kiAusfall = false
+            hinweis = if (modus == Modus.GERAET && Einst.kiStimme.isNotEmpty()) KiStimme.pauseText()?.let { "🔈 Handy-Stimme · $it" } else null
             bildLaden(ctx, bildUrl)
         }
         folgen = Einst.mitscrollen
@@ -9707,9 +10212,29 @@ object Sprecher {
         audioAn(c)
         playerFreigeben()
         val gen = ++generation
+        // Handy-Stimme schon mal startklar machen – ein Wechsel geht dann ohne Pause
+        mitTts(c) { }
+        // Limit schon bekannt und Abschnitt nicht fertig im Speicher: gar nicht erst warten
+        if ((kiAusfall || !KiStimme.aktiv()) && KiStimme.imSpeicher(c, blockText(b)) == null) {
+            zurHandyStimme(c, start, KiStimme.pauseText())
+            return
+        }
         laedt = true
         erzeugJob?.cancel()
         erzeugJob = bereich.launch {
+            // Die nächsten zwei Abschnitte gleich mit vorbereiten – so fällt ein Limit früh auf
+            for (n in 1..2) {
+                if (b + n < bloecke.size) {
+                    val t = blockText(b + n)
+                    launch(Dispatchers.IO) {
+                        try {
+                            KiStimme.datei(c, t)
+                        } catch (e: Exception) {
+                            if (e is AiFehler && e.code == "E202") kiAusfall = true
+                        }
+                    }
+                }
+            }
             val datei = try {
                 withContext(Dispatchers.IO) { KiStimme.datei(c, blockText(b)) }
             } catch (e: Exception) {
@@ -9717,9 +10242,8 @@ object Sprecher {
                     laedt = false
                     val text = if (e is AiFehler) "${e.code}: ${e.message}" else "E486: ${e.javaClass.simpleName}"
                     DevLog.log("E486", "KI-Stimme ausgefallen – Handy-Stimme übernimmt ($text)")
-                    Toast.makeText(c, "KI-Stimme nicht verfügbar ($text) – die Handy-Stimme liest weiter", Toast.LENGTH_LONG).show()
-                    modus = Modus.GERAET
-                    if (spricht) geraetAbspielen(c, index)
+                    if (e is AiFehler && e.code == "E202") kiAusfall = true
+                    zurHandyStimme(c, index, KiStimme.pauseText() ?: "KI-Stimme gerade nicht verfügbar")
                 }
                 return@launch
             }
@@ -9759,22 +10283,26 @@ object Sprecher {
                 geraetAbspielen(c, index)
                 return@launch
             }
-            // Nächsten Abschnitt schon im Hintergrund erzeugen
-            if (b + 1 < bloecke.size) {
-                launch(Dispatchers.IO) {
-                    try {
-                        KiStimme.datei(c, blockText(b + 1))
-                    } catch (_: Exception) {
-                    }
-                }
-            }
         }
         sitzungAktualisieren()
         VorleseService.start(c)
     }
 
+    /** Nahtlos mit der Handy-Stimme weiterlesen; Hinweis leise in der Leiste. */
+    private fun zurHandyStimme(c: Context, ab: Int, grund: String?) {
+        modus = Modus.GERAET
+        hinweis = "🔈 Handy-Stimme" + (grund?.let { " · $it" } ?: "")
+        if (spricht) geraetAbspielen(c, ab)
+    }
+
     private fun naechsterBlock(c: Context, b: Int) {
         if (b + 1 < bloecke.size) {
+            // Abschnitt nicht vorbereitet und Limit erreicht: sofort weiter mit der Handy-Stimme
+            if (kiAusfall && KiStimme.imSpeicher(c, blockText(b + 1)) == null) {
+                playerFreigeben()
+                zurHandyStimme(c, bloecke[b + 1].first, KiStimme.pauseText())
+                return
+            }
             kiAbspielen(c, bloecke[b + 1].first)
         } else {
             playerFreigeben()
@@ -11663,6 +12191,13 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
                     Icon(Icons.Default.Close, contentDescription = "Beenden", tint = Color.White)
                 }
             }
+            val hw = Sprecher.hinweis
+            if (hw != null && Sprecher.modus == Modus.GERAET) {
+                Text(
+                    hw, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 2.dp)
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { Sprecher.zurueck(ctx) }) {
                     Text(if (video) "⏪ 10" else "⏮", fontSize = if (video) 16.sp else 22.sp, color = Color.White)
@@ -12727,7 +13262,16 @@ class ShareActivity : ComponentActivity() {
 
 /** Zeigt Zusammenfassung eines Artikels (url) oder eines Textes (text). */
 @Composable
-fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen: () -> Unit) {
+fun ArtikelAnsicht(
+    url: String?,
+    text: String?,
+    imFenster: Boolean,
+    onSchliessen: () -> Unit,
+    /** Zusätzlicher Bereich unter den Aktionen (z. B. bei Scans: Fristen, „Im Netz“). */
+    extra: (@Composable () -> Unit)? = null
+) {
+    val istScan = url?.startsWith("scan:") == true
+    var ersteScanRunde by remember(url) { mutableStateOf(istScan) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var artikel by remember { mutableStateOf<ArtikelText?>(null) }
@@ -12803,6 +13347,15 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
     LaunchedEffect(artikel, laenge, profilId, stil, fassVersuch) {
         val a = artikel ?: return@LaunchedEffect
         val p = profile.firstOrNull { it.id == profilId } ?: Einst.artikelProfil()
+        // Scan: die beim Scannen erstellte Zusammenfassung zuerst zeigen (kostet nichts)
+        if (ersteScanRunde) {
+            ersteScanRunde = false
+            val zf = url?.removePrefix("scan:")?.toLongOrNull()?.let { Db.get(ctx).scan(it)?.zf } ?: ""
+            if (zf.isNotBlank()) {
+                ergebnis = Ergebnis(zf, 0, 0, 0.0, true, 1)
+                return@LaunchedEffect
+            }
+        }
         fasst = true
         fehler = null
         try {
@@ -12844,7 +13397,8 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
                 // Foto fast randlos: bis auf 1 Pixel an den Bildschirmrand
                 ArtikelFotos(
                     a, hoehe = if (imFenster) 190.dp else 230.dp,
-                    modifier = if (quer) Modifier else Modifier.randlos(16.dp - randPx), ecken = 0.dp
+                    modifier = if (quer) Modifier else Modifier.randlos(16.dp - randPx), ecken = 0.dp,
+                    lokal = istScan
                 )
             }
             Text(a.titel, style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp, lineHeight = 28.sp), fontWeight = FontWeight.Bold)
@@ -12861,7 +13415,7 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
                 }
             }
             if (mitOriginal && a.url.isNotEmpty()) {
-                OriginalBereich(a, offen = lesemodus) { lesemodus = !lesemodus }
+                OriginalBereich(a, offen = lesemodus, titel = if (istScan) "📄 Erkannter Text" else "📄 Originaltext") { lesemodus = !lesemodus }
             }
             if (profile.size > 1) {
                 Chips(profile.map { it.id to it.name }, profilId) { profilId = it }
@@ -12936,7 +13490,7 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
                             gemerkt = !gemerkt
                         }
                     ) { Text(if (gemerkt) "❤ Gemerkt · entfernen" else "♡ Für später merken") }
-                    if (!imFenster) {
+                    if (!imFenster && !istScan) {
                         OutlinedButton(onClick = { oeffneUrl(ctx, a.url) }) { Text("Im Browser") }
                     }
                 }
@@ -12974,6 +13528,7 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
                     teilArtikel(false)
                     teilFehler()
                     teilAktionen()
+                    extra?.invoke()
                     Spacer(Modifier.height(untenFrei()))
                 }
                 // Rechts: Zusammenfassung, Originaltext und Chat
@@ -13007,6 +13562,7 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
                 teilFasst()
                 teilText()
                 teilAktionen()
+                extra?.invoke()
                 teilChat()
                 Spacer(Modifier.height(untenFrei()))
             }
@@ -13021,7 +13577,7 @@ fun ArtikelAnsicht(url: String?, text: String?, imFenster: Boolean, onSchliessen
 
 /** Einklappbarer Bereich mit dem Originaltext des Artikels (standardmäßig eingeklappt). */
 @Composable
-fun OriginalBereich(a: ArtikelText, offen: Boolean, umschalten: () -> Unit) {
+fun OriginalBereich(a: ArtikelText, offen: Boolean, titel: String = "📄 Originaltext", umschalten: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -13031,7 +13587,7 @@ fun OriginalBereich(a: ArtikelText, offen: Boolean, umschalten: () -> Unit) {
                     .clickable { umschalten() }
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("📄 Originaltext", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text(
                         Md.lesezeit(a.text) + if (a.paywall) " · evtl. unvollständig" else " · ohne Werbung",
                         style = MaterialTheme.typography.labelSmall
@@ -14781,7 +15337,17 @@ val HILFE = listOf(
         "Die Texterkennung läuft auf dem Handy (Google ML Kit) – das Foto verlässt das Handy nicht, nur der erkannte Text geht an die KI.",
         "Artikel: Zusammenfassung wie im Feed. „🔎 Artikel im Netz suchen“ sucht über Google News (kostenlos) und zeigt bis zu 3 Funde als aufklappbare Unterkarten – aufgeklappt wie ein Artikel aus dem Feed, mit „⚖ Vergleichen“ (Foto gegen Online-Fassung). Findet Google News nichts, sucht die KI im Web.",
         "Dokument: Das Wichtigste – wer will was, was ist zu tun, Fristen und Beträge. Fristen lassen sich mit einem Tipp in den Kalender übernehmen.",
-        "Filter oben: Alle · Artikel · Dokumente · Online gefunden. Scan nach rechts wischen = löschen (Fotos werden mit gelöscht)."
+        "Filter oben: Alle · Bücher · Magazine · Artikel · Dokumente · Comics · Online gefunden. Scan nach rechts wischen = löschen.",
+        "Quer fotografiert? AI Snip erkennt die Schriftrichtung und dreht das Foto automatisch aufrecht. Der Rahmen hält sich an die Spalte der Überschrift – Nachbarartikel bleiben draußen.",
+        "Ein Scan sieht aus wie ein Artikel aus dem Feed: Foto randlos (ganze Seite sichtbar), Kurz · Mittel · Ausführlich, Fragen zum Text mit 🌐 Websuche, ♡ Merken (auch für Pakete) und „Als Karte teilen“."
+    ),
+    "Bücher, Magazine & Comics" to listOf(
+        "📖 Buch: Seiten scannen – AI Snip schreibt eine Inhaltsangabe (Roman: Handlung und Figuren, Sachbuch: Kernaussagen und Merksätze). Kopfzeilen und Seitenzahlen werden ignoriert.",
+        "Bücherregal: Im Reiter „Scans“ unter „📖 Bücher“. Ein Tipp öffnet das Buch: „➕ Weiterlesen“ hängt neue Seiten an, „📜 Bisher passiert“ fasst alles bis zur letzten Seite zusammen – ohne Vorgriff auf später. 👥 Figuren bzw. 📚 Begriffe wachsen mit jedem Scan.",
+        "Doppelseiten: Beim Typ Buch erscheint bei Querformat „⫿ Teilen“ – das Foto wird an der Mitte zwischen den Textspalten in linke und rechte Seite geteilt.",
+        "📘 Magazin: Eine Seite mit mehreren Beiträgen wird in einzelne Artikelkarten getrennt; die Ausgabe hält sie zusammen (Titel und Heftnummer werden erkannt). Jeder Beitrag kann einzeln im Netz gesucht werden.",
+        "💬 Comic: Hier schaut die KI auch auf die Bilder (Gemini, Claude oder ChatGPT nötig – kostet mehr Tokens). Lesereihenfolge links → rechts oder „⇠ Manga“. Fremdsprachige Sprechblasen werden übersetzt.",
+        "Vorlesen: In Buch und Ausgabe liest „▶ Alle Abschnitte/Beiträge vorlesen“ alles nacheinander – ⏩ springt zum nächsten."
     ),
     "Reiter „Verlauf“" to listOf(
         "Die letzten 50 Artikel-Zusammenfassungen und Überblicke. Antippen zum Lesen, Vorlesen oder Teilen.",
@@ -14798,7 +15364,8 @@ val HILFE = listOf(
     "KI-Stimme" to listOf(
         "Einstellungen → 🎙 KI-Stimme: Google Gemini oder OpenAI wählen – klingt deutlich natürlicher als die Handy-Stimme.",
         "Stimme (z. B. Kore, Charon) und Stil (Nachrichtensprecher, Ruhig, Freundlich, Lebendig) wählen und mit „▶ Probe anhören“ testen.",
-        "Gemini ist im kostenlosen Kontingent enthalten (kleines Limit), OpenAI kostet etwa 1,5 Cent pro Minute und wird am 6. Januar 2027 eingestellt.",
+        "Gemini ist im kostenlosen Kontingent enthalten (kleines Limit,
+        "Kein Stocken beim Limit: Die nächsten zwei Abschnitte werden vorab erzeugt. Meldet die KI-Stimme „Limit erreicht“, liest die Handy-Stimme nahtlos weiter (Hinweis „🔈 Handy-Stimme · KI-Limit bis …“ in der Leiste). Ist ein OpenAI-Key eingetragen, springt zuerst die OpenAI-Stimme ein. Nach dem Reset geht es automatisch wieder mit der KI-Stimme."), OpenAI kostet etwa 1,5 Cent pro Minute und wird am 6. Januar 2027 eingestellt.",
         "Fertige Audios werden gespeichert: Dieselbe Zusammenfassung nochmal vorlesen kostet nichts. „Leeren“ gibt den Speicher frei.",
         "Beim ersten Satz dauert es kurz („Stimme wird erzeugt …“). Fehlt der Key oder gibt es einen Fehler, liest automatisch die Handy-Stimme weiter.",
         "Achtung: Zu viele Anfragen kurz hintereinander (z. B. mehrmals „Probe anhören“ oder schnelles Springen beim Vorlesen) lösen den Fehler E202 aus. Dann kurz warten – solange liest die Handy-Stimme weiter."
@@ -14948,6 +15515,7 @@ private val SCHNELLFRAGEN = listOf(
     "Wie bekomme ich das Widget?" to "Widget",
     "Wie bediene ich den Video-Player?" to "Videos",
     "Wie scanne ich einen Artikel oder Brief?" to "Reiter „Scans“",
+    "Wie scanne ich ein Buch?" to "Bücher, Magazine & Comics",
     "Wie stelle ich die Video-Auflösung ein?" to "Videos",
     "Wie ändere ich Farben und Verzierungen?" to "Aussehen & Sicherheit",
     "Was tun bei Anfragelimit?" to "Ausweich-Anbieter",
@@ -16874,6 +17442,9 @@ private val SCAN_DATUM = SimpleDateFormat("dd.MM.yy HH:mm", Locale.GERMANY)
 fun scanTypName(t: String) = when (t) {
     "artikel" -> "📰 Artikel"
     "dokument" -> "📄 Dokument"
+    "buch" -> "📖 Buch"
+    "magazin" -> "📘 Magazin"
+    "comic" -> "💬 Comic"
     else -> "📝 Text"
 }
 
@@ -16917,19 +17488,34 @@ fun rememberScanStarter(weiter: () -> Unit, abbruch: () -> Unit = {}): ScanStart
 // ======================= Reiter „Scans“ =======================
 
 @Composable
-fun ScansScreen(oeffne: (String) -> Unit, zeigeScan: (Long) -> Unit, listState: LazyListState = rememberLazyListState()) {
+fun ScansScreen(
+    oeffne: (String) -> Unit,
+    zeigeScan: (Long) -> Unit,
+    listState: LazyListState = rememberLazyListState(),
+    zeigeSammlung: (Long) -> Unit = {}
+) {
     val ctx = LocalContext.current
     val db = Db.get(ctx)
     val rev = Live.rev
     val alle = remember(rev) { db.scans() }
+    val buecher = remember(rev) { db.sammlungen("buch") }
+    val magazine = remember(rev) { db.sammlungen("magazin") }
     var filter by remember { mutableStateOf("alle") }
     var menue by remember { mutableStateOf(false) }
     val starter = rememberScanStarter(weiter = { oeffne("scannen") })
     val liste = when (filter) {
         "artikel" -> alle.filter { it.typ == "artikel" }
         "dokument" -> alle.filter { it.typ == "dokument" }
+        "comic" -> alle.filter { it.typ == "comic" }
         "online" -> alle.filter { it.funde.isNotEmpty() }
-        else -> alle
+        "buch", "magazin" -> emptyList()
+        // Buchseiten stehen im Regal, nicht einzeln in „Alle“
+        else -> alle.filter { it.typ != "buch" }
+    }
+    val regal = when (filter) {
+        "buch" -> buecher
+        "magazin" -> magazine
+        else -> emptyList()
     }
     TabGeruest(titel = "Scans", oeffneEinst = { oeffne("einstellungen") }, leisteZeigen = ganzOben(listState)) { pad ->
         Box(Modifier.fillMaxSize()) {
@@ -16939,15 +17525,30 @@ fun ScansScreen(oeffne: (String) -> Unit, zeigeScan: (Long) -> Unit, listState: 
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp + LocalLeisteFrei.current, bottom = untenFrei() + 80.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (alle.isNotEmpty()) item(key = "filter") {
+                if (alle.isNotEmpty() || buecher.isNotEmpty()) item(key = "filter") {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            "alle" to "Alle (${alle.size})",
+                        listOfNotNull(
+                            "alle" to "Alle",
+                            if (buecher.isNotEmpty()) "buch" to "📖 Bücher (${buecher.size})" else null,
+                            if (magazine.isNotEmpty()) "magazin" to "📘 Magazine (${magazine.size})" else null,
                             "artikel" to "📰 Artikel",
                             "dokument" to "📄 Dokumente",
+                            if (alle.any { it.typ == "comic" }) "comic" to "💬 Comics" else null,
                             "online" to "🔎 Online gefunden"
                         ).forEach { (k, l) -> FilterChip(selected = filter == k, onClick = { filter = k }, label = { Text(l) }) }
                     }
+                }
+                // Regal: Bücher / Ausgaben
+                if (filter == "alle" && buecher.isNotEmpty()) item(key = "regal_kurz") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("📖 Weiterlesen", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            buecher.take(8).forEach { b -> BuchKachel(b) { zeigeSammlung(b.id) } }
+                        }
+                    }
+                }
+                items(regal, key = { "s" + it.id }) { b ->
+                    SammlungKarte(b, Modifier.animateItem()) { zeigeSammlung(b.id) }
                 }
                 if (ScanWerk.laeuft) item(key = "laeuft") {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
@@ -17057,20 +17658,45 @@ fun ScanKameraStart(onBack: () -> Unit, weiter: () -> Unit) {
 // ======================= Zuschneiden =======================
 
 @Composable
-fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit) {
+fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung: (Long) -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val db = Db.get(ctx)
     val seiten = remember { mutableStateListOf<Pair<String, ScanSeite>>() }
     var aktiv by remember { mutableIntStateOf(0) }
-    var typ by remember { mutableStateOf("artikel") }
-    var typGewaehlt by remember { mutableStateOf(false) }
+    // „➕ Weiterlesen“ aus einem Buch/einer Ausgabe: Typ und Ziel stehen fest
+    var typ by remember { mutableStateOf(ScanWerk.zielTyp.ifBlank { "artikel" }) }
+    var typGewaehlt by remember { mutableStateOf(ScanWerk.zielTyp.isNotBlank()) }
+    var ziel by remember { mutableStateOf(ScanWerk.ziel) }
+    var zielMenue by remember { mutableStateOf(false) }
+    var manga by remember { mutableStateOf(false) }
+    val rev = Live.rev
+    val zielListe = remember(typ, rev) { if (typ == "buch" || typ == "magazin") db.sammlungen(typ) else emptyList() }
+    // Buch: zuletzt gelesenes vorschlagen; Magazin: die Ausgabe von heute (sonst neu)
+    LaunchedEffect(typ) {
+        if (ScanWerk.ziel == 0L) {
+            val erstes = zielListe.firstOrNull()
+            ziel = when {
+                typ == "buch" && erstes != null -> erstes.id
+                typ == "magazin" && erstes != null && System.currentTimeMillis() - erstes.ts < 12 * 3_600_000L -> erstes.id
+                else -> 0L
+            }
+        }
+    }
     var sucht by remember { mutableStateOf(false) }
     var hinzu by remember { mutableStateOf(false) }
     val starter = rememberScanStarter(weiter = {})
 
-    suspend fun auto(s: ScanSeite, ersteSeite: Boolean) {
+    suspend fun auto(s: ScanSeite, ersteSeite: Boolean, autoDrehen: Boolean = true) {
         sucht = true
-        val z = ScanWerk.zeilen(s.bild)
+        var z = ScanWerk.zeilen(s.bild)
+        // Quer fotografiert? Nach der Schriftrichtung aufrecht drehen
+        val grad = if (autoDrehen) ScanWerk.drehungNoetig(z) else 0
+        if (grad != 0) {
+            s.bild = withContext(Dispatchers.Default) { ScanWerk.drehen(s.bild, grad) }
+            s.version++
+            z = ScanWerk.zeilen(s.bild)
+        }
         if (ersteSeite && !typGewaehlt) typ = ScanWerk.typVorschlag(z)
         val r = ScanWerk.artikelRahmen(z, s.bild.width, s.bild.height)
         s.ecken = if (r != null) listOf(PointF(r.left, r.top), PointF(r.right, r.top), PointF(r.right, r.bottom), PointF(r.left, r.bottom))
@@ -17080,7 +17706,7 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit) {
 
     // Neue Fotos übernehmen (vom Teilen, der Kamera oder der Galerie) und gleich den Artikel suchen
     LaunchedEffect(ScanWerk.eingang) {
-        val neu = ScanWerk.eingang.filter { p -> seiten.none { it.first == p } }
+        val neu = ScanWerk.eingang.filter { p -> seiten.none { it.first == p || it.first.startsWith("$p#") } }
         for (p in neu) {
             val b = withContext(Dispatchers.IO) { ScanWerk.laden(p) } ?: continue
             val s = ScanSeite(b)
@@ -17092,12 +17718,24 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit) {
     // Abbrechen (Zurück): nicht übernommene Fotos verwerfen
     androidx.compose.runtime.DisposableEffect(Unit) {
         ScanWerk.fehler = null
-        onDispose { if (!ScanWerk.laeuft) ScanWerk.eingang = emptyList() }
+        onDispose {
+            if (!ScanWerk.laeuft) {
+                ScanWerk.eingang = emptyList()
+                ScanWerk.ziel = 0L
+                ScanWerk.zielTyp = ""
+            }
+        }
     }
     LaunchedEffect(ScanWerk.fertig) {
         ScanWerk.fertig?.let {
             ScanWerk.fertig = null
             onFertig(it)
+        }
+    }
+    LaunchedEffect(ScanWerk.fertigSammlung) {
+        ScanWerk.fertigSammlung?.let {
+            ScanWerk.fertigSammlung = null
+            onFertigSammlung(it)
         }
     }
 
@@ -17125,10 +17763,45 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    listOf("artikel" to "📰 Artikel", "dokument" to "📄 Dokument").forEach { (k, l) ->
+                    listOf(
+                        "artikel" to "📰 Artikel", "dokument" to "📄 Dokument", "buch" to "📖 Buch",
+                        "magazin" to "📘 Magazin", "comic" to "💬 Comic"
+                    ).forEach { (k, l) ->
                         FilterChip(selected = typ == k, onClick = { typ = k; typGewaehlt = true }, label = { Text(l) })
                     }
                     if (!typGewaehlt && seiten.isNotEmpty()) Text("✨ Vorschlag", style = MaterialTheme.typography.labelSmall)
+                }
+                // Buch/Magazin: wohin? · Comic: Leserichtung
+                if (typ == "buch" || typ == "magazin" || typ == "comic") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (typ == "comic") {
+                            FilterChip(selected = manga, onClick = { manga = !manga }, label = { Text(if (manga) "⇠ Manga (rechts → links)" else "⇢ Lesen links → rechts") })
+                        } else {
+                            Text(if (typ == "buch") "Buch:" else "Ausgabe:", style = MaterialTheme.typography.labelLarge)
+                            Box {
+                                OutlinedButton(onClick = { zielMenue = true }, contentPadding = PaddingValues(horizontal = 12.dp)) {
+                                    Text(
+                                        zielListe.firstOrNull { it.id == ziel }?.titel ?: (if (typ == "buch") "➕ Neues Buch" else "➕ Neue Ausgabe"),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(" ▾")
+                                }
+                                DropdownMenu(expanded = zielMenue, onDismissRequest = { zielMenue = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (typ == "buch") "➕ Neues Buch" else "➕ Neue Ausgabe") },
+                                        onClick = { ziel = 0L; zielMenue = false }
+                                    )
+                                    zielListe.forEach { z ->
+                                        DropdownMenuItem(text = { Text((if (z.id == ziel) "✓ " else "") + z.titel) }, onClick = { ziel = z.id; zielMenue = false })
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 // Seiten
                 Row(
@@ -17172,7 +17845,7 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit) {
                         }, enabled = aktiv < seiten.lastIndex) { Text("▶") }
                         TextButton(onClick = {
                             val p = seiten.removeAt(aktiv).first
-                            ScanWerk.eingang = ScanWerk.eingang - p
+                            if (seiten.none { it.first.substringBefore('#') == p.substringBefore('#') }) ScanWerk.eingang = ScanWerk.eingang - p.substringBefore('#')
                             aktiv = aktiv.coerceAtMost((seiten.size - 1).coerceAtLeast(0))
                         }) { Text("🗑") }
                     }
@@ -17201,10 +17874,28 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit) {
                             scope.launch {
                                 s.bild = withContext(Dispatchers.Default) { ScanWerk.drehen(s.bild) }
                                 s.version++
-                                auto(s, false)
+                                auto(s, false, autoDrehen = false)
                             }
                         }
-                        LeistenKnopf("⬚", "Ganzes Bild") { s.ecken = ScanSeite.ganz(s.bild) }
+                        LeistenKnopf("⬚", "Ganz") { s.ecken = ScanSeite.ganz(s.bild) }
+                        if (typ == "buch" && s.bild.width > s.bild.height) {
+                            // Doppelseite: in linke und rechte Seite teilen
+                            LeistenKnopf("⫿", "Teilen", aktiv = !sucht) {
+                                scope.launch {
+                                    sucht = true
+                                    val z = ScanWerk.zeilen(s.bild)
+                                    val (l, r) = withContext(Dispatchers.Default) { ScanWerk.doppelseite(s.bild, z) }
+                                    val pfad = seiten[aktiv].first
+                                    val links = ScanSeite(l)
+                                    val rechts = ScanSeite(r)
+                                    seiten[aktiv] = "$pfad#L" to links
+                                    seiten.add(aktiv + 1, "$pfad#R" to rechts)
+                                    auto(links, false, autoDrehen = false)
+                                    auto(rechts, false, autoDrehen = false)
+                                    sucht = false
+                                }
+                            }
+                        }
                         LeistenKnopf("☀", if (s.kontrast) "Lesbar ✓" else "Lesbar", hervor = s.kontrast) { s.kontrast = !s.kontrast }
                     }
                     Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -17212,7 +17903,7 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit) {
                             OutlinedButton(onClick = { aktiv++ }, modifier = Modifier.weight(1f).height(52.dp)) { Text("Weiter ▶") }
                         }
                         Button(
-                            onClick = { ScanWerk.auswerten(ctx, seiten.map { it.second }, typ) },
+                            onClick = { ScanWerk.auswerten(ctx, seiten.map { it.second }, typ, if (typ == "buch" || typ == "magazin") ziel else 0L, manga) },
                             enabled = !ScanWerk.laeuft && !sucht,
                             modifier = Modifier.weight(1.4f).height(52.dp)
                         ) { Text(if (seiten.size > 1) "✓ ${seiten.size} Seiten übernehmen" else "✓ Übernehmen", maxLines = 1) }
@@ -17396,29 +18087,28 @@ private fun fristText(f: String): String {
 }
 
 @Composable
-fun ScanAnsicht(id: Long, onBack: () -> Unit, zeigeArtikel: (String) -> Unit) {
+fun ScanAnsicht(id: Long, onBack: () -> Unit, zeigeArtikel: (String) -> Unit, zeigeSammlung: (Long) -> Unit = {}) {
+    // Aufbau wie ein Artikel aus dem Feed (Foto randlos, Kurz/Mittel/Ausführlich, Fragen mit Websuche, ♡, Karte teilen)
+    ArtikelAnsicht(
+        url = "scan:$id", text = null, imFenster = false, onSchliessen = onBack,
+        extra = { ScanExtras(id, onBack, zeigeArtikel, zeigeSammlung) }
+    )
+}
+
+/** Was nur Scans haben: Fristen, Zugehörigkeit (Buch/Ausgabe), Online-Funde, Löschen. */
+@Composable
+fun ScanExtras(id: Long, onBack: () -> Unit, zeigeArtikel: (String) -> Unit, zeigeSammlung: (Long) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val db = Db.get(ctx)
     val rev = Live.rev
-    val s = remember(id, rev) { db.scan(id) }
-    if (s == null) {
-        Seite("Scan", onBack) { LeerHinweis("Scan nicht gefunden", "Er wurde vielleicht gelöscht.") }
-        return
-    }
-    var textOffen by remember { mutableStateOf(false) }
+    val s = remember(id, rev) { db.scan(id) } ?: return
     var sucht by remember { mutableStateOf(false) }
     var gesucht by remember(id) { mutableStateOf(s.funde.isNotEmpty()) }
     var webErgebnis by remember(id) { mutableStateOf<Ergebnis?>(null) }
     var suchFehler by remember { mutableStateOf<String?>(null) }
-    val clip = androidx.compose.ui.platform.LocalClipboardManager.current
-    val alsArtikel = remember(s) {
-        ArtikelText(
-            s.titel, s.quelle, "", s.text, false,
-            bild = s.fotos.firstOrNull()?.let { "file://$it" } ?: "",
-            fotos = s.fotos.drop(1).map { Foto("file://$it") }
-        )
-    }
+    val alsArtikel = remember(s) { ArtikelLeser.scanArtikel("scan:$id") ?: ArtikelText(s.titel, s.quelle, "", s.text, false) }
+    val sammlung = remember(s.sammlung, rev) { if (s.sammlung > 0) db.sammlung(s.sammlung) else null }
 
     fun suchen() {
         sucht = true
@@ -17428,7 +18118,6 @@ fun ScanAnsicht(id: Long, onBack: () -> Unit, zeigeArtikel: (String) -> Unit) {
                 val f = ScanWerk.onlineSuchen(s.titel, s.quelle)
                 db.setScanFunde(s.id, f)
                 if (f.isEmpty()) {
-                    // Nichts bei Google News: KI-Websuche
                     webErgebnis = Ai.chat(
                         alsArtikel, emptyList(),
                         "Finde diesen Artikel im Internet. Nenne die passenden Fundstellen mit Titel, Quelle und Link " +
@@ -17445,22 +18134,20 @@ fun ScanAnsicht(id: Long, onBack: () -> Unit, zeigeArtikel: (String) -> Unit) {
         }
     }
 
-    Seite(scanTypName(s.typ), onBack) {
-        if (s.fotos.isNotEmpty()) {
-            ArtikelFotos(alsArtikel, hoehe = 260.dp, ecken = 16.dp, lokal = true)
-        }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
             Abzeichen(scanTypName(s.typ))
             if (s.fotos.size > 1) Abzeichen("📄 ${s.fotos.size} Seiten")
             Abzeichen("gescannt " + SCAN_DATUM.format(Date(s.ts)))
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(s.titel, style = titelStil().copy(fontSize = MaterialTheme.typography.headlineSmall.fontSize), modifier = Modifier.weight(1f))
-            VorleseKnopf(s.zf, s.titel, bildUrl = alsArtikel.bild)
+        if (sammlung != null) {
+            FilledTonalButton(onClick = { zeigeSammlung(sammlung.id) }, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    (if (sammlung.typ == "buch") "📖 Aus dem Buch: " else "📘 Aus der Ausgabe: ") + sammlung.titel + "  ›",
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
         }
-        val unter = listOf(s.quelle, s.datum).filter { it.isNotBlank() }.joinToString(" · ")
-        if (unter.isNotBlank()) Text(unter, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-        // Fristen → Kalender
         if (s.fristen.isNotEmpty()) {
             Karte("📅 Fristen") {
                 s.fristen.forEach { f ->
@@ -17470,29 +18157,6 @@ fun ScanAnsicht(id: Long, onBack: () -> Unit, zeigeArtikel: (String) -> Unit) {
                 }
             }
         }
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Formatiert(s.zf)
-                TextAktionen(s.zf, s.titel, bildUrl = alsArtikel.bild)
-            }
-        }
-        // Erkannter Text
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { textOffen = !textOffen }) {
-                    Text("📄 Erkannter Text", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                    KlappPfeil(textOffen, MaterialTheme.colorScheme.onSurface)
-                }
-                Aufklappen(textOffen) {
-                    Text(s.text, style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = {
-                        clip.setText(androidx.compose.ui.text.AnnotatedString(s.text))
-                        Toast.makeText(ctx, "Text kopiert", Toast.LENGTH_SHORT).show()
-                    }) { Text("Text kopieren") }
-                }
-            }
-        }
-        // Im Netz suchen
         if (s.typ == "artikel") {
             Text("🔎 Im Netz", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
             if (!gesucht || (s.funde.isEmpty() && webErgebnis == null && suchFehler == null && !sucht)) {
@@ -17526,7 +18190,6 @@ fun ScanAnsicht(id: Long, onBack: () -> Unit, zeigeArtikel: (String) -> Unit) {
         TextButton(onClick = { db.scanLoeschen(s.id); onBack() }) {
             Text("🗑 Scan löschen", color = MaterialTheme.colorScheme.error)
         }
-        Spacer(Modifier.height(untenFrei()))
     }
 }
 
@@ -17620,6 +18283,256 @@ private fun FundKarte(f: ScanFund, s: Scan, scanArtikel: ArtikelText, startOffen
             title = { Text("⚖ Foto vs. online") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) { Formatiert(v) } },
             confirmButton = { TextButton(onClick = { vergleich = null }) { Text("Schließen") } }
+        )
+    }
+}
+
+
+// ======================= Bücher & Magazin-Ausgaben =======================
+
+/** Titelbild einer Sammlung = erstes Foto der ersten Seite. */
+private fun titelbild(db: Db, s: Sammlung): String? = db.scansIn(s.id).firstOrNull()?.fotos?.firstOrNull()
+
+/** Kleine Buchkachel fürs Regal (Cover hochkant). */
+@Composable
+fun BuchKachel(b: Sammlung, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val db = Db.get(ctx)
+    val rev = Live.rev
+    val cover = remember(b.id, rev) { titelbild(db, b) }
+    Column(Modifier.width(104.dp).clickable { onClick() }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(
+            Modifier
+                .width(104.dp)
+                .height(148.dp)
+                .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 12.dp, bottomEnd = 12.dp))
+                .background(MaterialTheme.colorScheme.secondaryContainer)
+        ) {
+            if (cover != null) {
+                AsyncImage(
+                    model = ImageRequest.Builder(ctx).data(File(cover)).size(400).crossfade(true).build(),
+                    contentDescription = b.titel, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text("📖", modifier = Modifier.align(Alignment.Center), style = MaterialTheme.typography.headlineMedium)
+            }
+            // Buchrücken-Schatten links
+            Box(Modifier.width(6.dp).fillMaxSize().background(Color.Black.copy(alpha = 0.18f)))
+        }
+        Text(b.titel, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+fun SammlungKarte(b: Sammlung, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val db = Db.get(ctx)
+    val rev = Live.rev
+    val teile = remember(b.id, rev) { db.scansIn(b.id) }
+    val cover = teile.firstOrNull()?.fotos?.firstOrNull()
+    Card(modifier = modifier.fillMaxWidth().clickable { onClick() }) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.width(72.dp).height(100.dp)
+                    .clip(RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp, topEnd = 10.dp, bottomEnd = 10.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer)
+            ) {
+                if (cover != null) AsyncImage(
+                    model = ImageRequest.Builder(ctx).data(File(cover)).size(300).build(),
+                    contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
+                ) else Text(if (b.typ == "buch") "📖" else "📘", modifier = Modifier.align(Alignment.Center))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(b.titel, style = titelStil(), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (b.autor.isNotBlank()) Text(b.autor, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    (if (b.typ == "buch") "${teile.size} Abschnitt" + (if (teile.size == 1) "" else "e") else "${teile.size} Beiträge") +
+                        " · zuletzt " + SCAN_DATUM.format(Date(b.ts)),
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
+    }
+}
+
+/** Buch bzw. Ausgabe: Cover, Weiterlesen, „Bisher passiert“, Figuren/Begriffe und alle Abschnitte bzw. Beiträge. */
+@Composable
+fun SammlungAnsicht(id: Long, onBack: () -> Unit, oeffne: (String) -> Unit, zeigeScan: (Long) -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val db = Db.get(ctx)
+    val rev = Live.rev
+    val b = remember(id, rev) { db.sammlung(id) }
+    if (b == null) {
+        Seite("Regal", onBack) { LeerHinweis("Nicht gefunden", "Das Buch wurde vielleicht gelöscht.") }
+        return
+    }
+    val teile = remember(id, rev) { db.scansIn(id) }
+    val buch = b.typ == "buch"
+    var menue by remember { mutableStateOf(false) }
+    var bisherLaeuft by remember { mutableStateOf(false) }
+    var bisherFehler by remember { mutableStateOf<String?>(null) }
+    var figurenOffen by remember { mutableStateOf(false) }
+    var umbenennen by remember { mutableStateOf(false) }
+    var loeschen by remember { mutableStateOf(false) }
+    val starter = rememberScanStarter(weiter = {
+        ScanWerk.ziel = id
+        ScanWerk.zielTyp = b.typ
+        oeffne("scannen")
+    })
+    val sig = teile.joinToString(",") { it.id.toString() }
+    val cover = teile.firstOrNull()?.fotos?.firstOrNull()
+
+    fun bisherErstellen() {
+        bisherLaeuft = true
+        bisherFehler = null
+        scope.launch {
+            try {
+                val r = Ai.bisherPassiert(b.titel, b.autor, teile.map { it.zf })
+                db.setBisher(id, r.text, sig)
+            } catch (e: Exception) {
+                bisherFehler = fehlerText(e)
+            } finally {
+                bisherLaeuft = false
+            }
+        }
+    }
+
+    Seite(if (buch) "📖 Buch" else "📘 Ausgabe", onBack) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.width(110.dp).height(156.dp)
+                    .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 14.dp, bottomEnd = 14.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer)
+            ) {
+                if (cover != null) AsyncImage(
+                    model = ImageRequest.Builder(ctx).data(File(cover)).size(500).crossfade(true).build(),
+                    contentDescription = b.titel, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
+                ) else Text(if (buch) "📖" else "📘", modifier = Modifier.align(Alignment.Center), style = MaterialTheme.typography.headlineMedium)
+                Box(Modifier.width(7.dp).fillMaxSize().background(Color.Black.copy(alpha = 0.18f)))
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(b.titel, style = titelStil().copy(fontSize = MaterialTheme.typography.headlineSmall.fontSize))
+                if (b.autor.isNotBlank()) Text(b.autor, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    (if (buch) "${teile.size} Abschnitt" + (if (teile.size == 1) "" else "e") else "${teile.size} Beiträge"),
+                    style = MaterialTheme.typography.labelMedium
+                )
+                TextButton(onClick = { umbenennen = true }, contentPadding = PaddingValues(0.dp)) { Text("✎ Titel ändern") }
+            }
+        }
+        Box {
+            Button(onClick = { menue = true }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                Text(if (buch) "➕ Weiterlesen – Seiten scannen" else "➕ Weitere Seite dieser Ausgabe")
+            }
+            DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+                DropdownMenuItem(text = { Text("📷  Kamera") }, onClick = { menue = false; starter.kamera() })
+                DropdownMenuItem(text = { Text("🖼  Galerie") }, onClick = { menue = false; starter.galerie() })
+            }
+        }
+        // Vorlesen: alle Abschnitte bzw. Beiträge nacheinander (⏩ = nächster)
+        if (teile.isNotEmpty()) {
+            FilledTonalButton(
+                onClick = {
+                    PaketBau.einzelnVorlesen(
+                        ctx, "sammlung$id|$sig", b.titel,
+                        teile.map { PaketArtikel("scan:${it.id}", it.titel, if (buch) "" else it.quelle, "", it.zf) }
+                    )
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(if (buch) "▶ Alle Abschnitte vorlesen" else "▶ Alle Beiträge vorlesen") }
+        }
+        // Bisher passiert (nur Bücher)
+        if (buch && teile.isNotEmpty()) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weichGroesse().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("📜 Bisher passiert", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        if (b.bisher.isNotBlank()) VorleseKnopf(b.bisher, "Bisher: " + b.titel)
+                    }
+                    val aktuell = b.bisherSig == sig && b.bisher.isNotBlank()
+                    if (b.bisher.isNotBlank()) {
+                        Formatiert(b.bisher)
+                        if (!aktuell) Text("Neue Seiten sind dazugekommen.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
+                    } else {
+                        Text("Eine Zusammenfassung von allem, was du bisher gescannt hast – ohne Vorgriff auf später.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (!aktuell) {
+                        OutlinedButton(onClick = { bisherErstellen() }, enabled = !bisherLaeuft) {
+                            Text(if (bisherLaeuft) "Wird geschrieben …" else if (b.bisher.isBlank()) "📜 Erstellen" else "↻ Aktualisieren")
+                        }
+                    }
+                    bisherFehler?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+        }
+        // Figuren / Begriffe
+        if (b.figuren.isNotEmpty()) {
+            val begriffe = b.figuren.count { it.startsWith("B|") } > b.figuren.count { it.startsWith("F|") }
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { figurenOffen = !figurenOffen }) {
+                        Text(
+                            (if (begriffe) "📚 Begriffe" else "👥 Figuren") + " (${b.figuren.size})",
+                            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
+                        )
+                        KlappPfeil(figurenOffen, MaterialTheme.colorScheme.onSurface)
+                    }
+                    Aufklappen(figurenOffen, abstand = 6.dp) {
+                        b.figuren.forEach { f ->
+                            val t = f.split("|")
+                            Row {
+                                Text(t.getOrElse(1) { "" }, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(120.dp))
+                                Text(t.getOrElse(2) { "" }, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Text(if (buch) "Abschnitte" else "Beiträge", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+        teile.forEachIndexed { i, s ->
+            Card(modifier = Modifier.fillMaxWidth().clickable { zeigeScan(s.id) }) {
+                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${i + 1}", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(34.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(s.titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(vorschauZeile(s.zf), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    VorleseKnopf(s.zf, s.titel)
+                }
+            }
+        }
+        TextButton(onClick = { loeschen = true }) {
+            Text(if (buch) "🗑 Buch löschen (mit allen Seiten)" else "🗑 Ausgabe löschen", color = MaterialTheme.colorScheme.error)
+        }
+        Spacer(Modifier.height(untenFrei()))
+    }
+    if (umbenennen) {
+        var t by remember { mutableStateOf(b.titel) }
+        var a by remember { mutableStateOf(b.autor) }
+        AlertDialog(
+            onDismissRequest = { umbenennen = false },
+            title = { Text(if (buch) "Buch" else "Ausgabe") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.OutlinedTextField(t, { t = it }, label = { Text("Titel") }, singleLine = true)
+                    if (buch) androidx.compose.material3.OutlinedTextField(a, { a = it }, label = { Text("Autor") }, singleLine = true)
+                }
+            },
+            confirmButton = { TextButton(onClick = { db.sammlungSetzen(id, t.trim().ifBlank { b.titel }, a.trim()); umbenennen = false }) { Text("Speichern") } },
+            dismissButton = { TextButton(onClick = { umbenennen = false }) { Text("Abbrechen") } }
+        )
+    }
+    if (loeschen) {
+        AlertDialog(
+            onDismissRequest = { loeschen = false },
+            title = { Text("Wirklich löschen?") },
+            text = { Text("„${b.titel}“ und alle ${teile.size} gescannten Seiten werden gelöscht.") },
+            confirmButton = { TextButton(onClick = { loeschen = false; db.sammlungLoeschen(id); onBack() }) { Text("Löschen", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { loeschen = false }) { Text("Abbrechen") } }
         )
     }
 }
