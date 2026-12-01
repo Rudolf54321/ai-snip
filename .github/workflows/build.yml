@@ -47,7 +47,9 @@ jobs:
           V=$(cat aisnip/VERSION)
           N=${{ github.run_number }}
           cp aisnip/app/build/outputs/apk/release/app-release.apk "AI-Snip-$V.apk"
-          if [ -f aisnip/NEUES.md ]; then cp aisnip/NEUES.md notes.md; else echo "AI Snip $V" > notes.md; fi
+          : > notes.md
+          if [ -f aisnip/INSTALLIEREN.md ]; then cat aisnip/INSTALLIEREN.md >> notes.md; fi
+          if [ -f aisnip/NEUES.md ]; then cat aisnip/NEUES.md >> notes.md; else echo "AI Snip $V" >> notes.md; fi
           printf '\n\nDatei AI-Snip-%s.apk herunterladen und installieren.\n' "$V" >> notes.md
           gh release create "v$V.$N" "AI-Snip-$V.apk" \
             --title "AI Snip $V (Build $N)" \
