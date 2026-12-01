@@ -13750,7 +13750,7 @@ fun ArtikelAnsicht(
     val istScan = url?.startsWith("scan:") == true
     var ersteScanRunde by remember(url) { mutableStateOf(istScan) }
     // Übersetzte Fotos: keine Neu-Zusammenfassung über Kurz/Mittel/Ausführlich (das wäre keine Übersetzung mehr)
-    val scanTyp = remember(url) { if (istScan) url?.removePrefix("scan:")?.toLongOrNull()?.let { Db.get(ctx).scan(it)?.typ } else null }
+    val scanTyp = remember(url) { if (istScan) url?.removePrefix("scan:")?.toLongOrNull()?.let { Db.get(App.ctx).scan(it)?.typ } else null }
     var textUebersetzen by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
