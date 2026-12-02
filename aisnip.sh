@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.10 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.11 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,17 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.11 – Einfacher einstellen, WhatsApp-Bilder, Datum auf jeder Karte
+
+- 🔎 **„Was möchtest du tun?“** oben in Einstellungen und Hilfe: eigene Worte oder 🎤 sprechen → sofort passende Optionen, sonst fragt die KI. „➜ Hinbringen“ springt direkt hin und lässt die Option aufleuchten.
+- 🗂 **Einstellungen aufgeräumt:** Karten zugeklappt mit Stand in einer Zeile (⚠ orange = fehlt noch etwas), immer nur eine offen, Seltenes unter „⚙ Für Fortgeschrittene“.
+- 📷 **WhatsApp-Bilder im Chat:** WhatsApp-Ordner einmal freigeben (Assistent oder Einstellungen → Apps & Chats) – Fotos werden über die Uhrzeit zugeordnet, auch ältere und in voller Qualität. Aufbewahrung 30 Tage / 300 MB.
+- 🤖 **Sende-Helfer im Assistenten:** Knopf öffnet direkt den Eintrag, ✅ sobald aktiv, Hilfe bei grauem Schalter.
+- ✓ **„Auch im Messenger als gelesen“** ist jetzt standardmäßig an.
+- 📲 **Apps & Chats:** eigene Liste „Mitgelesene Apps“ mit Symbolen, Chats zum Ausschließen aufklappbar.
+- 🕘 **Datum über jedem Titel** – in allen Reitern, verständlich („Heute, 07:12 · vor 2 Std.“), frisch hervorgehoben.
+- ✨ **Neue Artikel:** goldener ⤒-Knopf mit Zahl, neue Karten tragen kurz „NEU“. Alte Sprung-Tasten (Chats, Feed, Hilfe) entfernt.
+
 ## Neu in AI Snip 3.10 – Übersetzer-Karten, Sprung-Knöpfe, besserer Zuschnitt
 
 - ✂ **Zuschnitt erkennt das Papier:** Ecken sitzen auf den echten Papierkanten; fremder Text daneben (Briefe, zweites Heft, quer stehende Schrift) zählt nicht mehr.
@@ -197,7 +208,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.10
+3.11
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -941,6 +952,24 @@ object Ai {
                 "sag das ehrlich und nenne den nächstbesten Weg (z. B. Entwickler-Bereich → Bericht kopieren).\n\n=== Hilfetext ===\n$hilfe",
             frage
         )
+    }
+
+    /**
+     * „Was möchtest du tun?“: Antwort in 1–2 einfachen Sätzen + passendes Ziel aus der Liste (Einstellung/Seite).
+     */
+    suspend fun wasTun(frage: String): WasTunAntwort = withContext(Dispatchers.IO) {
+        val r = anfrage(
+            "Du hilfst Einsteigern in der Android-App „AI Snip“. Der Nutzer beschreibt in eigenen Worten, was er tun möchte " +
+                "oder was nicht klappt. Antworte auf ${Einst.sprache} in 1–2 kurzen, einfachen Sätzen (was er dort tun muss). " +
+                "Wähle aus der Ziel-Liste das passendste Ziel und schreibe es in die LETZTE Zeile genau so: ZIEL: <id> " +
+                "(oder ZIEL: - wenn nichts passt). Erfinde keine Ziele.\n\n=== Ziele ===\n${Ziele.alsText()}\n\n=== Hilfetext ===\n${hilfeAlsText()}",
+            frage
+        )
+        val zeilen = r.text.trim().lines()
+        val zielZeile = zeilen.lastOrNull { it.trim().startsWith("ZIEL:", ignoreCase = true) }
+        val id = zielZeile?.substringAfter(':')?.trim()?.trim('`', '*', '.', ' ') ?: "-"
+        val text = zeilen.filter { it != zielZeile }.joinToString("\n").trim()
+        WasTunAntwort(text, Ziele.nach(id))
     }
 
     private fun anfrage(system: String, user: String, bilder: List<ByteArray> = emptyList()): Ergebnis =
@@ -2186,6 +2215,7 @@ class App : Application() {
             standard?.uncaughtException(t, e)
         }
         Offline.nachholen()
+        WaOrdner.spaeter(this, sofort = true)
         // 2.6: doppelte „(9 Nachrichten)“-Chats zusammenführen, gelesene Chats aufräumen
         Thread {
             ChatPflege.bereinigen(this)
@@ -2839,6 +2869,19 @@ private fun SchrittChats() {
                 ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
             }) { Text("App-Info öffnen") }
         }
+    }
+    // Antworten direkt in WhatsApp & Co. einsetzen bzw. senden (Bedienungshilfe)
+    Karte("🤖 Antworten direkt senden") {
+        val messenger = remember(Live.rev) {
+            Db.get(ctx).apps().filter { it.pkg in Bekannt.MESSENGER || it.pkg == "com.google.android.apps.messaging" }
+        }
+        SendeHelferInhalt(messenger)
+        Text("Optional – geht auch später unter Einstellungen → Apps & Chats.", style = MaterialTheme.typography.bodySmall)
+    }
+    // Fotos aus WhatsApp im Chat anzeigen (Ordner-Freigabe)
+    Karte("📷 WhatsApp-Bilder") {
+        WaBilderInhalt(einstellungen = false)
+        Text("Optional – Aufbewahrung und Speicher stellst du unter Einstellungen → Apps & Chats ein.", style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -3915,9 +3958,12 @@ import androidx.core.graphics.drawable.IconCompat
 import androidx.core.graphics.drawable.toBitmap
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlinx.coroutines.launch
 
 /** Speichert Bilder und Profilbilder aus Chat-Benachrichtigungen lokal (werden mit der Löschfrist entfernt). */
 object ChatBilder {
+
+    @Volatile private var gemeldet = false
 
     fun ordner(ctx: Context): File = File(ctx.filesDir, "chatbilder").apply { mkdirs() }
 
@@ -3943,8 +3989,13 @@ object ChatBilder {
         return try {
             val b = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return null
             speichern(ctx, b, name)
-        } catch (_: SecurityException) {
-            null // Viele Apps geben das Originalbild nicht frei – dann bleibt es beim Platzhalter
+        } catch (e: SecurityException) {
+            // Viele Apps geben das Originalbild nicht frei – dann bleibt es beim Platzhalter (bzw. Ordner-Freigabe)
+            if (!gemeldet) {
+                gemeldet = true
+                DevLog.log("E486", "Bild aus Benachrichtigung gesperrt (${uri.authority}) – WhatsApp-Ordner freigeben hilft", e)
+            }
+            null
         } catch (_: Exception) {
             null
         }
@@ -3978,11 +4029,34 @@ object ChatBilder {
     fun avatarAusIcon(ctx: Context, icon: Icon?, schluessel: String): String =
         avatar(ctx, icon?.let { IconCompat.createFromIcon(ctx, it) }, schluessel)
 
-    /** Entfernt Bilder, die älter als die Löschfrist sind. */
+    /**
+     * Aufräumen: Chat-Fotos nach [Einst.chatBildTage] (Standard 30 Tage) bzw. ab [Einst.chatBildMB] (Standard 300 MB, älteste zuerst),
+     * Profilbilder nach der Löschfrist der Chats.
+     */
     fun aufraeumen(ctx: Context) {
-        val grenze = System.currentTimeMillis() - Einst.loeschTage * 86_400_000L
-        ordner(ctx).listFiles()?.forEach { if (it.lastModified() < grenze) it.delete() }
+        val jetzt = System.currentTimeMillis()
+        val bildGrenze = jetzt - Einst.chatBildTage * 86_400_000L
+        val sonstGrenze = jetzt - maxOf(Einst.loeschTage, 1) * 86_400_000L
+        val alle = ordner(ctx).listFiles()?.toList() ?: return
+        val fotos = alle.filter { it.name.startsWith("b_") || it.name.startsWith("p_") || it.name.startsWith("wa_") }
+        alle.forEach { f ->
+            val grenze = if (f in fotos) bildGrenze else sonstGrenze
+            if (f.lastModified() < grenze) f.delete()
+        }
+        // Speichergrenze
+        var summe = fotos.filter { it.exists() }.sumOf { it.length() }
+        val max = Einst.chatBildMB * 1024L * 1024L
+        if (summe > max) fotos.filter { it.exists() }.sortedBy { it.lastModified() }.forEach { f ->
+            if (summe <= max) return@forEach
+            summe -= f.length()
+            f.delete()
+        }
     }
+
+    /** Belegter Speicher der Chat-Fotos in MB. */
+    fun belegtMB(ctx: Context): Int =
+        ((ordner(ctx).listFiles()?.filter { it.name.startsWith("b_") || it.name.startsWith("p_") || it.name.startsWith("wa_") }
+            ?.sumOf { it.length() } ?: 0L) / (1024 * 1024)).toInt()
 
     /** Für „Bilder an die KI senden“: verkleinertes JPEG als Bytes. */
     fun fuerKi(pfad: String): ByteArray? = try {
@@ -3993,6 +4067,145 @@ object ChatBilder {
             out.toByteArray()
         }
     } catch (_: Exception) {
+        null
+    }
+}
+
+/**
+ * Freigegebener WhatsApp-Bilderordner: ordnet Fotos über die Uhrzeit den Nachrichten „📷 Foto“ zu –
+ * auch rückwirkend und in voller Qualität (wenn WhatsApp das Bild selbst heruntergeladen hat).
+ */
+object WaOrdner {
+    private const val PKG = "com.whatsapp"
+
+    /** Startpunkt der Ordnerauswahl: WhatsApp Images */
+    fun startUri(): Uri = android.provider.DocumentsContract.buildDocumentUri(
+        "com.android.externalstorage.documents", "primary:Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images"
+    )
+
+    fun frei(): Boolean = Einst.waOrdner.isNotBlank()
+
+    private val bereich = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    private var auftrag: kotlinx.coroutines.Job? = null
+
+    /** Nach neuen WhatsApp-Nachrichten: WhatsApp lädt das Bild meist erst ein paar Sekunden später – dann zuordnen. */
+    fun spaeter(ctx: Context, sofort: Boolean = false) {
+        if (!frei()) return
+        auftrag?.cancel()
+        auftrag = bereich.launch {
+            for (warte in if (sofort) listOf(0L, 20_000L) else listOf(15_000L, 75_000L)) {
+                kotlinx.coroutines.delay(warte)
+                cacheZeit = 0L
+                try {
+                    nachholen(ctx.applicationContext)
+                } catch (e: Exception) {
+                    DevLog.log("E489", "WhatsApp-Bilder zuordnen fehlgeschlagen", e)
+                }
+            }
+        }
+    }
+
+    fun setzen(ctx: Context, uri: Uri) {
+        try {
+            ctx.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (e: Exception) {
+            DevLog.log("E487", "WhatsApp-Ordner: Freigabe nicht dauerhaft", e)
+        }
+        Einst.waOrdner = uri.toString()
+        cache = emptyList()
+    }
+
+    fun aufheben(ctx: Context) {
+        try {
+            ctx.contentResolver.releasePersistableUriPermission(Uri.parse(Einst.waOrdner), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) {
+        }
+        Einst.waOrdner = ""
+        cache = emptyList()
+    }
+
+    private class Datei(val uri: Uri, val name: String, val zeit: Long, val gesendet: Boolean)
+
+    @Volatile private var cache: List<Datei> = emptyList()
+    @Volatile private var cacheZeit = 0L
+
+    /** Bilder im Ordner (und im Unterordner „Sent“ = selbst gesendete). */
+    private fun dateien(ctx: Context): List<Datei> {
+        if (System.currentTimeMillis() - cacheZeit < 30_000 && cache.isNotEmpty()) return cache
+        val baum = Uri.parse(Einst.waOrdner.ifBlank { return emptyList() })
+        val out = mutableListOf<Datei>()
+        val cr = ctx.contentResolver
+        val spalten = arrayOf(
+            android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        fun lesen(docId: String, gesendet: Boolean, tiefe: Int) {
+            val kinder = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(baum, docId)
+            cr.query(kinder, spalten, null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getString(0) ?: continue
+                    val name = c.getString(1) ?: ""
+                    val mime = c.getString(3) ?: ""
+                    if (mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (tiefe == 0 && name.equals("Sent", true)) lesen(id, true, 1)
+                    } else if (mime.startsWith("image/")) {
+                        out += Datei(android.provider.DocumentsContract.buildDocumentUriUsingTree(baum, id), name, c.getLong(2), gesendet)
+                    }
+                }
+            }
+        }
+        try {
+            lesen(android.provider.DocumentsContract.getTreeDocumentId(baum), false, 0)
+        } catch (e: Exception) {
+            DevLog.log("E488", "WhatsApp-Ordner nicht lesbar (Freigabe weg?)", e)
+        }
+        cache = out
+        cacheZeit = System.currentTimeMillis()
+        return out
+    }
+
+    /**
+     * Fotos zuordnen: Nachrichten „📷 Foto“ ohne Bild der letzten [Einst.chatBildTage] Tage bekommen das Bild,
+     * dessen Speicherzeit am nächsten liegt (max. 5 Min.). Gibt die Zahl der neu zugeordneten Bilder zurück.
+     */
+    fun nachholen(ctx: Context): Int {
+        if (!frei()) return 0
+        val db = Db.get(ctx)
+        val offen = db.fotosOhneBild(PKG, System.currentTimeMillis() - Einst.chatBildTage * 86_400_000L)
+        if (offen.isEmpty()) return 0
+        val alle = dateien(ctx)
+        if (alle.isEmpty()) return 0
+        val ordner = ChatBilder.ordner(ctx)
+        val vergeben = ordner.list()?.filter { it.startsWith("wa_") }?.map { it.removePrefix("wa_").substringBeforeLast('.') }?.toMutableSet() ?: mutableSetOf()
+        var zahl = 0
+        for ((id, ts, ich) in offen) {
+            val kandidat = alle
+                .filter { it.name.substringBeforeLast('.') !in vergeben && kotlin.math.abs(it.zeit - ts) <= 5 * 60_000L }
+                .sortedWith(compareBy<Datei>({ it.gesendet != ich }, { kotlin.math.abs(it.zeit - ts) }))
+                .firstOrNull() ?: continue
+            val name = kandidat.name.substringBeforeLast('.')
+            val pfad = kopieren(ctx, kandidat.uri, "wa_$name") ?: continue
+            vergeben += name
+            db.setMsgBild(id, pfad)
+            zahl++
+        }
+        if (zahl > 0) Live.rev++
+        return zahl
+    }
+
+    private fun kopieren(ctx: Context, uri: Uri, name: String): String? = try {
+        val opt = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opt) }
+        var probe = 1
+        while (maxOf(opt.outWidth, opt.outHeight) / (probe * 2) >= 1600) probe *= 2
+        val b = ctx.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = probe })
+        }
+        b?.let { ChatBilder.speichern(ctx, it, name, 1600) }
+    } catch (e: Exception) {
+        DevLog.log("E489", "WhatsApp-Bild nicht kopierbar", e)
         null
     }
 }
@@ -4221,12 +4434,13 @@ object ChatPflege {
         }
     }
 
-    fun syncAn(pkg: String): Boolean = pkg in Einst.gelesenSync.split("|")
+    /** Standard: an – nur ausdrücklich ausgeschaltete Apps nicht. */
+    fun syncAn(pkg: String): Boolean = pkg !in Einst.gelesenSyncAus.split("|")
 
     fun setzeSync(pkg: String, an: Boolean) {
-        val l = Einst.gelesenSync.split("|").filter { it.isNotBlank() }.toMutableSet()
-        if (an) l += pkg else l -= pkg
-        Einst.gelesenSync = l.joinToString("|")
+        val l = Einst.gelesenSyncAus.split("|").filter { it.isNotBlank() }.toMutableSet()
+        if (an) l -= pkg else l += pkg
+        Einst.gelesenSyncAus = l.joinToString("|")
     }
 
     /**
@@ -4606,6 +4820,22 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         val id = ziel ?: return "warten"
         writableDatabase.execSQL("UPDATE msg SET bild = ? WHERE id = ?", arrayOf<Any>(pfad, id))
         return "ok"
+    }
+
+    /** Foto-Nachrichten ohne Bild seit [seit]: (id, Zeit, selbst gesendet) */
+    fun fotosOhneBild(pkg: String, seit: Long): List<Triple<Long, Long, Boolean>> {
+        val out = mutableListOf<Triple<Long, Long, Boolean>>()
+        readableDatabase.rawQuery(
+            "SELECT id, ts, text, sender FROM msg WHERE pkg = ? AND ts >= ? AND (bild IS NULL OR bild = '') ORDER BY ts DESC LIMIT 400",
+            arrayOf(pkg, seit.toString())
+        ).use { c ->
+            while (c.moveToNext()) if (FOTO_TEXT.containsMatchIn(c.getString(2) ?: "")) out += Triple(c.getLong(0), c.getLong(1), c.getString(3) == "Ich")
+        }
+        return out
+    }
+
+    fun setMsgBild(id: Long, pfad: String) {
+        writableDatabase.execSQL("UPDATE msg SET bild = ? WHERE id = ?", arrayOf<Any>(pfad, id))
     }
 
     /** Ist diese Nachricht schon gespeichert? (Spart erneutes Speichern von Bildern bei jeder WhatsApp-Aktualisierung.) */
@@ -5626,6 +5856,11 @@ object Einst {
     var zielSprache by StrP("ziel_sprache", "Deutsch")
     /** 3.10: zuletzt genutzte Übersetzungs-Sprachen („Englisch|Türkisch“) – stehen in der Auswahl oben. */
     var letzteSprachen by StrP("letzte_sprachen", "")
+    /** 3.11: freigegebener WhatsApp-Bilderordner (SAF-Baum-URI) – leer = nicht freigegeben */
+    var waOrdner by StrP("wa_ordner", "")
+    /** 3.11: Chat-Bilder aufbewahren (Tage) und Speichergrenze (MB) */
+    var chatBildTage by IntP("chat_bild_tage", 30)
+    var chatBildMB by IntP("chat_bild_mb", 300)
 
     // 2.7: Bezahlartikel nicht aufnehmen
     var ohneBezahl by BoolP("ohne_bezahl", false)
@@ -5642,6 +5877,8 @@ object Einst {
     var benachrichtigungWeg by BoolP("benachrichtigung_weg", true)
     /** Apps, in denen Aufklappen auch im Messenger „als gelesen“ markiert (Paketnamen, | getrennt). */
     var gelesenSync by StrP("gelesen_sync", "")
+    /** 3.11: „Auch im Messenger als gelesen“ ist Standard – hier stehen nur die ausgeschalteten Apps. */
+    var gelesenSyncAus by StrP("gelesen_sync_aus", "")
     var chatsBereinigt by StrP("chats_bereinigt", "")
 
     // 2.5: Themen-Filter
@@ -7988,6 +8225,7 @@ class Listener : NotificationListenerService() {
             }
         }
 
+        if (neu && pkg == "com.whatsapp") WaOrdner.spaeter(this)
         if (neu) {
             db.loescheAelter(System.currentTimeMillis() - Einst.loeschTage * 86_400_000L)
             ChatBilder.aufraeumen(this)
@@ -8346,7 +8584,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
             "aussehen" -> AussehenScreen(onBack = zurueck, scroll = sc("aussehen"))
             "entwickler" -> EntwicklerScreen(onBack = zurueck, scroll = sc("entwickler"))
             "ueber" -> UeberScreen(onBack = zurueck, scroll = sc("ueber"))
-            "hilfe" -> HilfeScreen(onBack = zurueck, scroll = sc("hilfe"))
+            "hilfe" -> HilfeScreen(onBack = zurueck, scroll = sc("hilfe"), oeffne = oeffne)
             "quellen" -> QuellenScreen(onBack = zurueck, scroll = sc("quellen"))
             "artikel" -> ArtikelAnsicht(url = artikelUrl, text = null, imFenster = false, onSchliessen = zurueck)
             "video" -> VideoAnsicht(seite = artikelUrl, onBack = zurueck, oeffneEinst = { oeffne("videoeinst") })
@@ -8401,7 +8639,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                         // ⤒ / ⤓ am rechten Rand – in jedem Reiter
                         val rand = Modifier.align(Alignment.CenterEnd)
                         when (tab) {
-                            "news" -> SprungKnoepfe(newsState, rand)
+                            "news" -> SprungKnoepfe(newsState, rand, neu = FeedNeu.ungesehen.size, onNeu = { FeedNeu.nachOben?.invoke() })
                             "gemerkt" -> SprungKnoepfe(gemerktState, rand)
                             "verlauf" -> SprungKnoepfe(verlaufState, rand)
                             "scans" -> SprungKnoepfe(scansState, rand)
@@ -9376,8 +9614,9 @@ fun PaketKarte(p: Paket, nr: Int, offen: Boolean, umschalten: () -> Unit, zeigeA
                 modifier = Modifier.fillMaxWidth().clickable { umschalten() }
             ) {
                 Column(Modifier.weight(1f)) {
+                    DatumZeile(p.ts)
                     Text("📚 Überblick $nr", style = titelStil(), fontWeight = FontWeight.Bold)
-                    Text("${DATUM.format(Date(p.ts))} · ${p.artikel.size} Artikel", style = MaterialTheme.typography.labelMedium)
+                    Text("${p.artikel.size} Artikel", style = MaterialTheme.typography.labelMedium)
                 }
                 Klappknopf(offen)
             }
@@ -12876,6 +13115,280 @@ fun StilVorschau() {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Suche.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Suche.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+
+/** Ein Ziel der Suche „Was möchtest du tun?“: Einstellungs-Karte, Seite oder Android-Einstellung. */
+class SuchZiel(
+    val id: String,
+    val symbol: String,
+    val titel: String,
+    val worte: String,
+    /** Route der Seite (oeffne) – leer bei reinen Android-Zielen */
+    val route: String = "",
+    /** Titel der Klapp-Karte, die aufgeklappt und hervorgehoben wird */
+    val karte: String? = null,
+    /** Android-Einstellung direkt öffnen */
+    val android: ((Context) -> Unit)? = null
+)
+
+object Ziele {
+    val LISTE = listOf(
+        SuchZiel("anbieter", "🤖", "KI-Anbieter & API-Key", "ki anbieter api key schlüssel gemini openai chatgpt groq claude cerebras modell kostenlos einrichten", "einstellungen", "KI-Anbieter"),
+        SuchZiel("zusammenfassung", "📝", "Zusammenfassung (Länge, Stil)", "zusammenfassung länge stil kurz mittel lang ausführlich", "einstellungen", "Zusammenfassung"),
+        SuchZiel("vorlesen", "🔊", "Vorlesen (Stimme, Tempo)", "vorlesen stimme tempo schneller langsamer geschwindigkeit sprechen aussprache", "einstellungen", "Vorlesen"),
+        SuchZiel("kistimme", "🎙", "KI-Stimme (natürlicher klingen)", "ki stimme natürlich menschlich realistisch roboter klingt", "einstellungen", "🎙 KI-Stimme"),
+        SuchZiel("fotos", "📷", "Artikelfotos & Datenverbrauch", "fotos bilder artikel collage galerie wlan mobil daten verbrauch", "einstellungen", "📷 Artikelfotos (Collage & Galerie)"),
+        SuchZiel("briefing", "☀️", "Morgen-Briefing", "morgen briefing wecker früh morgens nachrichten zusammenfassung uhrzeit", "einstellungen", "☀️ Morgen-Briefing"),
+        SuchZiel("video", "🎬", "Video-Player & Qualität", "video player qualität auflösung ruckelt hd", "einstellungen", "🎬 Video-Player"),
+        SuchZiel("sicherung", "💾", "Sichern & Wiederherstellen", "sichern sicherung backup wiederherstellen neues handy übertragen", "einstellungen", "Sichern & Wiederherstellen"),
+        SuchZiel("sperre", "🔒", "App-Sperre (Fingerabdruck)", "sperre sperren pin fingerabdruck schutz privat", "einstellungen", "Sicherheit"),
+        SuchZiel("ausweich", "🔁", "Ausweich-Anbieter bei Limit", "ausweich limit erreicht störung anderer anbieter wechseln", "einstellungen", "Ausweich-Anbieter"),
+        SuchZiel("kosten", "💶", "Kostenlimit", "kosten limit geld preis euro dollar monat", "einstellungen", "Kostenlimit"),
+        SuchZiel("speicher", "🗄", "Speicher & Löschfristen", "speicher löschen aufräumen platz frist tage", "einstellungen", "Speicher"),
+        SuchZiel("sendehelfer", "🤖", "Antworten direkt senden (Sende-Helfer)", "antworten senden direkt einfügen whatsapp bedienungshilfe sende helfer automatisch", "apps", "🤖 Sende-Helfer"),
+        SuchZiel("gelesen", "✓", "Im Messenger als gelesen markieren", "gelesen blaue haken lesebestätigung markieren", "apps", "✓ Auch im Messenger als gelesen"),
+        SuchZiel("wabilder", "📷", "WhatsApp-Bilder im Chat anzeigen", "whatsapp bilder fotos chat anzeigen ordner freigeben foto fehlt", "apps", "📷 WhatsApp-Bilder"),
+        SuchZiel("apps", "📲", "Welche Apps & Chats mitgelesen werden", "apps chats ausschließen mitlesen sammeln app ausschalten", "apps"),
+        SuchZiel("farbe", "🎨", "Farben & Design", "farbe design dunkel hell thema aussehen stil", "aussehen", "🎨 Farbstil"),
+        SuchZiel("hintergrund", "🌌", "Hintergrund", "hintergrund bild sterne kreise animation", "aussehen", "Hintergrund"),
+        SuchZiel("schrift", "🔠", "Schrift & Schriftgröße", "schrift größe groß klein lesen schriftart", "aussehen"),
+        SuchZiel("quellen", "📰", "News-Quellen & Filter", "news quellen feed hinzufügen abo seite zeitung region filter", "quellen"),
+        SuchZiel("profile", "👤", "Profile (eigene Anweisungen)", "profil anweisung prompt eigene regeln", "profile"),
+        SuchZiel("uebersetzer", "🌍", "Übersetzer", "übersetzen übersetzer sprache handschrift foto", "uebersetzer"),
+        SuchZiel("updates", "⬆️", "Updates", "update aktualisieren neue version", "ueber", "Updates"),
+        SuchZiel("fehler", "🐞", "Fehlerbericht & Entwickler-Bereich", "fehler bericht absturz log problem melden", "entwickler"),
+        SuchZiel("hilfe", "❓", "Hilfe & Anleitung", "hilfe anleitung erklärung wie", "hilfe"),
+        SuchZiel(
+            "zugriff", "🔔", "Benachrichtigungs-Zugriff (Nachrichten kommen nicht an)",
+            "benachrichtigung zugriff kommen nicht an keine nachrichten chats leer sammeln",
+            android = { it.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        ),
+        SuchZiel("bedienungshilfe", "♿", "Bedienungshilfen (Sende-Helfer einschalten)", "bedienungshilfe barrierefreiheit einschalten", android = { sendeHelferOeffnen(it) }),
+        SuchZiel("playprotect", "🛡", "Play Protect (Installation blockiert)", "play protect blockiert installieren update installation", android = { Schutz.playProtectOeffnen(it) }),
+        SuchZiel("installieren", "📥", "Updates installieren erlauben", "unbekannte apps installieren erlauben quelle", android = { Schutz.installErlauben(it) }),
+        SuchZiel("sprache", "🌐", "Sprache der App / Einrichtung neu starten", "sprache englisch türkisch russisch chinesisch einrichtung assistent neu starten wizard", android = { Einst.einrichtungFertig = false })
+    )
+
+    fun nach(id: String) = LISTE.firstOrNull { it.id == id }
+
+    /** Sofort-Suche ohne KI: zählt passende Wörter (auch Wortanfänge). */
+    fun suchen(frage: String): List<SuchZiel> {
+        val woerter = frage.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 }
+        if (woerter.isEmpty()) return emptyList()
+        return LISTE.map { z ->
+            val text = (z.titel + " " + z.worte).lowercase()
+            val alle = text.split(Regex("[^\\p{L}\\p{N}]+"))
+            z to woerter.sumOf { w ->
+                when {
+                    alle.any { it == w } -> 3
+                    alle.any { it.startsWith(w) || (w.length >= 5 && it.startsWith(w.take(5))) } -> 2
+                    text.contains(w) -> 1
+                    else -> 0
+                }.toInt()
+            }
+        }.filter { it.second >= 2 }.sortedByDescending { it.second }.map { it.first }
+    }
+
+    /** Liste für die KI */
+    fun alsText(): String = LISTE.joinToString("\n") { "${it.id}: ${it.titel} (${it.worte})" }
+
+    /** Zum Ziel: Android-Einstellung öffnen bzw. Seite öffnen, Karte aufklappen und aufleuchten lassen. */
+    fun hinbringen(ctx: Context, z: SuchZiel, oeffne: (String) -> Unit, hier: String) {
+        val a = z.android
+        if (a != null) {
+            try {
+                a(ctx)
+            } catch (e: Exception) {
+                DevLog.log("E130", "Ziel ${z.id} nicht zu öffnen", e)
+            }
+            return
+        }
+        Hinbringen.ziel = z.karte
+        if (z.route.isNotBlank() && z.route != hier) oeffne(z.route)
+    }
+}
+
+/** Antwort der KI auf „Was möchtest du tun?“: Text + passendes Ziel. */
+class WasTunAntwort(val text: String, val ziel: SuchZiel?)
+
+/** Häufige Fragen zum Antippen (ohne KI). */
+private val SCHNELL = listOf(
+    "Es kommen keine Nachrichten an" to "zugriff",
+    "Antworten direkt senden" to "sendehelfer",
+    "WhatsApp-Bilder anzeigen" to "wabilder",
+    "Sprache ändern" to "sprache",
+    "Update installieren" to "playprotect"
+)
+
+/**
+ * „🔎 Was möchtest du tun?“ – oben in Einstellungen und Hilfe.
+ * Sofort-Treffer beim Tippen (ohne KI); findet das nichts Klares, fragt die KI. „➜ Hinbringen“ springt direkt dorthin.
+ */
+@Composable
+fun WasTunSuche(oeffne: (String) -> Unit, hier: String) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val fokus = LocalFocusManager.current
+    var frage by remember { mutableStateOf("") }
+    var antwort by remember { mutableStateOf<WasTunAntwort?>(null) }
+    var laeuft by remember { mutableStateOf(false) }
+    var fehler by remember { mutableStateOf<String?>(null) }
+    val q = frage.trim()
+    val treffer = remember(q) { if (q.length < 3) emptyList() else Ziele.suchen(q).take(4) }
+    LaunchedEffect(q) {
+        antwort = null
+        fehler = null
+    }
+    fun kiFragen() {
+        if (laeuft || q.isEmpty()) return
+        fokus.clearFocus()
+        laeuft = true
+        fehler = null
+        scope.launch {
+            try {
+                antwort = Ai.wasTun(q)
+            } catch (e: Exception) {
+                fehler = fehlerText(e)
+            } finally {
+                laeuft = false
+            }
+        }
+    }
+    val sprache = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val t = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!t.isNullOrBlank()) {
+            frage = t
+            if (Ziele.suchen(t).isEmpty()) {
+                // gesprochen und nichts Eindeutiges → gleich die KI fragen
+                scope.launch {
+                    kotlinx.coroutines.delay(50)
+                    kiFragen()
+                }
+            }
+        }
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = frage,
+                onValueChange = { frage = it },
+                placeholder = { Text("🔎 Was möchtest du tun?") },
+                singleLine = true,
+                trailingIcon = {
+                    Row {
+                        if (frage.isNotEmpty()) IconButton(onClick = { frage = "" }) { Text("✕") }
+                        IconButton(onClick = {
+                            try {
+                                sprache.launch(
+                                    Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                        .putExtra(RecognizerIntent.EXTRA_PROMPT, "Was möchtest du tun?")
+                                )
+                            } catch (e: Exception) {
+                                fehler = "Spracheingabe ist auf diesem Handy nicht verfügbar."
+                            }
+                        }) { Text("🎤") }
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { if (treffer.isEmpty()) kiFragen() else fokus.clearFocus() }),
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (q.isEmpty()) {
+                Text("Zum Beispiel:", style = MaterialTheme.typography.labelMedium)
+                Umbruch {
+                    SCHNELL.forEach { (t, id) ->
+                        AssistChip(onClick = { Ziele.nach(id)?.let { Ziele.hinbringen(ctx, it, oeffne, hier) } }, label = { Text(t) })
+                    }
+                }
+            }
+            // Sofort-Treffer
+            treffer.forEach { z -> ZielZeile(z) { Ziele.hinbringen(ctx, z, oeffne, hier) } }
+            if (q.length >= 3 && antwort == null && !laeuft) {
+                TextButton(onClick = { kiFragen() }) {
+                    Text(if (treffer.isEmpty()) "🤖 KI fragen: „$q“" else "🤖 Nicht dabei? KI fragen", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (laeuft) Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(warteText("KI sucht die passende Stelle …"), style = MaterialTheme.typography.bodySmall)
+            }
+            fehler?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            antwort?.let { a ->
+                Formatiert(a.text)
+                a.ziel?.let { z ->
+                    FilledTonalButton(onClick = { Ziele.hinbringen(ctx, z, oeffne, hier) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("➜ Hinbringen: ${z.symbol} ${z.titel}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ZielZeile(z: SuchZiel, onKlick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onKlick() }.padding(vertical = 6.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(z.symbol, style = MaterialTheme.typography.titleMedium, modifier = Modifier.width(32.dp))
+        Text(z.titel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text("➜", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Theme.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Theme.kt' <<'AISNIP_EOF'
 @file:OptIn(ExperimentalMaterial3Api::class)
@@ -13011,6 +13524,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.LocalContentColor
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 
 val AKZENTE = listOf(
     0xFF6750A4, 0xFF1E88E5, 0xFF00897B, 0xFF43A047, 0xFFF4511E, 0xFFE53935, 0xFFD81B60, 0xFF546E7A
@@ -13291,7 +13806,9 @@ fun Seite(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                inhalt()
+                androidx.compose.runtime.CompositionLocalProvider(LocalKlappSeite provides titel) {
+                    inhalt()
+                }
                 Spacer(Modifier.height(untenFrei()))
             }
             SprungKnoepfe(scroll, Modifier.align(Alignment.CenterEnd))
@@ -13959,18 +14476,69 @@ fun SprungKnoepfe(
     scrollt: Boolean,
     hoch: suspend () -> Unit,
     runter: suspend () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Feed: Anzahl neuer Artikel oberhalb → ⤒ wird zum großen goldenen Knopf mit Zahl (bleibt stehen) */
+    neu: Int = 0,
+    onNeu: (() -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     var zeigen by remember { mutableStateOf(false) }
+    val gold = neu > 0 && kannHoch
     LaunchedEffect(scrollt) {
         if (scrollt) zeigen = true else {
             kotlinx.coroutines.delay(2_000)
             zeigen = false
         }
     }
-    Column(modifier.padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        listOf(true to (zeigen && lang && kannHoch), false to (zeigen && lang && kannRunter)).forEach { (nachOben, sichtbar) ->
+    Column(modifier.padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.End) {
+        // Goldener „neue Artikel“-Knopf: größer, mit Zahl, pulsiert beim Erscheinen einmal sanft
+        androidx.compose.animation.AnimatedVisibility(
+            visible = gold,
+            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(300)) +
+                androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(300), initialScale = 0.5f),
+            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300)) +
+                androidx.compose.animation.scaleOut(androidx.compose.animation.core.tween(300), targetScale = 0.6f)
+        ) {
+            val puls = remember { androidx.compose.animation.core.Animatable(1f) }
+            val leuchten = remember { androidx.compose.animation.core.Animatable(0f) }
+            LaunchedEffect(neu) {
+                launch { leuchten.animateTo(1f, androidx.compose.animation.core.tween(250)); leuchten.animateTo(0f, androidx.compose.animation.core.tween(900)) }
+                puls.animateTo(1.18f, androidx.compose.animation.core.tween(220))
+                puls.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.4f))
+            }
+            val goldFarbe = Color(0xFFFFC107)
+            Box(contentAlignment = Alignment.Center) {
+                // weiches Leuchten dahinter
+                Box(
+                    Modifier
+                        .size(76.dp)
+                        .graphicsLayer { alpha = leuchten.value * 0.6f; scaleX = 1f + leuchten.value * 0.25f; scaleY = scaleX }
+                        .clip(CircleShape)
+                        .background(goldFarbe.copy(alpha = 0.45f))
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = goldFarbe,
+                    contentColor = Color(0xFF3E2C00),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .graphicsLayer { scaleX = puls.value; scaleY = puls.value }
+                        .size(62.dp)
+                        .clip(CircleShape)
+                        .clickable { onNeu?.invoke() ?: scope.launch { hoch() } }
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "$neu neue Artikel – nach oben", modifier = Modifier.size(24.dp))
+                        Text(
+                            if (neu > 99) "99+" else "$neu",
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.offset(y = (-4).dp)
+                        )
+                    }
+                }
+            }
+        }
+        listOf(true to (!gold && zeigen && lang && kannHoch), false to (zeigen && lang && kannRunter)).forEach { (nachOben, sichtbar) ->
             androidx.compose.animation.AnimatedVisibility(
                 visible = sichtbar,
                 enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) +
@@ -14036,7 +14604,10 @@ fun SprungKnoepfe(s: androidx.compose.foundation.lazy.LazyListState, modifier: M
 }
 
 @Composable
-fun SprungKnoepfe(s: androidx.compose.foundation.lazy.grid.LazyGridState, modifier: Modifier = Modifier) {
+fun SprungKnoepfe(
+    s: androidx.compose.foundation.lazy.grid.LazyGridState, modifier: Modifier = Modifier,
+    neu: Int = 0, onNeu: (() -> Unit)? = null
+) {
     val info = s.layoutInfo
     SprungKnoepfe(
         kannHoch = s.canScrollBackward,
@@ -14049,8 +14620,165 @@ fun SprungKnoepfe(s: androidx.compose.foundation.lazy.grid.LazyGridState, modifi
             if (letzte - s.firstVisibleItemIndex > 15) s.scrollToItem(letzte) else s.animateScrollToItem(letzte)
             s.animateScrollBy(100_000f)
         },
+        modifier = modifier,
+        neu = neu,
+        onNeu = onNeu
+    )
+}
+
+/** Verständliches Datum: „Heute, 07:12 · vor 2 Std.“, „Gestern, 18:30“, „Mo., 01.12.“, „14.03.2025“. */
+fun datumText(ts: Long, jetzt: Long = System.currentTimeMillis()): String {
+    if (ts <= 0) return ""
+    val loc = java.util.Locale.GERMANY
+    val k = java.util.Calendar.getInstance()
+    val heute = java.util.Calendar.getInstance().apply { timeInMillis = jetzt }
+    k.timeInMillis = ts
+    fun tag(c: java.util.Calendar) = c.get(java.util.Calendar.YEAR) * 1000 + c.get(java.util.Calendar.DAY_OF_YEAR)
+    val uhr = java.text.SimpleDateFormat("HH:mm", loc).format(java.util.Date(ts))
+    val gestern = (heute.clone() as java.util.Calendar).apply { add(java.util.Calendar.DAY_OF_YEAR, -1) }
+    val alter = jetzt - ts
+    return when {
+        tag(k) == tag(heute) -> {
+            val vor = when {
+                alter < 60_000 -> " · gerade eben"
+                alter < 3_600_000 -> " · vor ${alter / 60_000} Min."
+                else -> " · vor ${alter / 3_600_000} Std."
+            }
+            "Heute, $uhr$vor"
+        }
+        tag(k) == tag(gestern) -> "Gestern, $uhr"
+        alter < 6L * 86_400_000 -> java.text.SimpleDateFormat("EE., dd.MM., HH:mm", loc).format(java.util.Date(ts)).replace("..", ".")
+        k.get(java.util.Calendar.YEAR) == heute.get(java.util.Calendar.YEAR) -> java.text.SimpleDateFormat("EE., dd.MM.", loc).format(java.util.Date(ts)).replace("..", ".")
+        else -> java.text.SimpleDateFormat("dd.MM.yyyy", loc).format(java.util.Date(ts))
+    }
+}
+
+/**
+ * Eigene Datumszeile direkt über dem Titel jeder Karte – man sieht sofort, von wann etwas ist.
+ * Frisch (< 3 Std.) in Akzentfarbe, heute normal, älter gedämpft.
+ */
+@Composable
+fun DatumZeile(ts: Long, modifier: Modifier = Modifier, vorne: String = "") {
+    if (ts <= 0) return
+    // jede Minute neu („vor 5 Min.“)
+    var jetzt by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(ts) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000)
+            jetzt = System.currentTimeMillis()
+        }
+    }
+    val alter = jetzt - ts
+    val farbe = when {
+        alter < 3 * 3_600_000L -> MaterialTheme.colorScheme.primary
+        datumText(ts, jetzt).startsWith("Heute") -> LocalContentColor.current.copy(alpha = 0.9f)
+        else -> LocalContentColor.current.copy(alpha = 0.55f)
+    }
+    Text(
+        vorne + "🕘 " + datumText(ts, jetzt),
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Bold,
+        color = farbe,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = modifier
     )
+}
+
+/** Welche Klapp-Karte je Seite offen ist (bleibt beim Zurückkommen erhalten) – immer nur eine pro Seite. */
+object KlappSpeicher {
+    val offen = androidx.compose.runtime.mutableStateMapOf<String, String>()
+}
+
+/** Seite, auf der eine Klapp-Karte liegt (setzt [Seite] automatisch). */
+val LocalKlappSeite = androidx.compose.runtime.staticCompositionLocalOf { "" }
+
+/** „➜ Hinbringen“ aus der Suche: Titel der Karte, die aufgeklappt, angesteuert und kurz hervorgehoben wird. */
+object Hinbringen {
+    var ziel by mutableStateOf<String?>(null)
+}
+
+/**
+ * Einklappbare Options-Karte: zugeklappt Titel + Stand in einer Zeile (Handlungsbedarf in Orange),
+ * antippen klappt weich auf; es ist immer nur eine Karte je Seite offen.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun KlappKarte(
+    titel: String,
+    zusammenfassung: String = "",
+    warnung: String? = null,
+    inhalt: @Composable ColumnScope.() -> Unit
+) {
+    val seite = LocalKlappSeite.current
+    val offen = KlappSpeicher.offen[seite] == titel
+    val bring = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    val leuchten = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Hinbringen.ziel) {
+        if (Hinbringen.ziel == titel) {
+            Hinbringen.ziel = null
+            KlappSpeicher.offen[seite] = titel
+            kotlinx.coroutines.delay(380)
+            bring.bringIntoView()
+            repeat(2) {
+                leuchten.animateTo(1f, androidx.compose.animation.core.tween(380))
+                leuchten.animateTo(0.15f, androidx.compose.animation.core.tween(520))
+            }
+            leuchten.animateTo(0f, androidx.compose.animation.core.tween(600))
+        }
+    }
+    val akzent = MaterialTheme.colorScheme.primary
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .bringIntoViewRequester(bring)
+            .then(
+                if (leuchten.value > 0.01f) Modifier.border(
+                    (3 * leuchten.value).dp.coerceAtLeast(1.dp), akzent.copy(alpha = leuchten.value), RoundedCornerShape(12.dp)
+                ) else Modifier
+            )
+    ) {
+        Column {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { if (offen) KlappSpeicher.offen.remove(seite) else KlappSpeicher.offen[seite] = titel }
+                    .padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(titel, style = MaterialTheme.typography.titleMedium)
+                    if (warnung != null) {
+                        Text("⚠ $warnung", style = MaterialTheme.typography.bodySmall, color = Color(0xFFFF9800), fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    } else if (zusammenfassung.isNotBlank() && !offen) {
+                        Text(zusammenfassung, style = MaterialTheme.typography.bodySmall, color = LocalContentColor.current.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                KlappPfeil(offen, MaterialTheme.colorScheme.onSurface)
+            }
+            Aufklappen(offen, abstand = 0.dp) {
+                Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    inhalt()
+                }
+            }
+        }
+    }
+}
+
+/** Zugeklappter Bereich „⚙ Für Fortgeschrittene“ – selten gebrauchte Optionen. */
+@Composable
+fun FortgeschrittenBereich(enthaelt: List<String> = emptyList(), inhalt: @Composable ColumnScope.() -> Unit) {
+    var offen by remember { mutableStateOf(false) }
+    // „➜ Hinbringen“ zu einer Karte hier drin: Bereich zuerst aufklappen
+    LaunchedEffect(Hinbringen.ziel) { if (Hinbringen.ziel in enthaelt) offen = true }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { offen = !offen }.padding(vertical = 10.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("⚙ Für Fortgeschrittene", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+        KlappPfeil(offen, MaterialTheme.colorScheme.primary)
+    }
+    Aufklappen(offen, abstand = 12.dp) { inhalt() }
 }
 AISNIP_EOF
 
@@ -14728,6 +15456,7 @@ fun UebKarte(e: UebEintrag, offen: Boolean, umschalten: () -> Unit) {
                     }
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    DatumZeile(e.ts)
                     Text(e.titel.ifBlank { "Übersetzung" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = if (offen) 3 else 1, overflow = TextOverflow.Ellipsis)
                     // Abzeichen: Ausgangssprache → alle übersetzten Sprachen
                     Text(
@@ -16055,6 +16784,17 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Switch
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.Card
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 
 @Composable
 fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: ScrollState = rememberScrollState()) {
@@ -16063,7 +16803,9 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: Sc
     val anzahl = remember(rev, Live.rev) { Db.get(ctx).anzahl() }
     var modellRev by remember { mutableIntStateOf(0) }
     Seite("Einstellungen", onBack, scroll) {
-        Karte("KI-Anbieter") {
+        // 🔎 Was möchtest du tun? – Sofort-Treffer, sonst KI; „➜ Hinbringen“ springt direkt zur Option
+        WasTunSuche(oeffne, "einstellungen")
+        KlappKarte("KI-Anbieter", zusammenfassung = Anbieterliste.get(Einst.anbieter).name + (if (Einst.bereit(Einst.anbieter)) " · ✅ Schlüssel da" else ""), warnung = if (!Einst.bereit(Einst.anbieter)) "Noch kein API-Key eingetragen" else null) {
             Chips(Anbieterliste.ALLE.map { it.id to it.name }, Einst.anbieter) { Einst.anbieter = it }
             val id = Einst.anbieter
             key(id) {
@@ -16093,9 +16835,8 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: Sc
             ModellWahl { modellRev++ }
         }
 
-        AusweichKarte()
 
-        Karte("Zusammenfassung") {
+        KlappKarte("Zusammenfassung") {
             Feld("Max. Nachrichten pro Zusammenfassung", Einst.maxNachrichten.toString(), KeyboardType.Number) { v ->
                 val n = v.toIntOrNull()
                 if (n != null) Einst.maxNachrichten = n.coerceIn(1, 2000)
@@ -16114,26 +16855,13 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: Sc
         VorleseKarte()
         KiStimmeKarte()
 
-        Karte("Kostenlimit") {
-            Schalter("Monatliches Kostenlimit", Einst.limitAn) { Einst.limitAn = it }
-            if (Einst.limitAn) {
-                Feld("Limit in $ pro Monat", Einst.limitBetrag.toString(), KeyboardType.Decimal) { v ->
-                    val f = v.replace(',', '.').toFloatOrNull()
-                    if (f != null) Einst.limitBetrag = f
-                }
-            }
-            Text(
-                "Ausgaben diesen Monat: ca. ${"%.4f".format(Einst.ausgabenAktuell())} $",
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
 
         Karte("Bilder im News-Feed") {
             Chips(listOf("immer" to "Immer", "wlan" to "Nur im WLAN", "aus" to "Aus"), Einst.bilder) { Einst.bilder = it }
             Text("„Nur im WLAN“ spart mobile Daten. Ohne Bild erscheint eine Themenkarte.", style = MaterialTheme.typography.bodySmall)
         }
 
-        Karte("📷 Artikelfotos (Collage & Galerie)") {
+        KlappKarte("📷 Artikelfotos (Collage & Galerie)") {
             var af by remember { mutableStateOf(Einst.artikelFotos) }
             Chips(listOf("immer" to "Immer", "wlan" to "Nur im WLAN", "aus" to "Aus"), af) { af = it; Einst.artikelFotos = it }
             Text(
@@ -16148,22 +16876,8 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: Sc
 
         SicherungKarte()
 
-        Karte("Speicher") {
-            Feld("Nachrichten löschen nach (Tagen)", Einst.loeschTage.toString(), KeyboardType.Number) { v ->
-                val n = v.toIntOrNull()
-                if (n != null) Einst.loeschTage = n.coerceIn(1, 365)
-            }
-            Text("Gespeicherte Nachrichten: $anzahl", style = MaterialTheme.typography.bodySmall)
-            Text("Gelesene Chats löschen", style = MaterialTheme.typography.labelLarge)
-            Chips(
-                listOf("0" to "Sofort", "1" to "Nach 1 h", "24" to "Nach 24 h", "72" to "Nach 3 Tagen", "-1" to "Nie"),
-                Einst.gelesenLoeschen.toString()
-            ) { Einst.gelesenLoeschen = it.toInt() }
-            Text("„Sofort“ = nach dem Zuklappen. Offene Chats und Profilbilder bleiben.", style = MaterialTheme.typography.bodySmall)
-            Schalter("Beim Öffnen die Android-Benachrichtigung entfernen", Einst.benachrichtigungWeg) { Einst.benachrichtigungWeg = it }
-        }
 
-        Karte("Sicherheit") {
+        KlappKarte("Sicherheit") {
             Schalter("App-Sperre (Fingerabdruck / PIN)", Einst.sperreAn) { an ->
                 Einst.sperreAn = an
                 if (android.os.Build.VERSION.SDK_INT >= 33) (ctx as? android.app.Activity)?.setRecentsScreenshotEnabled(!an)
@@ -16175,6 +16889,38 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: Sc
                     Einst.sperreZeit.toString()
                 ) { Einst.sperreZeit = it.toInt() }
                 Text("Bei aktiver Sperre zeigt die App-Übersicht keine Vorschau deiner Inhalte.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+
+        // Selten gebraucht: zugeklappt ganz unten
+        FortgeschrittenBereich(listOf("Ausweich-Anbieter", "Kostenlimit", "Speicher")) {
+            AusweichKarte()
+            KlappKarte("Kostenlimit") {
+                Schalter("Monatliches Kostenlimit", Einst.limitAn) { Einst.limitAn = it }
+                if (Einst.limitAn) {
+                    Feld("Limit in $ pro Monat", Einst.limitBetrag.toString(), KeyboardType.Decimal) { v ->
+                        val f = v.replace(',', '.').toFloatOrNull()
+                        if (f != null) Einst.limitBetrag = f
+                    }
+                }
+                Text(
+                    "Ausgaben diesen Monat: ca. ${"%.4f".format(Einst.ausgabenAktuell())} $",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            KlappKarte("Speicher") {
+                Feld("Nachrichten löschen nach (Tagen)", Einst.loeschTage.toString(), KeyboardType.Number) { v ->
+                    val n = v.toIntOrNull()
+                    if (n != null) Einst.loeschTage = n.coerceIn(1, 365)
+                }
+                Text("Gespeicherte Nachrichten: $anzahl", style = MaterialTheme.typography.bodySmall)
+                Text("Gelesene Chats löschen", style = MaterialTheme.typography.labelLarge)
+                Chips(
+                    listOf("0" to "Sofort", "1" to "Nach 1 h", "24" to "Nach 24 h", "72" to "Nach 3 Tagen", "-1" to "Nie"),
+                    Einst.gelesenLoeschen.toString()
+                ) { Einst.gelesenLoeschen = it.toInt() }
+                Text("„Sofort“ = nach dem Zuklappen. Offene Chats und Profilbilder bleiben.", style = MaterialTheme.typography.bodySmall)
+                Schalter("Beim Öffnen die Android-Benachrichtigung entfernen", Einst.benachrichtigungWeg) { Einst.benachrichtigungWeg = it }
             }
         }
 
@@ -16259,7 +17005,7 @@ fun KeyBereich(id: String) {
 @Composable
 fun AusweichKarte() {
     val liste = Einst.reihenfolge()
-    Karte("Ausweich-Anbieter") {
+    KlappKarte("Ausweich-Anbieter") {
         Schalter("Bei Limit oder Störung automatisch wechseln", Einst.ausweichAn) { Einst.ausweichAn = it }
         Text(
             "Ist der gewählte Anbieter überlastet, am Tageslimit oder nicht erreichbar, nimmt AI Snip den nächsten in dieser Reihenfolge. " +
@@ -16343,7 +17089,7 @@ fun ModellWahl(gewaehlt: () -> Unit = {}) {
 fun VorleseKarte() {
     val ctx = LocalContext.current
     var stimmen by remember { mutableStateOf<List<android.speech.tts.Voice>?>(null) }
-    Karte("Vorlesen") {
+    KlappKarte("Vorlesen", zusammenfassung = "Tempo " + tempoText(Einst.tempo) + (if (Einst.stimme.isNotBlank()) " · eigene Stimme" else "")) {
         Text("Tempo", style = MaterialTheme.typography.labelLarge)
         Chips(
             listOf("0.75" to "0,75×", "1.0" to "1×", "1.25" to "1,25×", "1.5" to "1,5×", "1.75" to "1,75×", "2.0" to "2×"),
@@ -16425,7 +17171,7 @@ fun KiStimmeKarte() {
     var probe by remember { mutableStateOf(false) }
     var meldung by remember { mutableStateOf<String?>(null) }
     var speicher by remember { mutableStateOf(KiStimme.speicherMb(ctx)) }
-    Karte("🎙 KI-Stimme") {
+    KlappKarte("🎙 KI-Stimme", zusammenfassung = if (Einst.kiStimme.isBlank()) "Aus – Handy-Stimme" else "An · " + Einst.kiStimmeName.ifBlank { Einst.kiStimme }) {
         Text(
             "Eine natürlich klingende Stimme über deinen API-Key. Fertige Audios werden gespeichert – nochmal vorlesen kostet nichts. " +
                 "Ohne Key oder bei einem Fehler liest automatisch die Handy-Stimme.",
@@ -16514,7 +17260,7 @@ fun SicherungKarte() {
             }
         }
     }
-    Karte("Sichern & Wiederherstellen") {
+    KlappKarte("Sichern & Wiederherstellen", zusammenfassung = if (Einst.letzteSicherung > 0) "Zuletzt " + datumText(Einst.letzteSicherung) else "Noch nie gesichert") {
         Text(
             "Profile, Quellen, Filter und Einstellungen – ohne API-Keys und Nachrichten. " +
                 "Ideal für Handywechsel oder um Freunden deine Quellen zu schicken.",
@@ -16568,7 +17314,7 @@ fun BriefingKarte(oeffne: (String) -> Unit) {
     val ctx = LocalContext.current
     var zeit by remember { mutableStateOf(Einst.briefingZeit) }
     val erlaubnis = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    Karte("☀️ Morgen-Briefing") {
+    KlappKarte("☀️ Morgen-Briefing") {
         Text(
             "Zur gewählten Uhrzeit: die 5 wichtigsten Themen aus Feed und Regionen plus was in deinen Chats passiert ist – als Benachrichtigung, auch zum Vorlesen.",
             style = MaterialTheme.typography.bodySmall
@@ -16733,45 +17479,21 @@ fun AppsScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState()) 
     val excl = remember(rev) { Einst.ausgeschlossen() }
     Seite("Apps & Chats", onBack, scroll) {
         Text(
-            "Apps erscheinen hier, sobald sie eine Benachrichtigung geschickt haben. Nur eingeschaltete Apps werden gesammelt. " +
-                "Ausgeschlossene Chats werden nicht gespeichert, vorhandene Nachrichten daraus gelöscht.",
+            "Hier stellst du ein, was AI Snip mit deinen Chats tun darf. Apps erscheinen unten, sobald sie eine Benachrichtigung geschickt haben.",
             style = MaterialTheme.typography.bodySmall
         )
-        if (apps.isEmpty()) Karte { Text("Noch keine Apps erkannt.") }
-        // Sende-Helfer (Bedienungshilfe): Antworten automatisch einsetzen bzw. senden – pro App
-        val helferAn = remember(rev) { SendeHelfer.aktiv(ctx) }
+        val helferAn = sendeHelferLive()
         val messenger = apps.filter { it.pkg in Bekannt.MESSENGER || it.pkg == "com.google.android.apps.messaging" }
+        // Sende-Helfer (Bedienungshilfe): Antworten automatisch einsetzen bzw. senden – pro App
+        KlappKarte(
+            "🤖 Sende-Helfer",
+            zusammenfassung = "✅ aktiv – Antworten werden eingesetzt",
+            warnung = if (!helferAn) "Aus – Antworten aus AI Snip werden nicht eingesetzt" else null
+        ) { SendeHelferInhalt(messenger) }
+        // Aufklappen in AI Snip = auch im Messenger gelesen (blaue Haken) – Standard: an
         if (messenger.isNotEmpty()) {
-            Karte("🤖 Sende-Helfer") {
-                Text(
-                    "Setzt deine Antwort aus AI Snip im Messenger ins Eingabefeld – auf Wunsch drückt er auch Senden. " +
-                        "Greift nur, wenn eine direkte Antwort (↩) nicht möglich ist.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                if (!helferAn) {
-                    Text(
-                        "Dafür einmal in Android einschalten: Bedienungshilfen → Installierte Apps → „AI Snip Sende-Helfer“. " +
-                            "Android warnt dabei, weil solche Helfer Bildschirminhalte lesen dürfen – AI Snip nutzt das nur direkt nach deinem Tipp auf Senden.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error
-                    )
-                    OutlinedButton(onClick = {
-                        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    }) { Text("Bedienungshilfen öffnen") }
-                } else {
-                    Text("✅ Sende-Helfer ist eingeschaltet.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-                }
-                messenger.forEach { a ->
-                    Text(a.label, style = MaterialTheme.typography.labelLarge)
-                    Chips(
-                        listOf("aus" to "Aus", "einfuegen" to "Nur einfügen", "senden" to "Einfügen & senden"),
-                        SendeHelfer.stufe(a.pkg)
-                    ) { SendeHelfer.setzeStufe(a.pkg, it) }
-                }
-            }
-        }
-        // Aufklappen in AI Snip = auch im Messenger gelesen (blaue Haken)
-        if (messenger.isNotEmpty()) {
-            Karte("✓ Auch im Messenger als gelesen") {
+            val an = messenger.count { ChatPflege.syncAn(it.pkg) }
+            KlappKarte("✓ Auch im Messenger als gelesen", zusammenfassung = "$an von ${messenger.size} Messengern an") {
                 Text(
                     "Klappst du einen Chat in AI Snip auf, gilt er auch in der App als gelesen – der Absender sieht dann die Lesebestätigung (blaue Haken). " +
                         "Klappt nur, solange die Benachrichtigung noch da ist.",
@@ -16782,29 +17504,235 @@ fun AppsScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState()) 
                 }
             }
         }
-        apps.forEach { a ->
-            Karte {
-                Schalter(a.label, a.enabled) { db.setAppEnabled(a.pkg, it) }
-                if (a.enabled) {
-                    val chats = remember(rev, a.pkg) {
-                        (db.chats(a.pkg) + excl.filter { it.startsWith("${a.pkg}|") }.map { it.substringAfter('|') })
-                            .distinct().sorted()
-                    }
-                    if (chats.isNotEmpty()) Text("Chat ausschließen:", style = MaterialTheme.typography.labelLarge)
-                    chats.forEach { chat ->
-                        val k = "${a.pkg}|$chat"
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = k in excl, onCheckedChange = { aus ->
-                                Einst.setAusgeschlossen(k, aus)
-                                if (aus) db.loescheChat(a.pkg, chat)
-                                Live.rev++
-                            })
-                            Text(chat)
-                        }
-                    }
+        // WhatsApp-Bilder: Ordner freigeben, Aufbewahrung
+        KlappKarte(
+            "📷 WhatsApp-Bilder",
+            zusammenfassung = if (WaOrdner.frei()) "✅ Ordner freigegeben · ${Einst.chatBildTage} Tage · bis ${Einst.chatBildMB} MB" else "Nur Vorschaubilder – Ordner nicht freigegeben"
+        ) { WaBilderInhalt(einstellungen = true) }
+
+        // Welche Apps mitgelesen werden
+        Text("📲 Mitgelesene Apps", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
+        Text("Nur eingeschaltete Apps werden gesammelt. „Chats ▾“ zeigt die Chats zum Ausschließen – ausgeschlossene werden nicht gespeichert.", style = MaterialTheme.typography.bodySmall)
+        if (apps.isEmpty()) Karte { Text("Noch keine Apps erkannt.") }
+        else Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(vertical = 4.dp)) {
+                apps.forEachIndexed { i, a ->
+                    if (i > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    AppZeile(a, excl, rev)
                 }
             }
         }
+    }
+}
+
+/** Eine mitgelesene App: Symbol, Name, Schalter – und aufklappbar die Chats zum Ausschließen. */
+@Composable
+private fun AppZeile(a: AppEintrag, excl: Set<String>, rev: Int) {
+    val ctx = LocalContext.current
+    val db = Db.get(ctx)
+    var chatsOffen by remember { mutableStateOf(false) }
+    val symbol = remember(a.pkg) {
+        try {
+            ctx.packageManager.getApplicationIcon(a.pkg).let { d ->
+                val b = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
+                val c = android.graphics.Canvas(b)
+                d.setBounds(0, 0, 96, 96)
+                d.draw(c)
+                b.asImageBitmap()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (symbol != null) androidx.compose.foundation.Image(symbol, null, Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)))
+            else Box(Modifier.size(30.dp))
+            Spacer(Modifier.width(12.dp))
+            Text(a.label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (a.enabled) TextButton(onClick = { chatsOffen = !chatsOffen }) { Text(if (chatsOffen) "Chats ▴" else "Chats ▾") }
+            Switch(checked = a.enabled, onCheckedChange = { db.setAppEnabled(a.pkg, it) })
+        }
+        Aufklappen(a.enabled && chatsOffen) {
+            val chats = remember(rev, a.pkg) {
+                (db.chats(a.pkg) + excl.filter { it.startsWith("${a.pkg}|") }.map { it.substringAfter('|') }).distinct().sorted()
+            }
+            if (chats.isEmpty()) Text("Noch keine Chats.", style = MaterialTheme.typography.bodySmall)
+            else Text("Chat ausschließen:", style = MaterialTheme.typography.labelLarge)
+            chats.forEach { chat ->
+                val k = "${a.pkg}|$chat"
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = k in excl, onCheckedChange = { aus ->
+                        Einst.setAusgeschlossen(k, aus)
+                        if (aus) db.loescheChat(a.pkg, chat)
+                        Live.rev++
+                    })
+                    Text(chat)
+                }
+            }
+        }
+    }
+}
+
+/** Ist der Sende-Helfer an? (prüft jede Sekunde – nach der Rückkehr aus den Android-Einstellungen sofort aktuell) */
+@Composable
+fun sendeHelferLive(): Boolean {
+    val ctx = LocalContext.current
+    var an by remember { mutableStateOf(SendeHelfer.aktiv(ctx)) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            an = SendeHelfer.aktiv(ctx)
+            kotlinx.coroutines.delay(1_000)
+        }
+    }
+    return an
+}
+
+/** Öffnet möglichst direkt den Eintrag „AI Snip Sende-Helfer“ in den Bedienungshilfen. */
+fun sendeHelferOeffnen(ctx: android.content.Context) {
+    val comp = android.content.ComponentName(ctx, SendeHelfer::class.java).flattenToString()
+    try {
+        ctx.startActivity(
+            android.content.Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
+                .putExtra(android.content.Intent.EXTRA_COMPONENT_NAME, comp)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        return
+    } catch (_: Exception) {
+    }
+    try {
+        val args = android.os.Bundle().apply { putString(":settings:fragment_args_key", comp) }
+        ctx.startActivity(
+            android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .putExtra(":settings:fragment_args_key", comp)
+                .putExtra(":settings:show_fragment_args", args)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    } catch (e: Exception) {
+        DevLog.log("E129", "Bedienungshilfen nicht zu öffnen", e)
+    }
+}
+
+/** Inhalt „Sende-Helfer“ – in den Einstellungen und im Einrichtungs-Assistenten. */
+@Composable
+fun SendeHelferInhalt(messenger: List<AppEintrag>) {
+    val ctx = LocalContext.current
+    val an = sendeHelferLive()
+    Text(
+        "Setzt deine Antwort aus AI Snip im Messenger ins Eingabefeld – auf Wunsch drückt er auch Senden. " +
+            "Greift nur, wenn eine direkte Antwort (↩) nicht möglich ist.",
+        style = MaterialTheme.typography.bodySmall
+    )
+    if (an) {
+        Text("✅ Sende-Helfer ist eingeschaltet.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+    } else {
+        Button(onClick = { sendeHelferOeffnen(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("🤖 Sende-Helfer einschalten") }
+        Text(
+            "Dort „AI Snip Sende-Helfer“ einschalten. Android warnt dabei, weil solche Helfer Bildschirminhalte lesen dürfen – " +
+                "AI Snip nutzt das nur direkt nach deinem Tipp auf Senden.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Schalter grau („Eingeschränkte Einstellung“)?", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Text("1. „App-Info öffnen“ antippen  2. Oben rechts ⋮  3. „Eingeschränkte Einstellungen zulassen“  4. Zurück und erneut einschalten", style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = {
+                    ctx.startActivity(
+                        android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${ctx.packageName}"))
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }) { Text("App-Info öffnen") }
+            }
+        }
+    }
+    val liste = messenger.ifEmpty {
+        // Noch nichts erkannt (z. B. im Assistenten): WhatsApp vorbelegen
+        listOf(AppEintrag("com.whatsapp", "WhatsApp", true))
+    }
+    liste.forEach { a ->
+        Text(a.label, style = MaterialTheme.typography.labelLarge)
+        var stufe by remember(a.pkg) { mutableStateOf(SendeHelfer.stufe(a.pkg)) }
+        Chips(
+            listOf("aus" to "Aus", "einfuegen" to "Nur einfügen", "senden" to "Einfügen & senden"),
+            stufe
+        ) {
+            SendeHelfer.setzeStufe(a.pkg, it)
+            stufe = it
+        }
+    }
+}
+
+/** Inhalt „WhatsApp-Bilder“ – Ordner freigeben (Assistent und Einstellungen), Aufbewahrung nur in den Einstellungen. */
+@Composable
+fun WaBilderInhalt(einstellungen: Boolean) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var frei by remember { mutableStateOf(WaOrdner.frei()) }
+    var info by remember { mutableStateOf<String?>(null) }
+    var laeuft by remember { mutableStateOf(false) }
+    fun zuordnen() {
+        laeuft = true
+        scope.launch {
+            val n = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    WaOrdner.nachholen(ctx)
+                } catch (e: Exception) {
+                    DevLog.log("E489", "WhatsApp-Bilder zuordnen fehlgeschlagen", e)
+                    0
+                }
+            }
+            info = if (n > 0) "✓ $n Bild" + (if (n == 1) "" else "er") + " den Nachrichten zugeordnet" else "✓ Alles aktuell – neue Bilder erscheinen automatisch"
+            laeuft = false
+        }
+    }
+    val waehler = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            WaOrdner.setzen(ctx, uri)
+            frei = true
+            zuordnen()
+        }
+    }
+    Text(
+        "Damit Fotos aus WhatsApp im Chat erscheinen – auch ältere und in voller Qualität. AI Snip liest dort nur die Bilder und ordnet sie über die Uhrzeit zu. " +
+            "Ohne Freigabe gibt es nur die Vorschaubilder aus der Benachrichtigung.",
+        style = MaterialTheme.typography.bodySmall
+    )
+    if (frei) {
+        Text("✅ WhatsApp-Bilderordner ist freigegeben", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { zuordnen() }, enabled = !laeuft) { Text(if (laeuft) "⏳ Sucht …" else "🔄 Jetzt zuordnen") }
+            TextButton(onClick = { WaOrdner.aufheben(ctx); frei = false; info = null }) { Text("Freigabe aufheben") }
+        }
+    } else {
+        Button(onClick = {
+            try {
+                waehler.launch(WaOrdner.startUri())
+            } catch (e: Exception) {
+                DevLog.log("E487", "Ordnerauswahl nicht verfügbar", e)
+            }
+        }, modifier = Modifier.fillMaxWidth()) { Text("📂 WhatsApp-Ordner freigeben") }
+        Text("Im Fenster einfach unten „Diesen Ordner verwenden“ und dann „Zulassen“ tippen.", style = MaterialTheme.typography.bodySmall)
+    }
+    info?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+    if (einstellungen) {
+        Text("Fotos aufbewahren", style = MaterialTheme.typography.labelLarge)
+        var tage by remember { mutableStateOf(Einst.chatBildTage.toString()) }
+        Chips(listOf("7" to "7 Tage", "14" to "14 Tage", "30" to "30 Tage", "90" to "90 Tage"), tage) {
+            tage = it
+            Einst.chatBildTage = it.toInt()
+        }
+        Text("Höchstens so viel Speicher", style = MaterialTheme.typography.labelLarge)
+        var mb by remember { mutableStateOf(Einst.chatBildMB.toString()) }
+        Chips(listOf("100" to "100 MB", "300" to "300 MB", "1000" to "1 GB"), mb) {
+            mb = it
+            Einst.chatBildMB = it.toInt()
+            ChatBilder.aufraeumen(ctx)
+        }
+        val belegt = remember(info) { ChatBilder.belegtMB(ctx) }
+        Text("Belegt: $belegt MB · älteste Fotos werden zuerst entfernt. Fotos kommen nicht in Sicherungen.", style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -16833,7 +17761,7 @@ fun AussehenScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState
         // Live-Vorschau: zeigt sofort, wie Stil, Schrift und Verzierungen wirken
         StilVorschau()
 
-        Karte("🎨 Farbstil") {
+        KlappKarte("🎨 Farbstil") {
             Chips(listOf("auto" to "Automatisch", "hell" to "Hell", "dunkel" to "Dunkel"), Einst.designModus) {
                 Einst.designModus = it
             }
@@ -16866,7 +17794,7 @@ fun AussehenScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState
             }
         }
 
-        Karte("✨ Verzierungen") {
+        KlappKarte("✨ Verzierungen") {
             Schalter("Begrüßung je nach Tageszeit", Einst.begruessung) { Einst.begruessung = it }
             if (Einst.begruessung) {
                 var name by remember { mutableStateOf(Einst.nutzerName) }
@@ -16884,7 +17812,7 @@ fun AussehenScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState
             Schalter("Belohnung bei „Alles gelesen“", Einst.dekoBelohnung) { Einst.dekoBelohnung = it }
         }
 
-        Karte("Hintergrund") {
+        KlappKarte("Hintergrund") {
             Chips(
                 listOf("standard" to "Standard", "farbe" to "Farbe", "verlauf" to "Verlauf", "foto" to "Foto"),
                 Einst.hgTyp
@@ -17052,7 +17980,7 @@ fun UeberScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState())
             Text("Sammelt Nachrichten und News-Artikel und fasst sie mit KI nach deinen eigenen Anweisungen zusammen.")
         }
         Karte("Entwickelt von") { Text("Mishka Rockheart") }
-        Karte("Datenschutz") {
+        KlappKarte("Datenschutz") {
             Text(
                 "Nachrichten werden nur lokal auf diesem Handy gespeichert und nach der eingestellten Frist gelöscht. " +
                     "Nur beim Zusammenfassen werden die ausgewählten Texte an den gewählten KI-Anbieter gesendet. " +
@@ -17071,7 +17999,7 @@ fun UeberScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState())
                     "Die Kosten der KI-Anbieter trägt der Inhaber des API-Keys."
             )
         }
-        Karte("Updates") {
+        KlappKarte("Updates") {
             OutlinedButton(onClick = {
                 scope.launch {
                     meldung = "Suche …"
@@ -17133,7 +18061,7 @@ private fun QualiWahl(wert: Int, setzen: (Int) -> Unit) {
 
 @Composable
 fun VideoPlayerKarte() {
-    Karte("🎬 Video-Player") {
+    KlappKarte("🎬 Video-Player") {
         Text("Alles, was der Player kann – einzeln ein- und ausschaltbar.", style = MaterialTheme.typography.bodySmall)
         Schalter("Doppeltippen links/rechts = ±10 s", Einst.videoDoppeltipp) { Einst.videoDoppeltipp = it }
         Schalter("Wischen: rechts Lautstärke, links Helligkeit", Einst.videoWischen) { Einst.videoWischen = it }
@@ -17402,10 +18330,14 @@ import kotlinx.coroutines.launch
 
 val HILFE = listOf(
     "Erste Schritte" to listOf(
+        "🔎 „Was möchtest du tun?“ (oben in Einstellungen und Hilfe): in eigenen Worten schreiben oder 🎤 sprechen, z. B. „WhatsApp-Bilder anzeigen“. Passendes erscheint sofort; sonst „🤖 KI fragen“. „➜“ bzw. „➜ Hinbringen“ springt direkt zur Option und lässt sie kurz aufleuchten.",
+        "Einstellungen sind übersichtlich zugeklappt: Jede Karte zeigt ihren Stand in einer Zeile (⚠ orange = hier fehlt noch etwas). Antippen klappt auf – es ist immer nur eine offen. Selten Gebrauchtes steht unten unter „⚙ Für Fortgeschrittene“.",
+        "🕘 Jede Karte zeigt über dem Titel, von wann sie ist („Heute, 07:12 · vor 2 Std.“, „Gestern“ …) – frisch in Akzentfarbe, älter gedämpft.",
         "1. Beim ersten Start zustimmen.",
         "2. Auf „Zugriff freigeben“ tippen und AI Snip einschalten. Ist der Schalter grau: „App-Info“ → ⋮ oben rechts → „Eingeschränkte Einstellungen zulassen“.",
         "Anbieter: OpenAI, Google Gemini, Anthropic Claude, Groq, Cerebras oder ein eigener (OpenAI-kompatibler) Dienst. Kostenlos nutzbar: Gemini, Groq und Cerebras (mit Tageslimit).",
         "⤒ / ⤓ Sprung-Knöpfe: Beim Scrollen erscheinen rechts am Rand runde Knöpfe – oben nur ⤓ (ganz nach unten), in der Mitte beide, unten nur ⤒ (ganz nach oben). Nach 2 Sekunden Ruhe blenden sie aus; bei kurzen Seiten gibt es sie nicht.",
+        "Im Feed wird ⤒ bei neuen Artikeln oberhalb zum großen goldenen Knopf mit Zahl – er bleibt stehen, bis du sie gesehen hast. Die neuen Karten tragen kurz „✨ NEU“.",
         "3. Einstellungen → KI-Anbieter → „🔑 API-Key holen“: Die Seite öffnet sich direkt. Schlüssel erstellen, kopieren, in der App „📋 Einfügen“ und „Key prüfen“ antippen. Google Gemini bietet ein kostenloses Kontingent, OpenAI braucht Guthaben."
     ),
     "Chats" to listOf(
@@ -17438,12 +18370,13 @@ val HILFE = listOf(
         "Welche Apps und Chats gesammelt werden, stellst du unter Einstellungen → Apps & Chats ein.",
         "Eine Karte pro Messenger, eine pro Chat. Aufklappen = gelesen: der Chat wird blass, rutscht nach unten, und seine Android-Benachrichtigung verschwindet (abschaltbar unter Einstellungen → Speicher).",
         "Gelesene Chats löschen: Sofort, nach 1 h (Standard), 24 h, 3 Tagen oder Nie – Einstellungen → Speicher. Offene Chats und Profilbilder bleiben.",
-        "Auch im Messenger als gelesen markieren (blaue Haken): Einstellungen → Apps & Chats, pro App. Standard aus.",
+        "Auch im Messenger als gelesen markieren (blaue Haken): Einstellungen → Apps & Chats, pro App. Standard: an.",
         "Beim Tippen einer Antwort rückt das Feld über die Tastatur, die Reiter unten machen solange Platz.",
         "Aufklappen springt direkt zur Linie „x ungelesene Nachrichten“ – darunter sofort weiterlesen.",
-        "Offener Chat: Antwortfeld und Knöpfe (Zusammenfassen, ▲ Zu, Nächster ▶) liegen fest unten – egal wie lang der Chat ist. ⤒/⤓ am Rand springen zum Anfang bzw. Ende.",
+        "Offener Chat: Antwortfeld und Knöpfe (Zusammenfassen, ▲ Zu, Nächster ▶) liegen fest unten – egal wie lang der Chat ist. Beim Scrollen springen ⤒/⤓ am rechten Rand ganz nach oben bzw. unten.",
         "Lange Chats zeigen die letzten 20 Nachrichten – „⤒ ältere anzeigen“ holt mehr.",
-        "Fotos/Videos, die WhatsApp nicht mitliefert, erscheinen als Kachel „im Messenger ansehen“ – antippen öffnet den Chat."
+        "Fotos/Videos, die WhatsApp nicht mitliefert, erscheinen als Kachel „im Messenger ansehen“ – antippen öffnet den Chat.",
+        "📷 WhatsApp-Bilder im Chat: Einstellungen → Apps & Chats → „📷 WhatsApp-Bilder“ → „WhatsApp-Ordner freigeben“ (auch im Einrichtungs-Assistenten). Dann ordnet AI Snip die Fotos über die Uhrzeit den Nachrichten zu – auch ältere und in voller Qualität, wenn WhatsApp sie heruntergeladen hat. Aufbewahrung: Standard 30 Tage bzw. 300 MB."
     ),
     "Antworten aus AI Snip" to listOf(
         "Die Antwortleiste unten ist schmal: oben das Feld (✨ darin = KI-Antwortvorschläge, die seitlich wischbar darüber aufgleiten), darunter 💬 Chat · ✓ Gelesen · 📝 Zusammenfassen · ▲ Zu · ▶ Nächster. Beim Hochscrollen (ältere Nachrichten lesen) und bei offener Tastatur gleiten die Knöpfe weg – mehr Platz für den Chat.",
@@ -17457,7 +18390,7 @@ val HILFE = listOf(
     "Automatisch senden" to listOf(
         "↩ an der Chat-Karte: Antwort geht direkt raus. Nach einem Neustart holt AI Snip das Antwortfeld aus noch vorhandenen Benachrichtigungen zurück.",
         "💬: AI Snip öffnet den Messenger. WhatsApp-Einzelchats: Mit „📇 Kontakte erlauben“ steht dein Text direkt im Eingabefeld.",
-        "Sende-Helfer: Einstellungen → Apps & Chats → 🤖 pro App „Nur einfügen“ (du drückst nur noch Senden) oder „Einfügen & senden“ (komplett automatisch). Einmal in Android unter Bedienungshilfen einschalten.",
+        "Sende-Helfer einschalten: Einstellungen → Apps & Chats → 🤖 Sende-Helfer → „Sende-Helfer einschalten“ (öffnet direkt den Eintrag; Schalter grau? „App-Info öffnen“ → ⋮ → „Eingeschränkte Einstellungen zulassen“). Danach 🤖 pro App „Nur einfügen“ (du drückst nur noch Senden) oder „Einfügen & senden“ (komplett automatisch). Einmal in Android unter Bedienungshilfen einschalten.",
         "Discord: Kanal/Unterkanal und „@User antworten“ klappen mit dem Helfer, solange die Benachrichtigung noch da ist. Die echte Antwort mit Zitat geht nur in Discord selbst."
     ),
     "Profile" to listOf(
@@ -17762,7 +18695,7 @@ private fun markiert(text: String, q: String, farbe: Color): AnnotatedString = b
 }
 
 @Composable
-fun HilfeScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState()) {
+fun HilfeScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState(), oeffne: (String) -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val fokus = LocalFocusManager.current
     var suche by remember { mutableStateOf("") }
@@ -17821,16 +18754,7 @@ fun HilfeScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState())
         }
     }
 
-    // Pfeil nach oben, sobald man nach unten gescrollt hat
-    val pfeil: @Composable () -> Unit = {
-        if (scroll.value > 600) {
-            FloatingActionButton(onClick = { scope.launch { scroll.animateScrollTo(0) } }) {
-                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Nach oben zu den häufigen Fragen")
-            }
-        }
-    }
-
-    Seite("Hilfe", onBack, scroll, knopf = pfeil) {
+    Seite("Hilfe", onBack, scroll) {
         Box(Modifier.height(0.dp).onGloballyPositioned { anker = it })
         Text("So nutzt du AI Snip", style = MaterialTheme.typography.titleLarge)
         // Ganz oben: Einrichtung (auch Sprache, News, Play Protect) ohne Scrollen erreichbar
@@ -17840,6 +18764,8 @@ fun HilfeScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState())
         ) {
             Text("🧭 Einrichtung erneut starten · 🌐 Sprache")
         }
+        // Was möchtest du tun? – führt direkt zur passenden Einstellung
+        WasTunSuche(oeffne, "hilfe")
 
         // ---- Suche ----
         OutlinedTextField(
@@ -18057,6 +18983,7 @@ import java.util.Locale
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.snapshotFlow
 
 fun fehlerText(e: Exception): String =
     if (e is AiFehler) {
@@ -18103,6 +19030,16 @@ fun warteText(normal: String): String =
 object FeedLeiste {
     var versteckt by mutableStateOf(false)
     var neuLaden: (() -> Unit)? = null
+}
+
+/** Neue Artikel oberhalb der Leseposition: goldener ⤒-Knopf mit Zahl, „NEU“ an den Karten. */
+object FeedNeu {
+    /** noch nicht gesehene neue Artikel */
+    var ungesehen by mutableStateOf(setOf<String>())
+    /** tragen ein paar Sekunden lang „NEU“ */
+    var markiert by mutableStateOf(setOf<String>())
+    /** springt im Feed nach oben (vom Knopf aus) */
+    var nachOben: (() -> Unit)? = null
 }
 
 /** Merkt sich den obersten Artikel, um neue Artikel zu zählen. */
@@ -18192,6 +19129,7 @@ fun FeedKarte(
     val kopfzeile: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (eil) Abzeichen("EIL", Color(0xFFD32F2F))
+            if (a.link in FeedNeu.markiert) Abzeichen("✨ NEU", Color(0xFFFFC107), Color(0xFF3E2C00))
             if (a.video) Abzeichen("▶ Video", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
             if (a.interesse.isNotBlank()) Abzeichen(Regionen.symbol(a.interesse) + " " + a.interesse, MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.onTertiary)
             val thema = Themen.von(a)
@@ -18206,11 +19144,10 @@ fun FeedKarte(
                         color = if (fav) Color(0xFFFFB300) else Color.Unspecified,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
-                    Text(fmt.format(Date(a.ts)), style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
             } else {
                 Text(
-                    (if (fav) "★ " else "") + a.anzeige + (if (a.istGoogle) " · via Google" else "") + " · ${fmt.format(Date(a.ts))}",
+                    (if (fav) "★ " else "") + a.anzeige + (if (a.istGoogle) " · via Google" else ""),
                     style = MaterialTheme.typography.labelSmall,
                     color = if (fav) Color(0xFFFFB300) else Color.Unspecified,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -18322,6 +19259,7 @@ fun FeedKarte(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     kopfzeile()
+                    DatumZeile(a.ts)
                     Text(a.titel, style = titelStil(), modifier = Modifier.clickable { oeffnen() })
                     if (a.beschreibung.isNotBlank() && !a.istGoogle) {
                         Text(a.beschreibung, maxLines = 10, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
@@ -18337,6 +19275,7 @@ fun FeedKarte(
                 }
                 Column(Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     kopfzeile()
+                    DatumZeile(a.ts)
                     Text(a.titel, style = titelStil(), modifier = Modifier.clickable { oeffnen() })
                     if (a.beschreibung.isNotBlank() && !a.istGoogle) {
                         Text(a.beschreibung, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
@@ -18375,9 +19314,26 @@ fun NewsScreen(
         val alt = NewsMerker.oben
         if (alt != null && gridState.firstVisibleItemIndex > 0) {
             val i = artikel.indexOfFirst { it.link == alt }
-            if (i > 0) neueOben = i
+            if (i > 0) {
+                neueOben = i
+                val neu = artikel.take(i).map { it.link }
+                FeedNeu.ungesehen = FeedNeu.ungesehen + neu
+                FeedNeu.markiert = FeedNeu.markiert + neu
+            }
         }
         NewsMerker.oben = artikel.firstOrNull()?.link
+    }
+    // Selbst hochgescrollt: was sichtbar war, gilt als gesehen; „NEU“ blendet danach aus
+    LaunchedEffect(gridState) {
+        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet() }.collect { sichtbar ->
+            if (FeedNeu.ungesehen.isNotEmpty()) FeedNeu.ungesehen = FeedNeu.ungesehen - sichtbar
+        }
+    }
+    LaunchedEffect(FeedNeu.ungesehen.isEmpty(), FeedNeu.markiert) {
+        if (FeedNeu.ungesehen.isEmpty() && FeedNeu.markiert.isNotEmpty()) {
+            kotlinx.coroutines.delay(8_000)
+            FeedNeu.markiert = emptySet()
+        }
     }
     var laedt by remember { mutableStateOf(false) }
     var fasst by remember { mutableStateOf(false) }
@@ -18588,26 +19544,15 @@ fun NewsScreen(
             }
             // Abo-Warteschlange
             AboLeiste(Modifier.align(Alignment.TopEnd).padding(top = 8.dp + leisteJetzt, end = 8.dp))
-            // ↑ Sprungpfeil: erscheint beim Herunterscrollen, zeigt neue Artikel als Zahl
-            androidx.compose.animation.AnimatedVisibility(
-                visible = !amAnfang,
-                enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(),
-                exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(),
-                modifier = Modifier.align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = if (quer) 12.dp else spielerPlatz(100.dp, 18.dp))
-            ) {
-                androidx.compose.material3.SmallFloatingActionButton(
-                    onClick = {
-                        neueOben = 0
-                        scope.launch {
-                            if (gridState.firstVisibleItemIndex > 30) gridState.scrollToItem(0) else gridState.animateScrollToItem(0)
-                        }
-                    },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ) {
-                    Text(if (neueOben > 0) "↑ $neueOben" else "↑", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 6.dp))
+            // Nach oben springen (auch für den goldenen ⤒-Knopf mit neuen Artikeln)
+            DisposableEffect(Unit) {
+                FeedNeu.nachOben = {
+                    neueOben = 0
+                    scope.launch {
+                        if (gridState.firstVisibleItemIndex > 30) gridState.scrollToItem(0) else gridState.animateScrollToItem(0)
+                    }
                 }
+                onDispose { FeedNeu.nachOben = null }
             }
         }
         // Live-Fortschritt: schmal, halbtransparent, direkt unter der Statusleiste
@@ -18904,6 +19849,7 @@ fun GemerktScreen(
                                         }
                                     }
                                 }
+                                DatumZeile(m.ts, vorne = "♡ gemerkt · ")
                                 Text(m.titel, style = titelStil())
                             }
                         }
@@ -18966,7 +19912,8 @@ fun VerlaufScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberL
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text("${v.quelle} · ${fmt.format(Date(v.ts))}", style = MaterialTheme.typography.labelSmall)
+                                Text(v.quelle, style = MaterialTheme.typography.labelSmall)
+                                DatumZeile(v.ts)
                                 Text(v.titel, style = titelStil())
                             }
                             VorleseKnopf(v.text, v.titel)
@@ -19892,9 +20839,10 @@ fun ScanKarte(s: Scan, onClick: () -> Unit) {
                     if (s.funde.isNotEmpty()) Abzeichen("🔎 ${s.funde.size} online")
                     if (s.fristen.isNotEmpty()) Abzeichen("📅 ${s.fristen.size} Frist" + if (s.fristen.size > 1) "en" else "")
                 }
+                DatumZeile(s.ts, vorne = "📷 ")
                 Text(s.titel, style = titelStil(), maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text(
-                    listOf(s.quelle, s.datum, "gescannt " + SCAN_DATUM.format(Date(s.ts))).filter { it.isNotBlank() }.joinToString(" · "),
+                    listOf(s.quelle, s.datum).filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.labelMedium
                 )
                 Text(vorschauZeile(s.zf), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -20833,11 +21781,11 @@ fun SammlungKarte(b: Sammlung, modifier: Modifier = Modifier, onClick: () -> Uni
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                DatumZeile(b.ts, vorne = "📷 zuletzt · ")
                 Text(b.titel, style = titelStil(), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (b.autor.isNotBlank()) Text(b.autor, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                 Text(
-                    (if (b.typ == "buch") "${teile.size} Abschnitt" + (if (teile.size == 1) "" else "e") else "${teile.size} Beiträge") +
-                        " · zuletzt " + SCAN_DATUM.format(Date(b.ts)),
+                    if (b.typ == "buch") "${teile.size} Abschnitt" + (if (teile.size == 1) "" else "e") else "${teile.size} Beiträge",
                     style = MaterialTheme.typography.labelMedium
                 )
             }
@@ -21030,6 +21978,7 @@ fun SammlungAnsicht(
                         )
                     }
                     Column(Modifier.weight(1f)) {
+                        DatumZeile(s.ts, vorne = "📷 ")
                         Text(s.titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(vorschauZeile(s.zf), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
@@ -21669,34 +22618,6 @@ fun StartScreen(
         }
         if (aktivChat != null) {
             val k = aktivChat.first
-            // Sprungknöpfe: Anfang / Ende des offenen Chats
-            Column(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 10.dp, bottom = with(dichteL) { leisteHoehe.toDp() } + 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                androidx.compose.material3.SmallFloatingActionButton(onClick = {
-                    scope.launch {
-                        val i = eintraege.indexOfFirst { it.key == "inhalt:$k" }
-                        if (i >= 0) listState.animateScrollToItem(oben + i)
-                    }
-                }) { Text("⤒", style = MaterialTheme.typography.titleLarge) }
-                androidx.compose.material3.SmallFloatingActionButton(onClick = {
-                    scope.launch {
-                        val i = eintraege.indexOfFirst { it.key == "inhalt:$k" }
-                        if (i < 0) return@launch
-                        listState.scrollToItem(oben + i)
-                        kotlinx.coroutines.delay(50)
-                        val info = listState.layoutInfo
-                        val item = info.visibleItemsInfo.firstOrNull { it.index == oben + i }
-                        if (item != null) {
-                            val sicht = info.viewportSize.height - info.beforeContentPadding - info.afterContentPadding
-                            listState.animateScrollToItem(oben + i, (item.size - sicht).coerceAtLeast(0))
-                        }
-                    }
-                }) { Text("⤓", style = MaterialTheme.typography.titleLarge) }
-            }
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -22060,10 +22981,8 @@ fun ChatKarte(
                             // ↩ = direkt antworten möglich, 💬 = Antwort über den Messenger
                             Text(if (Antworten.direkt.containsKey(schluessel)) "↩" else "💬", style = MaterialTheme.typography.labelLarge)
                         }
-                        Text(
-                            "${liste.size} Nachr. · ${fmt.format(Date(neueste.ts))}",
-                            style = MaterialTheme.typography.labelSmall
-                        )
+                        // Zeit der neuesten Nachricht hervorgehoben
+                        DatumZeile(neueste.ts, vorne = "${liste.size} Nachr. · ")
                         if (teil == "ganz") {
                             Text(
                                 (if (neueste.sender != neueste.chat) neueste.sender + ": " else "") + neueste.text,
