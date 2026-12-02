@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.9.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.10 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,15 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.10 – Übersetzer-Karten, Sprung-Knöpfe, besserer Zuschnitt
+
+- ✂ **Zuschnitt erkennt das Papier:** Ecken sitzen auf den echten Papierkanten; fremder Text daneben (Briefe, zweites Heft, quer stehende Schrift) zählt nicht mehr.
+- 📚 **Serie:** Vorschau zeigt genau das spätere Foto, Zoom mit zwei Fingern oder 1× / 2×.
+- 📘 **Magazin:** Jeder Beitrag bekommt nur seine eigenen Seiten und seinen Text, kleines Bild in der Liste, nach rechts wischen = löschen (mit Rückgängig). Zurück aus einem Beitrag = gleiche Stelle. Titelbild nimmt das erste vorhandene Foto.
+- 🐞 **Behoben:** Löschen eines Beitrags hat die gemeinsamen Seitenfotos der ganzen Ausgabe mitgelöscht. Fehlende Fotos zeigen jetzt einen Platzhalter.
+- ⤒⤓ **Sprung-Knöpfe überall:** beim Scrollen rechts am Rand, oben ⤓, Mitte beide, unten ⤒ – blenden nach 2 s aus.
+- 🌍 **Übersetzer:** 📷 Foto, jede Übersetzung als Karte (kleines Bild zugeklappt, Titelbild aufgeklappt), Sprach-Reiter zum Wischen, „➕ 🌍“ weitere Sprachen, ⇆ Vergleich, Vorlesen/Kopieren/Teilen je Sprache, Fragen zum Text.
+
 ## Neu in AI Snip 3.9.1 – Serienscan & schlanker Player
 
 - 📚 **Serienscan:** Kamera bleibt offen, nach jedem Foto 2 Sekunden Kontrolle mit dem automatischen Zuschnitt, dann weiter. ↶ Nochmal, 🔦 Licht, Doppelseiten werden bei Buch/Magazin automatisch geteilt. Alles wird schon beim Fotografieren vorbereitet.
@@ -188,7 +197,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.9.1
+3.10
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1069,6 +1078,8 @@ object Ai {
         val figuren: List<String> = emptyList(),
         /** Magazin: einzelne Beiträge (Titel, Zusammenfassung) */
         val beitraege: List<Pair<String, String>> = emptyList(),
+        /** Magazin: Seitennummern (ab 1) je Beitrag – leer = unbekannt */
+        val beitragSeiten: List<List<Int>> = emptyList(),
         val anbieter: String = ""
     )
 
@@ -1101,7 +1112,9 @@ object Ai {
             "magazin" ->
                 "Es handelt sich um eine Magazinseite, die mehrere Beiträge enthalten kann. TYP: magazin. Zusätzliche Kopfzeilen: " +
                     "MAGAZIN: Name des Magazins und AUSGABE: Heftnummer oder Datum (nur wenn erkennbar). TITEL: Thema der Seite. " +
-                    "Nach dem --- folgt für JEDEN Beitrag eine eigene Zeile '=== Titel des Beitrags' und darunter seine Zusammenfassung " +
+                    "Der Text enthält Seitenmarken [[Seite n]]. " +
+                    "Nach dem --- folgt für JEDEN Beitrag eine eigene Zeile '=== Titel des Beitrags | Seiten: n' (bzw. 'n-m' oder 'n, m' – " +
+                    "die Seitenmarken, auf denen dieser Beitrag steht) und darunter seine Zusammenfassung " +
                     "('## Auf einen Blick' mit einem Satz, 1–2 kurze Abschnitte mit '## Zwischenüberschrift', '## Fazit' mit einem Satz Einordnung). " +
                     "Werbung, Inhaltsverzeichnis und Bildnachweise weglassen." + KEINE_WDH
             "comic" ->
@@ -1143,10 +1156,21 @@ object Ai {
             Regex("^\\s*===\\s*(.+)$", RegexOption.MULTILINE).findAll(rumpf).toList().let { marken ->
                 marken.mapIndexed { i, m ->
                     val ende = if (i + 1 < marken.size) marken[i + 1].range.first else rumpf.length
-                    m.groupValues[1].trim().trim('*', '#', ' ') to rumpf.substring(m.range.last + 1, ende).trim()
+                    m.groupValues[1] to rumpf.substring(m.range.last + 1, ende).trim()
                 }.filter { it.second.length > 40 }
             }
         } else emptyList()
+        // „Titel | Seiten: 2-3“ → Titel + Seitenliste
+        val beitragSeiten = beitraege.map { (kopf, _) ->
+            val teil = Regex("(?i)\\|?\\s*Seiten?\\s*:?\\s*([0-9][0-9 ,–\\-]*)\\s*$").find(kopf)?.groupValues?.get(1) ?: ""
+            teil.split(",").flatMap { stueck ->
+                val z = Regex("\\d+").findAll(stueck).map { it.value.toInt() }.toList()
+                if (z.size == 2 && Regex("[–-]").containsMatchIn(stueck)) (minOf(z[0], z[1])..maxOf(z[0], z[1])).toList() else z
+            }.filter { it in 1..200 }.distinct()
+        }
+        val beitraegeSauber = beitraege.map { (kopf, zf) ->
+            kopf.replace(Regex("(?i)\\|?\\s*Seiten?\\s*:?\\s*[0-9][0-9 ,–\\-]*\\s*$"), "").trim().trim('*', '#', ' ', '|') to zf
+        }
         val endTyp = when {
             typ in setOf("buch", "magazin", "comic") -> typ
             erkannt.startsWith("dok") -> "dokument"
@@ -1160,11 +1184,12 @@ object Ai {
             quelle = feld("QUELLE").ifBlank { feld("MAGAZIN") },
             datum = feld("DATUM").ifBlank { feld("AUSGABE") },
             fristen = fristen,
-            zf = if (beitraege.isNotEmpty()) beitraege.joinToString("\n\n") { "## ${it.first}\n${it.second}" } else rumpf,
+            zf = if (beitraegeSauber.isNotEmpty()) beitraegeSauber.joinToString("\n\n") { "## ${it.first}\n${it.second}" } else rumpf,
             buch = feld("BUCH").ifBlank { listOf(feld("MAGAZIN"), feld("AUSGABE")).filter { it.isNotBlank() }.joinToString(" ") },
             autor = feld("AUTOR"),
             figuren = figuren.filter { it.split("|").getOrNull(1)?.isNotBlank() == true },
-            beitraege = beitraege,
+            beitraege = beitraegeSauber,
+            beitragSeiten = beitragSeiten,
             anbieter = r.anbieter
         )
     }
@@ -2386,10 +2411,12 @@ object ArtikelLeser {
         val id = url.removePrefix("scan:").toLongOrNull() ?: return null
         val s = Db.get(App.ctx).scan(id) ?: return null
         val quelle = listOf(s.quelle, s.datum).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "Eigener Scan" }
+        // Nur Fotos, die es noch gibt (sonst bliebe oben eine leere Fläche)
+        val da = s.fotos.filter { java.io.File(it).exists() }
         return ArtikelText(
             s.titel, quelle, url, s.text, false,
-            bild = s.fotos.firstOrNull()?.let { "file://$it" } ?: "",
-            fotos = s.fotos.drop(1).map { Foto("file://$it") }
+            bild = da.firstOrNull()?.let { "file://$it" } ?: "",
+            fotos = da.drop(1).map { Foto("file://$it") }
         )
     }
 
@@ -4258,6 +4285,22 @@ data class VerlaufEintrag(val id: Long, val url: String, val titel: String, val 
 private const val SCAN_TABELLE = "CREATE TABLE IF NOT EXISTS scan(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, typ TEXT, " +
     "titel TEXT, quelle TEXT, datum TEXT, text TEXT, zf TEXT, fotos TEXT, funde TEXT, fristen TEXT, sammlung INTEGER DEFAULT 0)"
 
+/** 3.10: gespeicherte Übersetzungen (Übersetzer-Seite) – fassungen: JSON {Sprache: Text} */
+private const val UEB_TABELLE = "CREATE TABLE IF NOT EXISTS uebersetzung(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, " +
+    "titel TEXT, sprache TEXT, original TEXT, inhalt TEXT, foto TEXT, fassungen TEXT)"
+
+/** Eine gespeicherte Übersetzung: Original (+ Foto) und beliebig viele Sprachfassungen. */
+data class UebEintrag(
+    val id: Long,
+    val ts: Long,
+    val titel: String,
+    val sprache: String,
+    val original: String,
+    val inhalt: String,
+    val foto: String,
+    val fassungen: Map<String, String>
+)
+
 private const val SAMMLUNG_TABELLE = "CREATE TABLE IF NOT EXISTS sammlung(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, typ TEXT, " +
     "titel TEXT, autor TEXT, figuren TEXT, bisher TEXT, bisherSig TEXT)"
 
@@ -4361,7 +4404,7 @@ object Bekannt {
 fun sha(s: String): String =
     MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 13) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", null, 14) {
 
     companion object {
         @Volatile
@@ -4441,6 +4484,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
                 }
             }
         }
+        if (oldVersion < 14) {
+            // 3.10: Übersetzungen
+            db.execSQL(UEB_TABELLE)
+        }
         if (oldVersion < 13) {
             // 3.7: Bücher und Magazin-Ausgaben
             db.execSQL(SAMMLUNG_TABELLE)
@@ -4476,6 +4523,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
     }
 
     private fun tabellenV2(db: SQLiteDatabase) {
+        db.execSQL(UEB_TABELLE)
         db.execSQL(SCAN_TABELLE)
         db.execSQL(SAMMLUNG_TABELLE)
         db.execSQL("CREATE TABLE IF NOT EXISTS merkalt(url TEXT PRIMARY KEY)")
@@ -4818,15 +4866,81 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
 
     /** Scan löschen – die Fotodateien gleich mit (außer ein anderer Scan nutzt sie noch, z. B. Magazinseite). */
     fun scanLoeschen(id: Long) {
+        // Fotos, die noch ein anderer Scan nutzt (Beiträge einer Ausgabe teilen sich Seiten), bleiben.
+        // (Früher per LIKE gesucht – im JSON stehen Pfade aber als „\/“, daher wurden geteilte Fotos mitgelöscht.)
+        val andere = mutableSetOf<String>()
+        readableDatabase.rawQuery("SELECT fotos FROM scan WHERE id != ?", arrayOf(id.toString())).use { c ->
+            while (c.moveToNext()) try {
+                val a = org.json.JSONArray(c.getString(0) ?: "[]")
+                for (i in 0 until a.length()) andere += a.optString(i)
+            } catch (_: Exception) {
+            }
+        }
         scan(id)?.fotos?.forEach { pfad ->
-            val geteilt = readableDatabase.rawQuery("SELECT COUNT(*) FROM scan WHERE id != ? AND fotos LIKE ?", arrayOf(id.toString(), "%$pfad%"))
-                .use { if (it.moveToFirst()) it.getInt(0) else 0 } > 0
-            if (!geteilt) try {
+            if (pfad !in andere) try {
                 java.io.File(pfad).delete()
             } catch (_: Exception) {
             }
         }
         writableDatabase.delete("scan", "id = ?", arrayOf(id.toString()))
+        Live.rev++
+    }
+
+    // ---------- Übersetzungen ----------
+    private fun uebAus(c: android.database.Cursor): UebEintrag {
+        val f = linkedMapOf<String, String>()
+        try {
+            val o = org.json.JSONObject(c.getString(7) ?: "{}")
+            o.keys().forEach { k -> f[k] = o.optString(k) }
+        } catch (_: Exception) {
+        }
+        return UebEintrag(
+            c.getLong(0), c.getLong(1), c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "",
+            c.getString(5) ?: "", c.getString(6) ?: "", f
+        )
+    }
+
+    fun uebSpeichern(titel: String, sprache: String, original: String, inhalt: String, foto: String, fassungen: Map<String, String>): Long {
+        val o = org.json.JSONObject()
+        fassungen.forEach { (k, v) -> o.put(k, v) }
+        val cv = ContentValues().apply {
+            put("ts", System.currentTimeMillis()); put("titel", titel); put("sprache", sprache); put("original", original)
+            put("inhalt", inhalt); put("foto", foto); put("fassungen", o.toString())
+        }
+        return writableDatabase.insert("uebersetzung", null, cv).also { Live.rev++ }
+    }
+
+    fun uebListe(): List<UebEintrag> {
+        val out = mutableListOf<UebEintrag>()
+        readableDatabase.rawQuery(
+            "SELECT id, ts, titel, sprache, original, inhalt, foto, fassungen FROM uebersetzung ORDER BY ts DESC, id DESC LIMIT 300", null
+        ).use { c -> while (c.moveToNext()) out += uebAus(c) }
+        return out
+    }
+
+    fun ueb(id: Long): UebEintrag? = readableDatabase.rawQuery(
+        "SELECT id, ts, titel, sprache, original, inhalt, foto, fassungen FROM uebersetzung WHERE id = ?", arrayOf(id.toString())
+    ).use { c -> if (c.moveToFirst()) uebAus(c) else null }
+
+    /** Weitere Sprachfassung anhängen (bzw. ersetzen). */
+    fun uebFassung(id: Long, sprache: String, text: String) {
+        val e = ueb(id) ?: return
+        val o = org.json.JSONObject()
+        (e.fassungen + (sprache to text)).forEach { (k, v) -> o.put(k, v) }
+        writableDatabase.update("uebersetzung", ContentValues().apply { put("fassungen", o.toString()) }, "id = ?", arrayOf(id.toString()))
+        Live.rev++
+    }
+
+    fun uebLoeschen(id: Long) {
+        ueb(id)?.foto?.takeIf { it.isNotBlank() }?.let { pfad ->
+            val gebraucht = readableDatabase.rawQuery("SELECT COUNT(*) FROM uebersetzung WHERE id != ? AND foto = ?", arrayOf(id.toString(), pfad))
+                .use { if (it.moveToFirst()) it.getInt(0) else 0 } > 0
+            if (!gebraucht) try {
+                java.io.File(pfad).delete()
+            } catch (_: Exception) {
+            }
+        }
+        writableDatabase.delete("uebersetzung", "id = ?", arrayOf(id.toString()))
         Live.rev++
     }
 
@@ -5510,6 +5624,8 @@ object Einst {
     var artikelFotos by StrP("artikel_fotos", "wlan")
     // 3.8: Übersetzer – Zielsprache (zuletzt gewählt)
     var zielSprache by StrP("ziel_sprache", "Deutsch")
+    /** 3.10: zuletzt genutzte Übersetzungs-Sprachen („Englisch|Türkisch“) – stehen in der Auswahl oben. */
+    var letzteSprachen by StrP("letzte_sprachen", "")
 
     // 2.7: Bezahlartikel nicht aufnehmen
     var ohneBezahl by BoolP("ohne_bezahl", false)
@@ -8242,8 +8358,8 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                 onFertig = { id -> scanId = id; ersetze("scan") },
                 onFertigSammlung = { id -> sammlungId = id; ersetze("sammlung") }
             )
-            "sammlung" -> SammlungAnsicht(sammlungId, onBack = zurueck, oeffne = oeffne, zeigeScan = zeigeScan)
-            "uebersetzer" -> UebersetzerScreen(onBack = zurueck)
+            "sammlung" -> SammlungAnsicht(sammlungId, onBack = zurueck, oeffne = oeffne, zeigeScan = zeigeScan, scroll = sc("sammlung_$sammlungId"))
+            "uebersetzer" -> UebersetzerScreen(onBack = zurueck, oeffne = oeffne, scroll = sc("uebersetzer"))
             "scankamera" -> ScanKameraStart(onBack = zurueck, weiter = { ersetze("scannen") })
             "scan" -> ScanAnsicht(scanId, onBack = zurueck, zeigeArtikel = zeigeArtikel, zeigeSammlung = zeigeSammlung)
             else -> {
@@ -8274,12 +8390,23 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                     }
                 }
                 val inhalt: @Composable () -> Unit = {
-                    when (tab) {
-                        "news" -> NewsScreen(oeffne, zeigeArtikel, newsState)
-                        "gemerkt" -> GemerktScreen(oeffne, zeigeArtikel, gemerktState)
-                        "verlauf" -> VerlaufScreen(oeffne, verlaufState)
-                        "scans" -> ScansScreen(oeffne, zeigeScan, scansState, zeigeSammlung)
-                        else -> StartScreen(schnell, schnellErledigt, oeffne, chatsState)
+                    Box(Modifier.fillMaxSize()) {
+                        when (tab) {
+                            "news" -> NewsScreen(oeffne, zeigeArtikel, newsState)
+                            "gemerkt" -> GemerktScreen(oeffne, zeigeArtikel, gemerktState)
+                            "verlauf" -> VerlaufScreen(oeffne, verlaufState)
+                            "scans" -> ScansScreen(oeffne, zeigeScan, scansState, zeigeSammlung)
+                            else -> StartScreen(schnell, schnellErledigt, oeffne, chatsState)
+                        }
+                        // ⤒ / ⤓ am rechten Rand – in jedem Reiter
+                        val rand = Modifier.align(Alignment.CenterEnd)
+                        when (tab) {
+                            "news" -> SprungKnoepfe(newsState, rand)
+                            "gemerkt" -> SprungKnoepfe(gemerktState, rand)
+                            "verlauf" -> SprungKnoepfe(verlaufState, rand)
+                            "scans" -> SprungKnoepfe(scansState, rand)
+                            else -> SprungKnoepfe(chatsState, rand)
+                        }
                     }
                 }
                 // Tastatur offen: Inhalt endet über der Tastatur, die Reiter-Leiste macht Platz
@@ -9525,6 +9652,10 @@ object ScanWerk {
     var zielTyp by mutableStateOf("")
     private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    /** Foto kam vom Übersetzer: Ergebnis landet dort (als Übersetzungs-Karte) statt bei den Scans. */
+    var fuerUebersetzer = false
+    var fertigUebersetzung by mutableStateOf<Long?>(null)
+
     // ---------- Serienmodus ----------
     /** Beim Öffnen des Zuschnitts gleich die Serien-Kamera starten (z. B. aus dem Scans-Reiter). */
     var serieStart = false
@@ -9547,12 +9678,7 @@ object ScanWerk {
             z = zeilen(b)
         }
         val typ = typWunsch.ifBlank { typVorschlag(z) }
-        fun rahmen(bild: Bitmap, zl: List<ScanZeile>): List<PointF> {
-            val r = (if (typ == "artikel" || typ == "uebersetzen") artikelRahmen(zl, bild.width, bild.height) else null)
-                ?: textRahmen(zl, bild.width, bild.height)
-            return if (r != null) listOf(PointF(r.left, r.top), PointF(r.right, r.top), PointF(r.right, r.bottom), PointF(r.left, r.bottom))
-            else ScanSeite.ganz(bild)
-        }
+        fun rahmen(bild: Bitmap, zl: List<ScanZeile>): List<PointF> = eckenFinden(bild, zl, typ)
         val teile = if (teilen && (typ == "buch" || typ == "magazin") && b.width > b.height * 1.15f) {
             val (l, r) = doppelseite(b, z)
             listOf(Vorarbeit("#L", l, rahmen(l, zeilen(l)), typ), Vorarbeit("#R", r, rahmen(r, zeilen(r)), typ))
@@ -9788,6 +9914,209 @@ object ScanWerk {
         )
     }
 
+    /**
+     * Zusammenhängende Textgruppe: Zeilen, die nah beieinander liegen und gleich ausgerichtet sind.
+     * Fremder Text (Zettel daneben, zweites Heft, quer stehende Schrift) bildet eigene Gruppen und fällt weg.
+     */
+    fun textGruppe(z: List<ScanZeile>): List<ScanZeile> {
+        val zeilen = z.filter { it.text.trim().length >= 2 && it.rahmen.width() > 2 && it.rahmen.height() > 2 }
+        if (zeilen.size < 4) return zeilen
+        // Hauptwinkel: quer/schräg stehende Schrift (andere Zettel, „Kontaktieren Sie uns!“) aussortieren
+        val winkel = zeilen.map { it.winkel }.sorted()[zeilen.size / 2]
+        val gerade = zeilen.filter { kotlin.math.abs(it.winkel - winkel) <= 12f }.ifEmpty { zeilen }
+        val n = gerade.size
+        val eltern = IntArray(n) { it }
+        fun wurzel(i: Int): Int {
+            var x = i
+            while (eltern[x] != x) {
+                eltern[x] = eltern[eltern[x]]
+                x = eltern[x]
+            }
+            return x
+        }
+        for (i in 0 until n) for (j in i + 1 until n) {
+            val a = gerade[i].rahmen
+            val b = gerade[j].rahmen
+            val klein = minOf(a.height(), b.height())
+            val gross = maxOf(a.height(), b.height())
+            val luecheX = maxOf(0f, maxOf(a.left, b.left) - minOf(a.right, b.right))
+            val lueckeY = maxOf(0f, maxOf(a.top, b.top) - minOf(a.bottom, b.bottom))
+            // Untereinander (gleiche Spalte/Überschrift → Text) oder nebeneinander (Spalten mit schmalem Steg)
+            val unter = luecheX <= 0f && lueckeY <= 1.6f * gross
+            val neben = lueckeY <= 0f && luecheX <= 2.2f * klein
+            val schraeg = luecheX <= 1.2f * klein && lueckeY <= 1.2f * klein
+            if (unter || neben || schraeg) eltern[wurzel(i)] = wurzel(j)
+        }
+        val gruppen = (0 until n).groupBy { wurzel(it) }.values
+        val beste = gruppen.maxByOrNull { g -> g.sumOf { gerade[it].text.trim().length } } ?: return gerade
+        return beste.map { gerade[it] }
+    }
+
+    /**
+     * Papier finden: die helle, wenig farbige Fläche rund um den Text (gegen dunklen Tisch, Hintergrund).
+     * Ecken = äußerste Punkte dieser Fläche – schräg liegende Seiten werden beim Zuschneiden gerade entzerrt.
+     * null, wenn keine klare Papierkante zu sehen ist (z. B. nah am Text fotografiert).
+     */
+    fun papierEcken(b: Bitmap, kern: RectF): List<PointF>? = try {
+        val faktor = maxOf(b.width, b.height) / 360f
+        val w = (b.width / faktor).toInt().coerceAtLeast(8)
+        val h = (b.height / faktor).toInt().coerceAtLeast(8)
+        val klein = Bitmap.createScaledBitmap(b, w, h, true)
+        val px = IntArray(w * h)
+        klein.getPixels(px, 0, w, 0, 0, w, h)
+        val hell = IntArray(w * h)
+        val bunt = BooleanArray(w * h)
+        val histo = IntArray(256)
+        for (i in px.indices) {
+            val p = px[i]
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val bl = p and 0xFF
+            val l = (r * 299 + g * 587 + bl * 114) / 1000
+            hell[i] = l
+            bunt[i] = maxOf(r, g, bl) - minOf(r, g, bl) > 42
+            histo[l]++
+        }
+        // Otsu-Schwelle: trennt helles Papier vom dunkleren Hintergrund
+        val gesamt = w * h
+        var summe = 0.0
+        for (t in 0..255) summe += t.toDouble() * histo[t]
+        var sB = 0.0
+        var wB = 0
+        var bestT = 128
+        var bestV = -1.0
+        for (t in 0..255) {
+            wB += histo[t]
+            if (wB == 0) continue
+            val wF = gesamt - wB
+            if (wF == 0) break
+            sB += t.toDouble() * histo[t]
+            val mB = sB / wB
+            val mF = (summe - sB) / wF
+            val v = wB.toDouble() * wF * (mB - mF) * (mB - mF)
+            if (v > bestV) {
+                bestV = v
+                bestT = t
+            }
+        }
+        val schwelle = maxOf(bestT, 90)
+        val papier = BooleanArray(gesamt) { hell[it] > schwelle && !bunt[it] }
+        // Text und Fotos auf der Seite sind dunkel: Löcher kurz schließen (Dilatation), dann dünne Brücken kappen (Erosion)
+        fun schritt(quelle: BooleanArray, wachsen: Boolean): BooleanArray {
+            val out = BooleanArray(gesamt)
+            for (y in 0 until h) for (x in 0 until w) {
+                var treffer = !wachsen
+                loop@ for (dy in -1..1) for (dx in -1..1) {
+                    val xx = x + dx
+                    val yy = y + dy
+                    val v = xx in 0 until w && yy in 0 until h && quelle[yy * w + xx]
+                    if (wachsen && v) { treffer = true; break@loop }
+                    if (!wachsen && !v) { treffer = false; break@loop }
+                }
+                out[y * w + x] = treffer
+            }
+            return out
+        }
+        var maske = schritt(schritt(papier, true), true)
+        maske = schritt(schritt(schritt(maske, false), false), false)
+        // Startpunkte: Papierpixel im Textbereich
+        val kx0 = (kern.left / faktor).toInt().coerceIn(0, w - 1)
+        val kx1 = (kern.right / faktor).toInt().coerceIn(0, w - 1)
+        val ky0 = (kern.top / faktor).toInt().coerceIn(0, h - 1)
+        val ky1 = (kern.bottom / faktor).toInt().coerceIn(0, h - 1)
+        val marke = IntArray(gesamt)
+        val stapel = IntArray(gesamt)
+        var nr = 0
+        var besteNr = 0
+        var besteTreffer = 0
+        for (y in ky0..ky1 step 2) for (x in kx0..kx1 step 2) {
+            val i = y * w + x
+            if (!maske[i] || marke[i] != 0) continue
+            nr++
+            var sp = 0
+            stapel[sp++] = i
+            marke[i] = nr
+            var treffer = 0
+            while (sp > 0) {
+                val k = stapel[--sp]
+                val kx = k % w
+                val ky = k / w
+                if (kx in kx0..kx1 && ky in ky0..ky1) treffer++
+                if (kx > 0 && maske[k - 1] && marke[k - 1] == 0) { marke[k - 1] = nr; stapel[sp++] = k - 1 }
+                if (kx < w - 1 && maske[k + 1] && marke[k + 1] == 0) { marke[k + 1] = nr; stapel[sp++] = k + 1 }
+                if (ky > 0 && maske[k - w] && marke[k - w] == 0) { marke[k - w] = nr; stapel[sp++] = k - w }
+                if (ky < h - 1 && maske[k + w] && marke[k + w] == 0) { marke[k + w] = nr; stapel[sp++] = k + w }
+            }
+            if (treffer > besteTreffer) {
+                besteTreffer = treffer
+                besteNr = nr
+            }
+        }
+        if (besteNr == 0) null else {
+            // Ecken: äußerste Punkte (x+y, x−y) der Papierfläche
+            var tl = Int.MAX_VALUE; var tlP = 0
+            var br = Int.MIN_VALUE; var brP = 0
+            var tr = Int.MIN_VALUE; var trP = 0
+            var bl2 = Int.MAX_VALUE; var blP = 0
+            var flaeche = 0
+            var rand = 0
+            for (i in 0 until gesamt) if (marke[i] == besteNr) {
+                flaeche++
+                val x = i % w
+                val y = i / w
+                if (x == 0 || y == 0 || x == w - 1 || y == h - 1) rand++
+                if (x + y < tl) { tl = x + y; tlP = i }
+                if (x + y > br) { br = x + y; brP = i }
+                if (x - y > tr) { tr = x - y; trP = i }
+                if (x - y < bl2) { bl2 = x - y; blP = i }
+            }
+            val kernFl = ((kx1 - kx0 + 1) * (ky1 - ky0 + 1)).coerceAtLeast(1)
+            // Papier füllt fast das ganze Foto oder läuft breit über den Rand → keine klare Kante
+            val zuGross = flaeche > gesamt * 0.9f || rand > (w + h) * 0.9f
+            val zuKlein = flaeche < kernFl * 0.6f
+            if (zuGross || zuKlein) null else {
+                // 1 px Rand dazu (Erosion ausgleichen), zurück in Originalgröße
+                fun p(i: Int, dx: Int, dy: Int) = PointF(
+                    ((i % w + dx) * faktor).coerceIn(0f, b.width.toFloat()),
+                    ((i / w + dy) * faktor).coerceIn(0f, b.height.toFloat())
+                )
+                val ecken = listOf(p(tlP, -2, -2), p(trP, 2, -2), p(brP, 2, 2), p(blP, -2, 2))
+                // Text muss drin liegen
+                val mitte = PointF(kern.centerX(), kern.centerY())
+                if (punktImViereck(mitte, ecken)) ecken else null
+            }
+        }
+    } catch (e: Exception) {
+        DevLog.log("E728", "Papierkante nicht gefunden", e)
+        null
+    }
+
+    private fun punktImViereck(p: PointF, e: List<PointF>): Boolean {
+        var drin = false
+        var j = e.lastIndex
+        for (i in e.indices) {
+            if ((e[i].y > p.y) != (e[j].y > p.y) && p.x < (e[j].x - e[i].x) * (p.y - e[i].y) / (e[j].y - e[i].y) + e[i].x) drin = !drin
+            j = i
+        }
+        return drin
+    }
+
+    /**
+     * Automatischer Zuschnitt für alle Wege (Auto-Knopf, geteilte Fotos, Serie):
+     * Artikel → Überschrift + Spalte innerhalb der Haupt-Textgruppe;
+     * Magazin, Buch, Dokument … → Papierkante, sonst eng um die Haupt-Textgruppe.
+     */
+    fun eckenFinden(b: Bitmap, z: List<ScanZeile>, typ: String): List<PointF> {
+        val gruppe = textGruppe(z).ifEmpty { z }
+        fun viereck(r: RectF) = listOf(PointF(r.left, r.top), PointF(r.right, r.top), PointF(r.right, r.bottom), PointF(r.left, r.bottom))
+        if (typ == "artikel" || typ == "uebersetzen") {
+            val a = artikelRahmen(gruppe, b.width, b.height)
+            if (a != null) return viereck(a)
+        }
+        val kern = textRahmen(gruppe, b.width, b.height) ?: return ScanSeite.ganz(b)
+        return papierEcken(b, kern) ?: viereck(kern)
+    }
+
     /** Typ-Vorschlag aus dem erkannten Text. */
     fun typVorschlag(z: List<ScanZeile>): String {
         val t = z.joinToString(" ") { it.text }
@@ -9903,11 +10232,25 @@ object ScanWerk {
                     if (bilder.size < 4) bilder += withContext(Dispatchers.Default) { fuerKi(bmp) }
                 }
                 val text = texte.joinToString("\n\n").trim()
+                // Magazin: Seitenmarken, damit die KI jeden Beitrag seinen Seiten zuordnen kann
+                val textMitSeiten = if (typ == "magazin" && texte.size > 1)
+                    texte.mapIndexed { i, t -> "[[Seite ${i + 1}]]\n$t" }.joinToString("\n\n") else text
                 val db = Db.get(c)
                 if (typ == "uebersetzen") {
                     stand = "KI liest und übersetzt …"
                     val u = Ai.scanUebersetzen(text, bilder, zielSprache)
                     val schon = u.uebersetzung.isBlank() || u.uebersetzung.trim().startsWith("(bereits")
+                    if (fuerUebersetzer) {
+                        fuerUebersetzer = false
+                        val text = if (schon) u.abschrift else u.uebersetzung
+                        fertigUebersetzung = db.uebSpeichern(
+                            u.titel, u.sprache, u.abschrift, u.inhalt, pfade.firstOrNull() ?: "",
+                            linkedMapOf(zielSprache to text)
+                        )
+                        eingang = emptyList()
+                        eingangOrdner(c).listFiles()?.forEach { it.delete() }
+                        return@launch
+                    }
                     val zf = buildString {
                         if (u.inhalt.isNotBlank()) append("## Auf einen Blick\n${u.inhalt}\n\n")
                         if (!schon) append("## Übersetzung ($zielSprache)\n${u.uebersetzung}\n\n")
@@ -9934,7 +10277,7 @@ object ScanWerk {
                     "magazin" -> "KI trennt die Beiträge …"
                     else -> "KI fasst zusammen …"
                 }
-                val a = Ai.scanAuswerten(text, typ, if (mitBildern) bilder else emptyList(), manga, bekannt)
+                val a = Ai.scanAuswerten(textMitSeiten, typ, if (mitBildern) bilder else emptyList(), manga, bekannt)
                 val datumHeute = java.text.SimpleDateFormat("dd.MM.", java.util.Locale.GERMANY).format(java.util.Date())
                 when (typ) {
                     "buch" -> {
@@ -9950,7 +10293,11 @@ object ScanWerk {
                         db.sammlungSetzen(sid)
                         val teile = a.beitraege.ifEmpty { listOf(a.titel to a.zf) }
                         val ids = teile.mapIndexed { i, (titel, zf) ->
-                            db.scanSpeichern(Scan(0, ts + i, "artikel", titel, a.quelle, a.datum, text, zf, pfade, emptyList(), emptyList(), sid))
+                            // Jeder Beitrag bekommt nur seine Seiten (Fotos + erkannter Text) – sonst alle
+                            val nr = a.beitragSeiten.getOrNull(i).orEmpty().filter { it in 1..pfade.size }
+                            val eigeneFotos = if (nr.isNotEmpty()) nr.map { pfade[it - 1] } else pfade
+                            val eigenerText = if (nr.isNotEmpty()) nr.joinToString("\n\n") { texte[it - 1] }.trim() else text
+                            db.scanSpeichern(Scan(0, ts + i, "artikel", titel, a.quelle, a.datum, eigenerText, zf, eigeneFotos, emptyList(), emptyList(), sid))
                         }
                         if (ids.size > 1) fertigSammlung = sid else fertig = ids.firstOrNull()
                     }
@@ -10227,6 +10574,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.offset
 
 /** Ein Foto der Serie: erst das eingefrorene Bild, dann der gefundene Zuschnitt. */
 private class SerienFoto(val pfad: String) {
@@ -10272,7 +10622,8 @@ fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
 
     val vorschau = remember {
         PreviewView(ctx).apply {
-            scaleType = PreviewView.ScaleType.FILL_CENTER
+            // Vorschau zeigt genau das spätere Foto (nichts abgeschnitten, schmale Ränder statt Zoom)
+            scaleType = PreviewView.ScaleType.FIT_CENTER
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
     }
@@ -10299,6 +10650,15 @@ fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
         onDispose { anbieter?.unbindAll() }
     }
     LaunchedEffect(licht, kamera) { kamera?.cameraControl?.enableTorch(licht) }
+    // Zoom: zwei Finger oder 1× / 2× – fotografiert wird genau so, wie es die Vorschau zeigt
+    var zoom by remember { mutableStateOf(1f) }
+    fun zoomSetzen(z: Float) {
+        val info = kamera?.cameraInfo?.zoomState?.value
+        val min = info?.minZoomRatio ?: 1f
+        val max = (info?.maxZoomRatio ?: 4f).coerceAtMost(8f)
+        zoom = z.coerceIn(min.coerceAtLeast(1f), max)
+        kamera?.cameraControl?.setZoomRatio(zoom)
+    }
 
     fun ausloesen() {
         if (ausloesend || !erlaubt) return
@@ -10366,7 +10726,14 @@ fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
     Surface(color = Color.Black, contentColor = Color.White, modifier = Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize()) {
             if (erlaubt) {
-                AndroidView({ vorschau }, Modifier.fillMaxSize())
+                AndroidView(
+                    { vorschau },
+                    Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, _, faktor, _ -> if (faktor != 1f) zoomSetzen(zoom * faktor) }
+                        }
+                )
             } else {
                 Column(
                     Modifier.align(Alignment.Center).padding(32.dp),
@@ -10421,6 +10788,24 @@ fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
                 ) {
                     if (f != null) KontrollBild(f, fotos.indexOf(f) + 1, onNochmal = { nochmal() })
                 }
+            }
+
+            // 1× / 2× über dem Auslöser
+            Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 122.dp)) {
+                    // 1× / 2× schnell wechseln (zeigt auch den Finger-Zoom an)
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.5f))
+                            .clickable { zoomSetzen(if (zoom < 1.5f) 2f else 1f) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            if (kotlin.math.abs(zoom - zoom.toInt()) < 0.05f) "${zoom.toInt()}×" else String.format(java.util.Locale.GERMANY, "%.1f×", zoom),
+                            style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
+                            color = if (zoom > 1.05f) Color(0xFFFFC107) else Color.White
+                        )
+                    }
             }
 
             // Fuß: Zähler · Auslöser · Fertig
@@ -12621,6 +13006,11 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.LocalContentColor
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 
 val AKZENTE = listOf(
     0xFF6750A4, 0xFF1E88E5, 0xFF00897B, 0xFF43A047, 0xFFF4511E, 0xFFE53935, 0xFFD81B60, 0xFF546E7A
@@ -12862,12 +13252,17 @@ fun Seite(
     onBack: () -> Unit,
     scroll: ScrollState = rememberScrollState(),
     knopf: @Composable () -> Unit = {},
+    /** Optional: Hinweise unten (z. B. „Gelöscht · Rückgängig“). */
+    hinweis: androidx.compose.material3.SnackbarHostState? = null,
     inhalt: @Composable ColumnScope.() -> Unit
 ) {
     ParallaxMelden(scroll)
     Scaffold(
         containerColor = Color.Transparent,
         contentColor = textFarbe(),
+        snackbarHost = {
+            if (hinweis != null) androidx.compose.material3.SnackbarHost(hinweis, Modifier.padding(bottom = spielerPlatz(130.dp, 0.dp)))
+        },
         floatingActionButton = {
             Box(Modifier.padding(bottom = spielerPlatz(130.dp, 0.dp))) { knopf() }
         },
@@ -12887,17 +13282,19 @@ fun Seite(
             }
         }
     ) { pad ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(pad)
-                .imePadding()
-                .verticalScroll(scroll)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            inhalt()
-            Spacer(Modifier.height(untenFrei()))
+        Box(Modifier.fillMaxSize().padding(pad)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding()
+                    .verticalScroll(scroll)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                inhalt()
+                Spacer(Modifier.height(untenFrei()))
+            }
+            SprungKnoepfe(scroll, Modifier.align(Alignment.CenterEnd))
         }
     }
 }
@@ -13549,6 +13946,112 @@ fun Modifier.randVerlauf(state: androidx.compose.foundation.lazy.LazyListState, 
             blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
         )
     }
+
+/**
+ * Sprung-Knöpfe am rechten Rand: oben nur ⤓, in der Mitte ⤒ und ⤓, unten nur ⤒.
+ * Erscheinen beim Scrollen, blenden nach 2 s Ruhe weich aus; bei kurzen Seiten gar nicht.
+ */
+@Composable
+fun SprungKnoepfe(
+    kannHoch: Boolean,
+    kannRunter: Boolean,
+    lang: Boolean,
+    scrollt: Boolean,
+    hoch: suspend () -> Unit,
+    runter: suspend () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    var zeigen by remember { mutableStateOf(false) }
+    LaunchedEffect(scrollt) {
+        if (scrollt) zeigen = true else {
+            kotlinx.coroutines.delay(2_000)
+            zeigen = false
+        }
+    }
+    Column(modifier.padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        listOf(true to (zeigen && lang && kannHoch), false to (zeigen && lang && kannRunter)).forEach { (nachOben, sichtbar) ->
+            androidx.compose.animation.AnimatedVisibility(
+                visible = sichtbar,
+                enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) +
+                    androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(220), initialScale = 0.6f),
+                exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(350)) +
+                    androidx.compose.animation.scaleOut(androidx.compose.animation.core.tween(350), targetScale = 0.6f)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .clickable { scope.launch { if (nachOben) hoch() else runter() } }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        // Pfeil mit Strich: ganz nach oben / ganz nach unten
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (nachOben) Box(Modifier.size(width = 14.dp, height = 2.dp).background(LocalContentColor.current))
+                            Icon(
+                                if (nachOben) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = if (nachOben) "Nach oben" else "Nach unten",
+                                modifier = Modifier.size(22.dp)
+                            )
+                            if (!nachOben) Box(Modifier.size(width = 14.dp, height = 2.dp).background(LocalContentColor.current))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SprungKnoepfe(s: ScrollState, modifier: Modifier = Modifier) = SprungKnoepfe(
+    kannHoch = s.canScrollBackward,
+    kannRunter = s.canScrollForward,
+    lang = s.viewportSize > 0 && s.maxValue > s.viewportSize,
+    scrollt = s.isScrollInProgress,
+    hoch = { s.animateScrollTo(0) },
+    runter = { s.animateScrollTo(s.maxValue) },
+    modifier = modifier
+)
+
+@Composable
+fun SprungKnoepfe(s: androidx.compose.foundation.lazy.LazyListState, modifier: Modifier = Modifier) {
+    val info = s.layoutInfo
+    SprungKnoepfe(
+        kannHoch = s.canScrollBackward,
+        kannRunter = s.canScrollForward,
+        lang = info.totalItemsCount > 0 && info.totalItemsCount >= 2 * info.visibleItemsInfo.size.coerceAtLeast(1),
+        scrollt = s.isScrollInProgress,
+        hoch = { if (s.firstVisibleItemIndex > 15) s.scrollToItem(0) else s.animateScrollToItem(0) },
+        runter = {
+            val letzte = (s.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+            if (letzte - s.firstVisibleItemIndex > 15) s.scrollToItem(letzte) else s.animateScrollToItem(letzte)
+            s.animateScrollBy(100_000f)
+        },
+        modifier = modifier
+    )
+}
+
+@Composable
+fun SprungKnoepfe(s: androidx.compose.foundation.lazy.grid.LazyGridState, modifier: Modifier = Modifier) {
+    val info = s.layoutInfo
+    SprungKnoepfe(
+        kannHoch = s.canScrollBackward,
+        kannRunter = s.canScrollForward,
+        lang = info.totalItemsCount > 0 && info.totalItemsCount >= 2 * info.visibleItemsInfo.size.coerceAtLeast(1),
+        scrollt = s.isScrollInProgress,
+        hoch = { if (s.firstVisibleItemIndex > 15) s.scrollToItem(0) else s.animateScrollToItem(0) },
+        runter = {
+            val letzte = (s.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+            if (letzte - s.firstVisibleItemIndex > 15) s.scrollToItem(letzte) else s.animateScrollToItem(letzte)
+            s.animateScrollBy(100_000f)
+        },
+        modifier = modifier
+    )
+}
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Themen.kt")"
@@ -13877,6 +14380,20 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.FilledTonalButton
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 
 /** Sprachen für den Übersetzer: Name (wie in der Anweisung an die KI) → Sprachcode (für die Vorlesestimme). */
 object Sprachen {
@@ -13886,6 +14403,25 @@ object Sprachen {
         "Kroatisch" to "hr", "Serbisch" to "sr", "Rumänisch" to "ro", "Griechisch" to "el", "Niederländisch" to "nl",
         "Portugiesisch" to "pt", "Persisch" to "fa", "Chinesisch" to "zh", "Japanisch" to "ja", "Vietnamesisch" to "vi"
     )
+
+    private val FLAGGEN = mapOf(
+        "de" to "🇩🇪", "en" to "🇬🇧", "tr" to "🇹🇷", "ru" to "🇷🇺", "uk" to "🇺🇦", "pl" to "🇵🇱", "ar" to "🇸🇦", "es" to "🇪🇸",
+        "fr" to "🇫🇷", "it" to "🇮🇹", "hr" to "🇭🇷", "sr" to "🇷🇸", "ro" to "🇷🇴", "el" to "🇬🇷", "nl" to "🇳🇱", "pt" to "🇵🇹",
+        "fa" to "🇮🇷", "zh" to "🇨🇳", "ja" to "🇯🇵", "vi" to "🇻🇳"
+    )
+
+    /** Flagge zu einem Sprachnamen (unbekannt: 🌐). */
+    fun flagge(name: String): String = code(name)?.let { FLAGGEN[it] } ?: "🌐"
+
+    /** Zuletzt genutzte Sprachen zuerst, dann alle anderen. */
+    fun sortiert(): List<String> {
+        val zuletzt = Einst.letzteSprachen.split("|").filter { n -> n.isNotBlank() && LISTE.any { it.first == n } }
+        return zuletzt + LISTE.map { it.first }.filter { it !in zuletzt }
+    }
+
+    fun genutzt(name: String) {
+        Einst.letzteSprachen = (listOf(name) + Einst.letzteSprachen.split("|").filter { it.isNotBlank() && it != name }).take(5).joinToString("|")
+    }
 
     /** Sprachcode zu einem (auch frei formulierten) Sprachnamen, z. B. „Englisch (USA)“ → en. */
     fun code(name: String): String? {
@@ -13901,12 +14437,13 @@ fun SprachWahl(wert: String, onWahl: (String) -> Unit) {
     Box {
         OutlinedButton(onClick = { offen = true }) { Text("🌍 $wert ▾") }
         DropdownMenu(expanded = offen, onDismissRequest = { offen = false }) {
-            Sprachen.LISTE.forEach { (name, _) ->
+            Sprachen.sortiert().forEach { name ->
                 DropdownMenuItem(
-                    text = { Text((if (name == wert) "✓ " else "") + name) },
+                    text = { Text((if (name == wert) "✓ " else "") + Sprachen.flagge(name) + "  " + name) },
                     onClick = {
                         offen = false
                         Einst.zielSprache = name
+                        Sprachen.genutzt(name)
                         onWahl(name)
                     }
                 )
@@ -13981,17 +14518,42 @@ fun UebersetzenDialog(text: String, titel: String, onClose: () -> Unit) {
     )
 }
 
-/** Eigene Übersetzer-Seite: Text eintippen oder einfügen, Sprache wird erkannt, ⇄ tauscht die Richtung. */
+/** Welche Übersetzungs-Karte offen ist (z. B. die gerade neu entstandene). */
+object UebersetzerSicht {
+    var offen by mutableStateOf<Long?>(null)
+}
+
+/**
+ * Übersetzer: Text eintippen/einfügen oder 📷 Foto (auch Handschrift). Jede Übersetzung wird als Karte gespeichert
+ * und steht darunter – zugeklappt mit kleinem Bild, aufgeklappt mit Titelbild, Sprach-Reitern und Vergleich.
+ */
 @Composable
-fun UebersetzerScreen(onBack: () -> Unit) {
+fun UebersetzerScreen(onBack: () -> Unit, oeffne: (String) -> Unit = {}, scroll: androidx.compose.foundation.ScrollState = rememberScrollState()) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val clip = LocalClipboardManager.current
+    val db = Db.get(ctx)
+    val rev = Live.rev
     var eingabe by remember { mutableStateOf("") }
     var ziel by remember { mutableStateOf(Einst.zielSprache) }
-    var ergebnis by remember { mutableStateOf<Ai.Uebersetzung?>(null) }
     var laedt by remember { mutableStateOf(false) }
     var fehler by remember { mutableStateOf<String?>(null) }
+    var fotoMenue by remember { mutableStateOf(false) }
+    val liste = remember(rev) { db.uebListe() }
+    val hinweis = remember { androidx.compose.material3.SnackbarHostState() }
+    var weg by remember { mutableStateOf(setOf<Long>()) }
+    val starter = rememberScanStarter(weiter = {
+        ScanWerk.zielTyp = "uebersetzen"
+        ScanWerk.fuerUebersetzer = true
+        oeffne("scannen")
+    })
+    // Fertig geworden, während man schon zurück war
+    LaunchedEffect(ScanWerk.fertigUebersetzung) {
+        ScanWerk.fertigUebersetzung?.let {
+            ScanWerk.fertigUebersetzung = null
+            UebersetzerSicht.offen = it
+        }
+    }
 
     fun los() {
         if (eingabe.isBlank()) return
@@ -13999,7 +14561,14 @@ fun UebersetzerScreen(onBack: () -> Unit) {
         fehler = null
         scope.launch {
             try {
-                ergebnis = Ai.uebersetzen(eingabe, ziel)
+                val e = Ai.uebersetzen(eingabe, ziel)
+                val titel = eingabe.trim().lineSequence().first().split(Regex("\\s+")).take(7).joinToString(" ").take(60) +
+                    if (eingabe.trim().length > 60) " …" else ""
+                val id = db.uebSpeichern(titel, e.sprache, eingabe.trim(), "", "", linkedMapOf(ziel to e.text))
+                Sprachen.genutzt(ziel)
+                UebersetzerSicht.offen = id
+                eingabe = ""
+                scroll.animateScrollTo(0)
             } catch (e: Exception) {
                 fehler = fehlerText(e)
             } finally {
@@ -14008,7 +14577,25 @@ fun UebersetzerScreen(onBack: () -> Unit) {
         }
     }
 
-    Seite("🌍 Übersetzer", onBack) {
+    fun wegwischen(e: UebEintrag) {
+        weg = weg + e.id
+        scope.launch {
+            hinweis.currentSnackbarData?.dismiss()
+            val r = kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                hinweis.showSnackbar(
+                    "Übersetzung gelöscht", actionLabel = "↶ Rückgängig",
+                    duration = androidx.compose.material3.SnackbarDuration.Indefinite
+                )
+            }
+            if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) weg = weg - e.id
+            else {
+                db.uebLoeschen(e.id)
+                weg = weg - e.id
+            }
+        }
+    }
+
+    Seite("🌍 Übersetzer", onBack, scroll, hinweis = hinweis) {
         OutlinedTextField(
             value = eingabe,
             onValueChange = { eingabe = it },
@@ -14017,52 +14604,255 @@ fun UebersetzerScreen(onBack: () -> Unit) {
             maxLines = 12,
             modifier = Modifier.fillMaxWidth()
         )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TextButton(onClick = { clip.getText()?.text?.let { eingabe = it } }) { Text("📋 Einfügen") }
+            Box {
+                TextButton(onClick = { fotoMenue = true }) { Text("📷 Foto") }
+                DropdownMenu(expanded = fotoMenue, onDismissRequest = { fotoMenue = false }) {
+                    DropdownMenuItem(text = { Text("📷  Kamera") }, onClick = { fotoMenue = false; starter.kamera() })
+                    DropdownMenuItem(text = { Text("🖼  Galerie") }, onClick = { fotoMenue = false; starter.galerie() })
+                }
+            }
             Spacer(Modifier.weight(1f))
-            SprachWahl(ziel) { ziel = it; if (eingabe.isNotBlank()) los() }
+            SprachWahl(ziel) { ziel = it; Einst.zielSprache = it }
         }
         Button(onClick = { los() }, enabled = !laedt && eingabe.isNotBlank(), modifier = Modifier.fillMaxWidth().height(52.dp)) {
-            Text(if (laedt) "Wird übersetzt …" else "Übersetzen ins $ziel")
+            if (laedt) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                Spacer(Modifier.width(10.dp))
+                Text(warteText("Wird übersetzt …"))
+            } else Text("${Sprachen.flagge(ziel)}  Übersetzen ins $ziel")
         }
         fehler?.let { FehlerKarte(it) { los() } }
-        val e = ergebnis
-        if (e != null && !laedt) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            (if (e.sprache.isNotBlank()) "${e.sprache} → " else "") + ziel,
-                            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
-                        )
-                        VorleseKnopf(e.text, "Übersetzung")
-                    }
-                    Formatiert(e.text)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = {
-                            clip.setText(AnnotatedString(e.text))
-                            Toast.makeText(ctx, "Kopiert", Toast.LENGTH_SHORT).show()
-                        }) { Text("Kopieren") }
-                        // ⇄: Übersetzung wird zur Eingabe, Ziel = bisherige Ausgangssprache
-                        val zurueck = Sprachen.LISTE.firstOrNull { e.sprache.lowercase().startsWith(it.first.lowercase()) }?.first
-                        if (zurueck != null && zurueck != ziel) {
-                            OutlinedButton(onClick = {
-                                eingabe = e.text
-                                ziel = zurueck
-                                Einst.zielSprache = zurueck
-                                los()
-                            }) { Text("⇄ Zurück ins $zurueck") }
+        Text(
+            "📷 Foto: auch Handschrift, alte Schriften und Schilder – wird abgeschrieben und übersetzt.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        val sichtbar = liste.filter { it.id !in weg }
+        if (sichtbar.isNotEmpty()) {
+            Text("Deine Übersetzungen", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+            sichtbar.forEach { e ->
+                androidx.compose.runtime.key(e.id) {
+                    WischWeg(onWeg = { wegwischen(e) }, text = "Löschen", aktiv = UebersetzerSicht.offen != e.id) {
+                        UebKarte(e, UebersetzerSicht.offen == e.id) {
+                            UebersetzerSicht.offen = if (UebersetzerSicht.offen == e.id) null else e.id
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/** Bild für Übersetzungen ohne Foto: Flaggen auf Farbverlauf. */
+@Composable
+private fun SprachBild(e: UebEintrag, modifier: Modifier, gross: Boolean) {
+    Box(
+        modifier.background(
+            Brush.linearGradient(listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.tertiaryContainer))
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        val von = Sprachen.flagge(e.sprache)
+        val nach = e.fassungen.keys.firstOrNull()?.let { Sprachen.flagge(it) } ?: "🌐"
         Text(
-            "Tipp: Fotos mit Text (auch Handschrift) übersetzt du im Reiter „Scans“ mit dem Typ „🌍 Übersetzen“.",
-            style = MaterialTheme.typography.bodySmall
+            if (gross) "$von  →  $nach" else "$von→$nach",
+            style = if (gross) MaterialTheme.typography.displaySmall else MaterialTheme.typography.titleMedium
         )
-        Spacer(Modifier.height(untenFrei()))
+    }
+}
+
+/** Eine gespeicherte Übersetzung. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun UebKarte(e: UebEintrag, offen: Boolean, umschalten: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clip = LocalClipboardManager.current
+    val db = Db.get(ctx)
+    val foto = remember(e.foto) { e.foto.takeIf { it.isNotBlank() && java.io.File(it).exists() } }
+    // Reiter: Original + alle Sprachfassungen
+    val reiter = listOf("" to e.original) + e.fassungen.toList()
+    val pager = androidx.compose.foundation.pager.rememberPagerState(initialPage = if (reiter.size > 1) 1 else 0) { reiter.size }
+    var vergleich by remember { mutableStateOf(false) }
+    var neuMenue by remember { mutableStateOf(false) }
+    var neuLaedt by remember { mutableStateOf<String?>(null) }
+    var neuFehler by remember { mutableStateOf<String?>(null) }
+    var vollbild by remember { mutableStateOf(false) }
+    // Nach neuer Sprache dorthin wechseln
+    var springeZu by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(reiter.size, springeZu) {
+        val z = springeZu ?: return@LaunchedEffect
+        val i = reiter.indexOfFirst { it.first == z }
+        if (i >= 0) {
+            pager.animateScrollToPage(i)
+            springeZu = null
+        }
+    }
+
+    fun neueSprache(name: String) {
+        Sprachen.genutzt(name)
+        if (e.fassungen.containsKey(name)) {
+            springeZu = name
+            return
+        }
+        neuLaedt = name
+        neuFehler = null
+        scope.launch {
+            try {
+                // Immer vom Original – so schleichen sich keine Fehler über Zwischenstufen ein
+                val u = Ai.uebersetzen(e.original, name)
+                db.uebFassung(e.id, name, u.text)
+                springeZu = name
+            } catch (x: Exception) {
+                neuFehler = fehlerText(x)
+            } finally {
+                neuLaedt = null
+            }
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column {
+            // Kopf: zugeklappt kleines Bild, Titel, Sprachen, erste Zeile
+            Row(
+                Modifier.fillMaxWidth().clickable { umschalten() }.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                androidx.compose.animation.AnimatedVisibility(visible = !offen) {
+                    Box(Modifier.padding(end = 12.dp).size(56.dp).clip(RoundedCornerShape(12.dp))) {
+                        if (foto != null) AsyncImage(
+                            model = ImageRequest.Builder(ctx).data(java.io.File(foto)).size(200).crossfade(true).build(),
+                            contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
+                        ) else SprachBild(e, Modifier.fillMaxSize(), false)
+                    }
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(e.titel.ifBlank { "Übersetzung" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = if (offen) 3 else 1, overflow = TextOverflow.Ellipsis)
+                    // Abzeichen: Ausgangssprache → alle übersetzten Sprachen
+                    Text(
+                        (if (e.sprache.isNotBlank()) Sprachen.flagge(e.sprache) + " " + e.sprache + " → " else "") +
+                            e.fassungen.keys.joinToString(" ") { Sprachen.flagge(it) },
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary
+                    )
+                    if (!offen) Text(
+                        vorschauZeile(e.fassungen.values.firstOrNull() ?: e.original),
+                        style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                KlappPfeil(offen, MaterialTheme.colorScheme.onSurface)
+            }
+            Aufklappen(offen, abstand = 0.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // Titelbild (antippen = groß und zoombar)
+                    if (foto != null) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(ctx).data(java.io.File(foto)).size(1400).crossfade(true).build(),
+                            contentDescription = e.titel, contentScale = ContentScale.FillWidth,
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).clickable { vollbild = true }
+                        )
+                    } else SprachBild(e, Modifier.fillMaxWidth().height(96.dp), true)
+                    Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (e.inhalt.isNotBlank()) {
+                            Text("Auf einen Blick", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            Formatiert(e.inhalt)
+                        }
+                        // Sprach-Reiter
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            reiter.forEachIndexed { i, (sprache, _) ->
+                                FilterChip(
+                                    selected = pager.currentPage == i,
+                                    onClick = { scope.launch { pager.animateScrollToPage(i) } },
+                                    label = {
+                                        Text(
+                                            if (sprache.isBlank()) "📄 Original" + (if (e.sprache.isNotBlank()) " " + Sprachen.flagge(e.sprache) else "")
+                                            else Sprachen.flagge(sprache) + " " + sprache
+                                        )
+                                    }
+                                )
+                            }
+                            Box {
+                                AssistChip(
+                                    onClick = { neuMenue = true },
+                                    label = { Text(if (neuLaedt != null) "⏳ ${Sprachen.flagge(neuLaedt!!)}" else "➕ 🌍") }
+                                )
+                                DropdownMenu(expanded = neuMenue, onDismissRequest = { neuMenue = false }) {
+                                    Sprachen.sortiert().forEach { name ->
+                                        DropdownMenuItem(
+                                            text = { Text((if (e.fassungen.containsKey(name)) "✓ " else "") + Sprachen.flagge(name) + "  " + name) },
+                                            onClick = { neuMenue = false; neueSprache(name) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        neuFehler?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                        val aktuell = reiter.getOrNull(pager.currentPage) ?: reiter.first()
+                        val spracheAktuell = aktuell.first.ifBlank { e.sprache }
+                        // Vergleich: Original und gewählte Sprache Absatz für Absatz
+                        if (vergleich && pager.currentPage > 0) {
+                            val links = e.original.split(Regex("\\n\\s*\\n")).map { it.trim() }.filter { it.isNotBlank() }
+                            val rechts = aktuell.second.split(Regex("\\n\\s*\\n")).map { it.trim() }.filter { it.isNotBlank() }
+                            for (i in 0 until maxOf(links.size, rechts.size)) {
+                                Column(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)).padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    links.getOrNull(i)?.let {
+                                        Text(Sprachen.flagge(e.sprache) + "  " + it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    rechts.getOrNull(i)?.let { Text(Sprachen.flagge(aktuell.first) + "  " + it, style = MaterialTheme.typography.bodyMedium) }
+                                }
+                            }
+                        } else {
+                            androidx.compose.foundation.pager.HorizontalPager(
+                                state = pager,
+                                verticalAlignment = Alignment.Top,
+                                pageSpacing = 16.dp,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { p ->
+                                Formatiert(reiter[p].second, id = "ueb|${e.id}|${reiter[p].first}")
+                            }
+                        }
+                        // Aktionen für die sichtbare Sprache
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilledTonalButton(onClick = {
+                                Sprecher.vorlesen(
+                                    ctx, "ueb|${e.id}|${aktuell.first}", e.titel + " (" + spracheAktuell + ")", aktuell.second,
+                                    bildUrl = foto?.let { "file://$it" }, sprache = Sprachen.code(spracheAktuell)
+                                )
+                            }) { Text("🔊 Vorlesen") }
+                            OutlinedButton(onClick = {
+                                clip.setText(AnnotatedString(Md.whatsapp(aktuell.second)))
+                                Toast.makeText(ctx, "Kopiert", Toast.LENGTH_SHORT).show()
+                            }) { Text("📋") }
+                            OutlinedButton(onClick = { teilen(ctx, Md.whatsapp(aktuell.second)) }) { Text("⤴ Teilen") }
+                            if (reiter.size > 1) {
+                                FilterChip(selected = vergleich, onClick = { vergleich = !vergleich }, label = { Text("⇆ Vergleich") })
+                            }
+                        }
+                        // Fragen zum Text (wie bei Artikeln)
+                        ArtikelChat(
+                            ArtikelText(e.titel, "Übersetzung", "ueb:${e.id}", e.original, false),
+                            e.fassungen.values.firstOrNull() ?: ""
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+            }
+        }
+    }
+    if (vollbild && foto != null) {
+        FotoGalerie(listOf(Foto("file://$foto")), 0, e.titel, onClose = { vollbild = false })
     }
 }
 AISNIP_EOF
@@ -14952,11 +15742,13 @@ fun ArtikelAnsicht(
                 }
             }
         } else {
+            val lauf = rememberScrollState()
+            Box(Modifier.fillMaxSize()) {
             Column(
                 Modifier
                     .fillMaxSize()
                     .then(if (imFenster) Modifier else Modifier.statusBarsPadding().navigationBarsPadding().imePadding())
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(lauf)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -14969,6 +15761,9 @@ fun ArtikelAnsicht(
                 extra?.invoke()
                 teilChat()
                 Spacer(Modifier.height(untenFrei()))
+            }
+            // ⤒ / ⤓ – z. B. zum Chat am Ende und zurück
+            SprungKnoepfe(lauf, Modifier.align(Alignment.CenterEnd))
             }
         }
     }
@@ -16610,6 +17405,7 @@ val HILFE = listOf(
         "1. Beim ersten Start zustimmen.",
         "2. Auf „Zugriff freigeben“ tippen und AI Snip einschalten. Ist der Schalter grau: „App-Info“ → ⋮ oben rechts → „Eingeschränkte Einstellungen zulassen“.",
         "Anbieter: OpenAI, Google Gemini, Anthropic Claude, Groq, Cerebras oder ein eigener (OpenAI-kompatibler) Dienst. Kostenlos nutzbar: Gemini, Groq und Cerebras (mit Tageslimit).",
+        "⤒ / ⤓ Sprung-Knöpfe: Beim Scrollen erscheinen rechts am Rand runde Knöpfe – oben nur ⤓ (ganz nach unten), in der Mitte beide, unten nur ⤒ (ganz nach oben). Nach 2 Sekunden Ruhe blenden sie aus; bei kurzen Seiten gibt es sie nicht.",
         "3. Einstellungen → KI-Anbieter → „🔑 API-Key holen“: Die Seite öffnet sich direkt. Schlüssel erstellen, kopieren, in der App „📋 Einfügen“ und „Key prüfen“ antippen. Google Gemini bietet ein kostenloses Kontingent, OpenAI braucht Guthaben."
     ),
     "Chats" to listOf(
@@ -16739,7 +17535,7 @@ val HILFE = listOf(
         "📷 Scannen: Kamera oder Galerie (auch mehrere Seiten). Oder in jeder App ein Bild teilen → „AI Snip“ (derselbe Eintrag wie für Links – kein zusätzliches Symbol). App-Symbol lange drücken → „Scannen“ öffnet direkt die Kamera.",
         "✂ Zuschneiden: AI Snip sucht den Artikel im Foto automatisch (Überschrift + zugehörige Spalte, ohne Menüs und Werbung). Ecken ziehen – eine Lupe hilft beim genauen Setzen; schräg gezogene Ecken werden gerade entzerrt. ✨ Auto · ⟳ Drehen · ⬚ Ganzes Bild · ☀ Lesbar (mehr Kontrast für Papierfotos – sofort in der Vorschau sichtbar). Bei Magazin, Buch und Dokument schneidet Auto eng am Text zu; ein Typwechsel setzt den Zuschnitt neu.",
         "Mehrere Seiten: „📷 ➕ Seite“ unten neben „Übernehmen“ (Kamera, Serie oder Galerie). Die Seitenleiste springt zur aktuellen Seite; ein Vorschaubild lange drücken = nach vorne, nach hinten oder entfernen.",
-        "📚 Serie (Scans → 📷 → Serie, oder ➕ Seite → Serie): Die Kamera bleibt offen. Nach jedem Foto zeigt AI Snip 2 Sekunden den automatischen Zuschnitt, dann geht es gleich weiter. ↶ Nochmal verwirft das Foto, 🔦 Licht, „⫿ Doppelseiten teilen“ bei Buch und Magazin. Drehen, Teilen und Rahmen laufen schon beim Fotografieren – „✓ Fertig“ ist sofort im Zuschnitt.",
+        "📚 Serie (Scans → 📷 → Serie, oder ➕ Seite → Serie): Die Kamera bleibt offen. Nach jedem Foto zeigt AI Snip 2 Sekunden den automatischen Zuschnitt, dann geht es gleich weiter. ↶ Nochmal verwirft das Foto, 🔦 Licht, „⫿ Doppelseiten teilen“ bei Buch und Magazin. Die Vorschau zeigt genau das spätere Foto; zoomen mit zwei Fingern oder „1× / 2×“. Drehen, Teilen und Rahmen laufen schon beim Fotografieren – „✓ Fertig“ ist sofort im Zuschnitt.",
         "Typ oben wählen: 📰 Artikel oder 📄 Dokument (Brief, Rechnung, Bescheid) – AI Snip schlägt ihn selbst vor. Mehrere Seiten: ➕ Seite, ◀ ▶ zum Umsortieren, 🗑 zum Entfernen.",
         "Die Texterkennung läuft auf dem Handy (Google ML Kit) – das Foto verlässt das Handy nicht, nur der erkannte Text geht an die KI.",
         "Artikel: Zusammenfassung wie im Feed. „🔎 Artikel im Netz suchen“ sucht über Google News (kostenlos) und zeigt bis zu 3 Funde als aufklappbare Unterkarten – aufgeklappt wie ein Artikel aus dem Feed, mit „⚖ Vergleichen“ (Foto gegen Online-Fassung). Findet Google News nichts, sucht die KI im Web.",
@@ -16756,13 +17552,16 @@ val HILFE = listOf(
         "Chats: 🌍 im Antwortfeld – mit Text darin wird deine Antwort in die Sprache des Chats übersetzt (Ton und Emojis bleiben), bei leerem Feld werden die letzten Nachrichten übersetzt.",
         "Markierten Text teilen → „AI Snip“ → „🌍 Text übersetzen“.",
         "Sprache der App: Im Einrichtungs-Assistenten (erster Schritt) Deutsch, English, Türkçe, Русский oder 中文 wählen. Zusammenfassungen, Überblicke, Chat-Antworten und Vorlesen kommen dann in dieser Sprache; die News-Auswahl zeigt passende Quellen. Ändern: Einstellungen → Antwortsprache oder Assistent neu starten.",
-        "Übersetzer-Seite: Scans → 📷 → „🌍 Übersetzer“ oder App-Symbol lange drücken → „Übersetzer“. Text eintippen oder einfügen, ⇄ übersetzt zurück."
+        "Übersetzer-Seite: Scans → 📷 → „🌍 Übersetzer“ oder App-Symbol lange drücken → „Übersetzer“. Text eintippen, einfügen oder „📷 Foto“ (auch Handschrift).",
+        "Jede Übersetzung wird als Karte darunter gespeichert: zugeklappt kleines Bild, Titel und Flaggen; antippen klappt auf (Titelbild antippen = groß).",
+        "In der Karte: Reiter „📄 Original“ und je Sprache – seitlich wischen wechselt. „➕ 🌍“ übersetzt in eine weitere Sprache (immer vom Original); zuletzt genutzte Sprachen stehen oben. „⇆ Vergleich“ zeigt Original und Übersetzung Absatz für Absatz. 🔊, 📋 und ⤴ gelten für die sichtbare Sprache; unten Fragen zum Text. Zugeklappte Karte nach rechts wischen = löschen."
     ),
     "Bücher, Magazine & Comics" to listOf(
         "📖 Buch: Seiten scannen – AI Snip schreibt eine Inhaltsangabe (Roman: Handlung und Figuren, Sachbuch: Kernaussagen und Merksätze). Kopfzeilen und Seitenzahlen werden ignoriert.",
         "Bücherregal: Im Reiter „Scans“ unter „📖 Bücher“. Ein Tipp öffnet das Buch: „➕ Weiterlesen“ hängt neue Seiten an, „📜 Bisher passiert“ fasst alles bis zur letzten Seite zusammen – ohne Vorgriff auf später. 👥 Figuren bzw. 📚 Begriffe wachsen mit jedem Scan.",
         "Doppelseiten: Beim Typ Buch erscheint bei Querformat „⫿ Teilen“ – das Foto wird an der Mitte zwischen den Textspalten in linke und rechte Seite geteilt.",
         "📘 Magazin: Eine Seite mit mehreren Beiträgen wird in einzelne Artikelkarten getrennt; die Ausgabe hält sie zusammen (Titel und Heftnummer werden erkannt – oder selbst benennen: „➕ Neue Ausgabe …“ bzw. ✎ zum Umbenennen, z. B. „WWF Magazin 1“; bei Büchern auch Autor). Jeder Beitrag kann einzeln im Netz gesucht werden.",
+        "Jeder Beitrag bekommt nur seine eigenen Seiten (Foto und erkannter Text). In der Ausgabe: Beitrag nach rechts wischen = löschen (5 Sekunden „↶ Rückgängig“). Nach dem Öffnen eines Beitrags geht es in der Ausgabe an derselben Stelle weiter.",
         "💬 Comic: Hier schaut die KI auch auf die Bilder (Gemini, Claude oder ChatGPT nötig – kostet mehr Tokens). Lesereihenfolge links → rechts oder „⇠ Manga“. Fremdsprachige Sprechblasen werden übersetzt.",
         "Vorlesen: In Buch und Ausgabe liest „▶ Alle Abschnitte/Beiträge vorlesen“ alles nacheinander – ⏩ springt zum nächsten."
     ),
@@ -18884,6 +19683,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.combinedClickable
 import androidx.core.content.ContextCompat
+import androidx.compose.ui.draw.alpha
 
 private val SCAN_DATUM = SimpleDateFormat("dd.MM.yy HH:mm", Locale.GERMANY)
 
@@ -19061,15 +19861,17 @@ fun ScanKarte(s: Scan, onClick: () -> Unit) {
     val ctx = LocalContext.current
     Card(modifier = Modifier.fillMaxWidth().clickable { onClick() }) {
         Column {
-            s.fotos.firstOrNull()?.let { f ->
+            val da = remember(s.fotos) { s.fotos.filter { File(it).exists() } }
+            if (s.fotos.isNotEmpty()) {
                 Box(Modifier.fillMaxWidth().height(160.dp)) {
-                    AsyncImage(
+                    val f = da.firstOrNull()
+                    if (f != null) AsyncImage(
                         model = ImageRequest.Builder(ctx).data(File(f)).size(900).crossfade(true).build(),
                         contentDescription = s.titel,
                         contentScale = ContentScale.Crop,
                         alignment = Alignment.TopCenter,
                         modifier = Modifier.fillMaxSize()
-                    )
+                    ) else FotoPlatzhalter(scanTypName(s.typ).substringBefore(' '), Modifier.fillMaxSize())
                     if (s.fotos.size > 1) {
                         Text(
                             "📄 ${s.fotos.size} Seiten",
@@ -19176,11 +19978,8 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
             z = ScanWerk.zeilen(s.bild)
         }
         if (ersteSeite && !typGewaehlt) typ = ScanWerk.typVorschlag(z)
-        // Artikel: Überschrift + Spalte; Magazin/Buch/Dokument (oder keine Überschrift gefunden): eng um den ganzen Text
-        val r = (if (typ == "artikel" || typ == "uebersetzen") ScanWerk.artikelRahmen(z, s.bild.width, s.bild.height) else null)
-            ?: ScanWerk.textRahmen(z, s.bild.width, s.bild.height)
-        s.ecken = if (r != null) listOf(PointF(r.left, r.top), PointF(r.right, r.top), PointF(r.right, r.bottom), PointF(r.left, r.bottom))
-        else ScanSeite.ganz(s.bild)
+        // Artikel: Überschrift + Spalte; Magazin/Buch/Dokument: Papierkante – fremder Text drumherum zählt nicht
+        s.ecken = withContext(Dispatchers.Default) { ScanWerk.eckenFinden(s.bild, z, typ) }
         sucht = false
     }
 
@@ -19217,6 +20016,7 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                 ScanWerk.ziel = 0L
                 ScanWerk.zielTyp = ""
                 ScanWerk.vorarbeit.clear()
+                ScanWerk.fuerUebersetzer = false
             }
         }
     }
@@ -19224,6 +20024,14 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
         ScanWerk.fertig?.let {
             ScanWerk.fertig = null
             onFertig(it)
+        }
+    }
+    // Foto aus dem Übersetzer: zurück zum Übersetzer, die neue Karte ist dort aufgeklappt
+    LaunchedEffect(ScanWerk.fertigUebersetzung) {
+        ScanWerk.fertigUebersetzung?.let {
+            ScanWerk.fertigUebersetzung = null
+            UebersetzerSicht.offen = it
+            onBack()
         }
     }
     LaunchedEffect(ScanWerk.fertigSammlung) {
@@ -19954,7 +20762,25 @@ private fun FundKarte(f: ScanFund, s: Scan, scanArtikel: ArtikelText, startOffen
 // ======================= Bücher & Magazin-Ausgaben =======================
 
 /** Titelbild einer Sammlung = erstes Foto der ersten Seite. */
-private fun titelbild(db: Db, s: Sammlung): String? = db.scansIn(s.id).firstOrNull()?.fotos?.firstOrNull()
+/** Titelbild: erstes noch vorhandenes Foto irgendeines Beitrags (auch wenn der erste gelöscht wurde). */
+private fun titelbild(db: Db, s: Sammlung): String? = titelbild(db.scansIn(s.id))
+
+private fun titelbild(teile: List<Scan>): String? = teile.asSequence().flatMap { it.fotos.asSequence() }.firstOrNull { File(it).exists() }
+
+/** Schöner Platzhalter, wenn ein Foto fehlt. */
+@Composable
+fun FotoPlatzhalter(symbol: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier.background(
+            androidx.compose.ui.graphics.Brush.linearGradient(
+                listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.secondaryContainer)
+            )
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(symbol.ifBlank { "📄" }, style = MaterialTheme.typography.displaySmall, modifier = Modifier.alpha(0.55f))
+    }
+}
 
 /** Kleine Buchkachel fürs Regal (Cover hochkant). */
 @Composable
@@ -19992,7 +20818,7 @@ fun SammlungKarte(b: Sammlung, modifier: Modifier = Modifier, onClick: () -> Uni
     val db = Db.get(ctx)
     val rev = Live.rev
     val teile = remember(b.id, rev) { db.scansIn(b.id) }
-    val cover = teile.firstOrNull()?.fotos?.firstOrNull()
+    val cover = remember(teile) { titelbild(teile) }
     Card(modifier = modifier.fillMaxWidth().clickable { onClick() }) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -20021,7 +20847,11 @@ fun SammlungKarte(b: Sammlung, modifier: Modifier = Modifier, onClick: () -> Uni
 
 /** Buch bzw. Ausgabe: Cover, Weiterlesen, „Bisher passiert“, Figuren/Begriffe und alle Abschnitte bzw. Beiträge. */
 @Composable
-fun SammlungAnsicht(id: Long, onBack: () -> Unit, oeffne: (String) -> Unit, zeigeScan: (Long) -> Unit) {
+fun SammlungAnsicht(
+    id: Long, onBack: () -> Unit, oeffne: (String) -> Unit, zeigeScan: (Long) -> Unit,
+    /** Bleibt erhalten: nach dem Öffnen eines Beitrags geht es an derselben Stelle weiter. */
+    scroll: androidx.compose.foundation.ScrollState = rememberScrollState()
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val db = Db.get(ctx)
@@ -20045,7 +20875,7 @@ fun SammlungAnsicht(id: Long, onBack: () -> Unit, oeffne: (String) -> Unit, zeig
         oeffne("scannen")
     })
     val sig = teile.joinToString(",") { it.id.toString() }
-    val cover = teile.firstOrNull()?.fotos?.firstOrNull()
+    val cover = remember(teile) { titelbild(teile) }
 
     fun bisherErstellen() {
         bisherLaeuft = true
@@ -20062,7 +20892,28 @@ fun SammlungAnsicht(id: Long, onBack: () -> Unit, oeffne: (String) -> Unit, zeig
         }
     }
 
-    Seite(if (buch) "📖 Buch" else "📘 Ausgabe", onBack) {
+    // Beitrag nach rechts wischen = löschen, 5 Sekunden „Rückgängig“
+    val hinweis = remember { androidx.compose.material3.SnackbarHostState() }
+    var weg by remember { mutableStateOf(setOf<Long>()) }
+    fun wegwischen(s: Scan) {
+        weg = weg + s.id
+        scope.launch {
+            hinweis.currentSnackbarData?.dismiss()
+            val r = kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                hinweis.showSnackbar(
+                    "„${s.titel.take(40)}“ gelöscht", actionLabel = "↶ Rückgängig",
+                    duration = androidx.compose.material3.SnackbarDuration.Indefinite
+                )
+            }
+            if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) weg = weg - s.id
+            else {
+                db.scanLoeschen(s.id)
+                weg = weg - s.id
+            }
+        }
+    }
+
+    Seite(if (buch) "📖 Buch" else "📘 Ausgabe", onBack, scroll, hinweis = hinweis) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.width(110.dp).height(156.dp)
@@ -20163,10 +21014,21 @@ fun SammlungAnsicht(id: Long, onBack: () -> Unit, oeffne: (String) -> Unit, zeig
             }
         }
         Text(if (buch) "Abschnitte" else "Beiträge", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
-        teile.forEachIndexed { i, s ->
+        teile.filter { it.id !in weg }.forEachIndexed { i, s ->
+          androidx.compose.runtime.key(s.id) {
+           WischWeg(onWeg = { wegwischen(s) }, text = "Löschen") {
             Card(modifier = Modifier.fillMaxWidth().clickable { zeigeScan(s.id) }) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${i + 1}", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(34.dp))
+                    Text("${i + 1}", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(30.dp))
+                    // Kleines Bild der eigenen Seite
+                    val bild = remember(s.fotos) { s.fotos.firstOrNull { File(it).exists() } }
+                    if (bild != null) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(ctx).data(File(bild)).size(200).crossfade(true).build(),
+                            contentDescription = null, contentScale = ContentScale.Crop,
+                            modifier = Modifier.padding(end = 10.dp).size(48.dp).clip(RoundedCornerShape(8.dp))
+                        )
+                    }
                     Column(Modifier.weight(1f)) {
                         Text(s.titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(vorschauZeile(s.zf), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -20174,6 +21036,8 @@ fun SammlungAnsicht(id: Long, onBack: () -> Unit, oeffne: (String) -> Unit, zeig
                     VorleseKnopf(s.zf, s.titel)
                 }
             }
+           }
+          }
         }
         TextButton(onClick = { loeschen = true }) {
             Text(if (buch) "🗑 Buch löschen (mit allen Seiten)" else "🗑 Ausgabe löschen", color = MaterialTheme.colorScheme.error)
@@ -22667,6 +23531,8 @@ fun WischWeg(
     text: String,
     modifier: Modifier = Modifier,
     deckkraft: Float = 1f,
+    /** false = Wischen aus (z. B. aufgeklappte Karte mit eigenen Wisch-Reitern) */
+    aktiv: Boolean = true,
     inhalt: @Composable () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -22694,7 +23560,8 @@ fun WischWeg(
             Modifier
                 .offset { IntOffset(versatz.value.roundToInt(), 0) }
                 .then(if (wischt) Modifier.border(2.dp, Color(0xFFE53935), form) else Modifier)
-                .pointerInput(Unit) {
+                .pointerInput(aktiv) {
+                    if (!aktiv) return@pointerInput
                     awaitEachGesture {
                         val runter = awaitFirstDown(requireUnconsumed = false)
                         val schwelle = viewConfiguration.touchSlop * 1.5f
