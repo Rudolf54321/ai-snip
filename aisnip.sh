@@ -12620,6 +12620,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 
 val AKZENTE = listOf(
     0xFF6750A4, 0xFF1E88E5, 0xFF00897B, 0xFF43A047, 0xFFF4511E, 0xFFE53935, 0xFFD81B60, 0xFF546E7A
@@ -13197,7 +13198,7 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
             .padding(horizontal = 10.dp, vertical = if (gross) 6.dp else 4.dp)
             // Nach oben wischen = aufklappen, nach unten = Mini-Leiste
             .pointerInput(video) {
-                if (!video) androidx.compose.foundation.gestures.detectVerticalDragGestures(
+                if (!video) detectVerticalDragGestures(
                     onDragStart = { zug = 0f },
                     onDragEnd = {
                         if (zug < -24f) Einst.spielerGross = true
