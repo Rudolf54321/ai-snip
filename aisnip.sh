@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.12.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.13 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,12 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.13 – Schönerer Player, aufgeräumte Artikel
+
+- 🎵 **Player in der Android-Leiste:** Titel + „Abschnitt 3 von 8“, Fortschrittsbalken zum Ziehen, Knöpfe für Tempo und ✕ Beenden, pausiert wegwischbar, verschwindet nach dem Ende von selbst, Artikelfoto (sonst AI-Snip-Bild) leicht abgedunkelt, Antippen öffnet den Artikel.
+- 📰 **Artikel-Ansicht:** Datum über dem Titel, darunter ▶ Vorlesen · ♡ Merken · ⤴ Teilen · 🌐 Original. Bezahlschranken-Hinweis als schmale Zeile, Optionen kompakt „⚙ Artikel · Mittel · Gemischt ▾“.
+- 🖼 **Keine doppelten Fotos mehr:** auch andere Zuschnitte und Größen desselben Bildes werden erkannt.
+
 ## Neu in AI Snip 3.12.1 – Eigene Nachrichten
 
 - 💬 **Selbst gesendete Nachrichten** gelten nicht mehr als neu und leuchten nicht auf.
@@ -222,7 +228,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.12.1
+3.13
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -5765,6 +5771,16 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
     }
 
     /** Aufgelöste echte Adresse eines Google-News-Artikels speichern. */
+    /** Zeit eines Artikels für die Datumszeile: Feed (Veröffentlichung), sonst gemerkt bzw. gescannt. 0 = unbekannt */
+    fun artikelZeit(url: String): Long {
+        if (url.isBlank()) return 0L
+        if (url.startsWith("scan:")) return url.removePrefix("scan:").toLongOrNull()?.let { scan(it)?.ts } ?: 0L
+        val feed = readableDatabase.rawQuery("SELECT ts FROM feed WHERE link = ? OR original = ? ORDER BY ts DESC LIMIT 1", arrayOf(url, url))
+            .use { if (it.moveToFirst()) it.getLong(0) else 0L }
+        if (feed > 0) return feed
+        return readableDatabase.rawQuery("SELECT ts FROM merk WHERE url = ?", arrayOf(url)).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+    }
+
     fun feedTitel(link: String): String =
         readableDatabase.rawQuery("SELECT titel FROM feed WHERE link = ?", arrayOf(link)).use { if (it.moveToFirst()) it.getString(0) ?: "" else "" }
 
@@ -7562,32 +7578,68 @@ fun alleFotos(titelbild: String, fotos: List<Foto>): List<Foto> {
 }
 
 /** Kleiner Bild-Fingerabdruck (8×8 Helligkeit): gleiche Fotos – auch anders benannt – haben fast denselben. */
-suspend fun fotoFingerabdruck(ctx: Context, url: String): Long? = try {
-    val req = ImageRequest.Builder(ctx).data(url).size(32, 32).allowHardware(false).build()
+/** Fingerabdruck eines Fotos: ganzes Bild, Bildmitte und Farbverteilung – erkennt auch andere Zuschnitte desselben Fotos. */
+class FotoAbdruck(val voll: Long, val mitte: Long, val farben: FloatArray)
+
+private fun mittelHash(b: android.graphics.Bitmap): Long {
+    val k = android.graphics.Bitmap.createScaledBitmap(b, 8, 8, true)
+    val px = IntArray(64)
+    k.getPixels(px, 0, 8, 0, 0, 8, 8)
+    val grau = px.map { ((it shr 16) and 255) * 30 + ((it shr 8) and 255) * 59 + (it and 255) * 11 }
+    val mittel = grau.average()
+    var h = 0L
+    grau.forEachIndexed { i, g -> if (g > mittel) h = h or (1L shl i) }
+    return h
+}
+
+suspend fun fotoAbdruck(ctx: Context, url: String): FotoAbdruck? = try {
+    val req = ImageRequest.Builder(ctx).data(url).size(96, 96).allowHardware(false).build()
     val bmp = (ctx.imageLoader.execute(req).drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
-    if (bmp == null) null else {
-        val k = android.graphics.Bitmap.createScaledBitmap(bmp, 8, 8, true)
-        val px = IntArray(64)
-        k.getPixels(px, 0, 8, 0, 0, 8, 8)
-        val grau = px.map { ((it shr 16) and 255) * 30 + ((it shr 8) and 255) * 59 + (it and 255) * 11 }
-        val mittel = grau.average()
-        var h = 0L
-        grau.forEachIndexed { i, g -> if (g > mittel) h = h or (1L shl i) }
-        h
+    if (bmp == null || bmp.width < 4 || bmp.height < 4) null else {
+        val voll = mittelHash(bmp)
+        // Mitte (60 %) – bleibt bei engerem/weiterem Zuschnitt fast gleich
+        val mw = (bmp.width * 0.6f).toInt().coerceAtLeast(4)
+        val mh = (bmp.height * 0.6f).toInt().coerceAtLeast(4)
+        val mitte = mittelHash(android.graphics.Bitmap.createBitmap(bmp, (bmp.width - mw) / 2, (bmp.height - mh) / 2, mw, mh))
+        // Farbverteilung: 4×4×4 Fächer
+        val px = IntArray(bmp.width * bmp.height)
+        bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+        val f = FloatArray(64)
+        for (p in px) {
+            val i = (((p shr 16) and 255) / 64) * 16 + (((p shr 8) and 255) / 64) * 4 + ((p and 255) / 64)
+            f[i] += 1f
+        }
+        for (i in f.indices) f[i] /= px.size.toFloat()
+        FotoAbdruck(voll, mitte, f)
     }
 } catch (_: Exception) {
     null
 }
 
-/** Doppelte Fotos (gleiches Bild, andere Größe/Adresse) finden – behalten wird das schärfere. */
+/** Dasselbe Foto? Auch wenn eines davon enger zugeschnitten oder kleiner ist. */
+fun gleichesFoto(a: FotoAbdruck, b: FotoAbdruck): Boolean {
+    val bits = minOf(
+        java.lang.Long.bitCount(a.voll xor b.voll), java.lang.Long.bitCount(a.mitte xor b.mitte),
+        java.lang.Long.bitCount(a.mitte xor b.voll), java.lang.Long.bitCount(a.voll xor b.mitte)
+    )
+    var farbe = 0f
+    for (i in 0 until 64) farbe += minOf(a.farben[i], b.farben[i])
+    return bits <= 6 || (bits <= 13 && farbe >= 0.8f) || (bits <= 18 && farbe >= 0.92f)
+}
+
+/** Doppelte Fotos (gleiches Bild, andere Größe/Adresse/Zuschnitt) finden – behalten wird das schärfere. */
 suspend fun doppelteFotos(ctx: Context, fotos: List<Foto>): Set<String> {
-    val behalten = mutableListOf<Pair<Foto, Long>>()
+    val behalten = mutableListOf<Pair<Foto, FotoAbdruck?>>()
     val weg = mutableSetOf<String>()
     for (f in fotos) {
-        val h = fotoFingerabdruck(ctx, f.url) ?: continue
-        val i = behalten.indexOfFirst { java.lang.Long.bitCount(it.second xor h) <= 6 }
+        // Gleiche Adresse bis auf Größe/Zuschnitt (?w=800&crop=…) → dasselbe Bild, ohne laden zu müssen
+        val schluessel = ArtikelLeser.fotoSchluessel(f.url)
+        val h = fotoAbdruck(ctx, f.url)
+        val i = behalten.indexOfFirst { (g, gh) ->
+            ArtikelLeser.fotoSchluessel(g.url) == schluessel || (h != null && gh != null && gleichesFoto(gh, h))
+        }
         if (i < 0) {
-            behalten += f to h
+            if (h != null || f == fotos.first()) behalten += f to h
         } else if (ArtikelLeser.fotoBreite(f.url) > ArtikelLeser.fotoBreite(behalten[i].first.url)) {
             weg += behalten[i].first.url
             behalten[i] = f to h
@@ -12411,6 +12463,7 @@ object Sprecher {
                                 sitzungAktualisieren()
                                 app?.let { VorleseService.aktualisieren(it) }
                             }
+                            spaeterAufraeumen()
                         }
                     }
 
@@ -12672,6 +12725,7 @@ object Sprecher {
             audioAus()
             sitzungAktualisieren()
             VorleseService.aktualisieren(c)
+            spaeterAufraeumen()
         }
     }
 
@@ -12999,6 +13053,29 @@ object Sprecher {
         }
     }
 
+    /** Fertig vorgelesen: Player in der Android-Leiste nach einer Minute von selbst entfernen. */
+    private fun spaeterAufraeumen() {
+        val c = app ?: return
+        val id = textId
+        bereich.launch {
+            delay(60_000)
+            if (!spricht && textId == id && modus != Modus.VIDEO) beenden(c)
+        }
+    }
+
+    /** Zu einem Satz springen (Fortschrittsbalken in der Android-Leiste). */
+    fun springeZuSatz(ctx: Context, i: Int) {
+        if (saetze.isEmpty()) return
+        val war = spricht
+        if (war) pause()
+        index = i.coerceIn(0, saetze.lastIndex)
+        folgen = true
+        if (war) weiter(ctx) else sitzungAktualisieren()
+    }
+
+    /** Geschätzte Lesezeit (für Fortschrittsbalken der Android-Leiste): ~15 Zeichen/s beim eingestellten Tempo. */
+    private fun msFuerZeichen(z: Int): Long = (z / (15f * Einst.tempo.coerceAtLeast(0.5f)) * 1000f).toLong()
+
     fun pause() {
         when (modus) {
             Modus.GERAET -> tts?.stop()
@@ -13016,7 +13093,11 @@ object Sprecher {
         spricht = false
         audioAus()
         sitzungAktualisieren()
-        app?.let { VorleseService.aktualisieren(it) }
+        app?.let {
+            VorleseService.aktualisieren(it)
+            // Pausiert: Player in der Android-Leiste lässt sich wegwischen
+            VorleseService.loesen(it)
+        }
     }
 
     fun weiter(ctx: Context) {
@@ -13173,8 +13254,23 @@ object Sprecher {
             override fun onRewind() = zurueck(c)
             override fun onSeekTo(pos: Long) {
                 if (modus == Modus.VIDEO) suche(pos)
+                else if (saetze.isNotEmpty()) {
+                    // Zeit → Zeichen → Satz
+                    val ziel = saetze.indexOfLast { msFuerZeichen(it.first) <= pos }.coerceAtLeast(0)
+                    springeZuSatz(c, ziel)
+                }
             }
             override fun onStop() = beenden(c)
+            override fun onCustomAction(action: String?, extras: android.os.Bundle?) {
+                when (action) {
+                    "beenden" -> beenden(c)
+                    "tempo" -> {
+                        tempoSetzen(c, naechstesTempo())
+                        sitzungAktualisieren()
+                        VorleseService.aktualisieren(c)
+                    }
+                }
+            }
         })
         s.isActive = true
         session = s
@@ -13187,24 +13283,93 @@ object Sprecher {
         var aktionen = PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or
             PlaybackStateCompat.ACTION_PLAY_PAUSE or PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
             PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or PlaybackStateCompat.ACTION_STOP
-        if (video) aktionen = aktionen or PlaybackStateCompat.ACTION_SEEK_TO or
-            PlaybackStateCompat.ACTION_FAST_FORWARD or PlaybackStateCompat.ACTION_REWIND
+        aktionen = aktionen or PlaybackStateCompat.ACTION_SEEK_TO
+        if (video) aktionen = aktionen or PlaybackStateCompat.ACTION_FAST_FORWARD or PlaybackStateCompat.ACTION_REWIND
+        // Fortschritt: Video echt, Vorlesen über die Textstelle (Zeichen → geschätzte Zeit)
+        val gesamtMs = if (video) dauerMs else if (saetze.isNotEmpty()) msFuerZeichen(klar.length) else 0L
+        val posJetzt = if (video) posMs else saetze.getOrNull(index)?.let { msFuerZeichen(it.first) } ?: 0L
         s.setPlaybackState(
             PlaybackStateCompat.Builder()
                 .setActions(aktionen)
                 .setState(
                     if (spricht) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
-                    if (video) posMs else index.toLong() * 1000L,
+                    posJetzt,
                     if (spricht && video) Einst.tempo else if (spricht) 1f else 0f
+                )
+                // Zwei eigene Knöpfe: Tempo und Beenden
+                .addCustomAction(
+                    PlaybackStateCompat.CustomAction.Builder("tempo", "Tempo " + tempoText(Einst.tempo), R.drawable.ic_tempo).build()
+                )
+                .addCustomAction(
+                    PlaybackStateCompat.CustomAction.Builder("beenden", "Vorlesen beenden", R.drawable.ic_schliessen).build()
                 )
                 .build()
         )
+        val untertitel = when {
+            video -> status()
+            abschnittSaetze.size > 1 -> {
+                val nr = abschnittSaetze.indexOfLast { it <= index }.coerceAtLeast(0) + 1
+                "Abschnitt $nr von ${abschnittSaetze.size}" + (if (!spricht) " · pausiert" else "")
+            }
+            saetze.isNotEmpty() -> "Satz ${index + 1} von ${saetze.size}" + (if (!spricht) " · pausiert" else "")
+            else -> status()
+        }
         val meta = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, titel.ifBlank { if (video) "Video" else "Zusammenfassung" })
-            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "AI Snip · " + status())
-        if (video && dauerMs > 0) meta.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, dauerMs)
-        bild?.let { meta.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) }
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, untertitel)
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, "AI Snip")
+        if (gesamtMs > 0) meta.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, gesamtMs)
+        (bild?.let { abgedunkelt(it) } ?: ersatzBild())?.let { meta.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) }
         s.setMetadata(meta.build())
+    }
+
+    private var dunkelQuelle: Bitmap? = null
+    private var dunkelErgebnis: Bitmap? = null
+
+    /** Artikelfoto leicht abgedunkelt – Titel und Knöpfe bleiben gut lesbar. */
+    private fun abgedunkelt(b: Bitmap): Bitmap {
+        val fertig = dunkelErgebnis
+        if (dunkelQuelle === b && fertig != null) return fertig
+        return try {
+            val k = b.copy(Bitmap.Config.ARGB_8888, true)
+            android.graphics.Canvas(k).drawColor(android.graphics.Color.argb(70, 0, 0, 0))
+            dunkelQuelle = b
+            dunkelErgebnis = k
+            k
+        } catch (_: Exception) {
+            b
+        }
+    }
+
+    private var ersatzGrafik: Bitmap? = null
+
+    /** Kein Artikelfoto: schlichte AI-Snip-Grafik statt leerer Fläche. */
+    private fun ersatzBild(): Bitmap? {
+        val schon = ersatzGrafik
+        if (schon != null) return schon
+        return try {
+            val g = 512
+            val b = Bitmap.createBitmap(g, g, Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(b)
+            val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            p.shader = android.graphics.LinearGradient(
+                0f, 0f, g.toFloat(), g.toFloat(),
+                android.graphics.Color.rgb(64, 48, 120), android.graphics.Color.rgb(20, 22, 40), android.graphics.Shader.TileMode.CLAMP
+            )
+            c.drawRect(0f, 0f, g.toFloat(), g.toFloat(), p)
+            p.shader = null
+            p.color = android.graphics.Color.argb(230, 255, 255, 255)
+            p.textAlign = android.graphics.Paint.Align.CENTER
+            p.textSize = 170f
+            c.drawText("✂", g / 2f, g / 2f + 40f, p)
+            p.textSize = 54f
+            p.isFakeBoldText = true
+            c.drawText("AI Snip", g / 2f, g / 2f + 140f, p)
+            ersatzGrafik = b
+            b
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun playerFreigeben() {
@@ -13314,6 +13479,12 @@ class VorleseService : Service() {
                 Sprecher.beenden(this)
                 return START_NOT_STICKY
             }
+            "loesen" -> {
+                // Pausiert: nicht mehr „laufend“ – der Player lässt sich wegwischen (Wegwischen beendet das Vorlesen)
+                aktualisieren(this)
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+                return START_NOT_STICKY
+            }
         }
         aktualisieren(this)
         return START_NOT_STICKY
@@ -13330,6 +13501,15 @@ class VorleseService : Service() {
                 laeuft = true
             } catch (e: Exception) {
                 DevLog.log("E475", "Vorlese-Dienst nicht startbar", e)
+            }
+        }
+
+        /** Nach einer Pause: Benachrichtigung vom Dienst lösen, damit sie weggewischt werden kann. */
+        fun loesen(ctx: Context) {
+            if (!laeuft) return
+            try {
+                ctx.startService(Intent(ctx, VorleseService::class.java).setAction("loesen"))
+            } catch (_: Exception) {
             }
         }
 
@@ -13362,10 +13542,10 @@ class VorleseService : Service() {
             NotificationManagerCompat.from(ctx).createNotificationChannel(
                 NotificationChannelCompat.Builder(KANAL, NotificationManagerCompat.IMPORTANCE_LOW).setName("Vorlesen & Videos").build()
             )
-            val oeffnen = PendingIntent.getActivity(
-                ctx, 3, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
+            // Antippen öffnet AI Snip – bei Artikeln und Scans direkt beim vorgelesenen Text
+            val ziel = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            Sprecher.textId?.takeIf { it.startsWith("http") || it.startsWith("scan:") }?.let { ziel.putExtra("artikel", it) }
+            val oeffnen = PendingIntent.getActivity(ctx, 3, ziel, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val video = Sprecher.modus == Modus.VIDEO
             val sitzung = Sprecher.sitzung(ctx)
             return NotificationCompat.Builder(ctx, KANAL)
@@ -13375,6 +13555,8 @@ class VorleseService : Service() {
                 .setLargeIcon(Sprecher.bild)
                 .setContentIntent(oeffnen)
                 .setOngoing(Sprecher.spricht)
+                // Weggewischt (nur wenn pausiert möglich) = Vorlesen beenden
+                .setDeleteIntent(aktion(ctx, "stopp", 14))
                 .setSilent(true)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .addAction(if (video) android.R.drawable.ic_media_rew else android.R.drawable.ic_media_previous, if (video) "−10 s" else "Zurück", aktion(ctx, "zurueck", 12))
@@ -13384,7 +13566,7 @@ class VorleseService : Service() {
                     aktion(ctx, if (Sprecher.spricht) "pause" else "weiter", 10)
                 )
                 .addAction(if (video) android.R.drawable.ic_media_ff else android.R.drawable.ic_media_next, if (video) "+10 s" else "Vor", aktion(ctx, "vor", 13))
-                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stopp", aktion(ctx, "stopp", 11))
+                .addAction(R.drawable.ic_schliessen, "Beenden", aktion(ctx, "stopp", 11))
                 .setStyle(
                     MedienStil()
                         .setMediaSession(sitzung.sessionToken)
@@ -16852,6 +17034,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.PaddingValues
 
 /** Fenster, das beim Teilen eines Links oder beim Markieren von Text erscheint. */
 /** Geteilte Bilder (einzeln oder mehrere) aus einem Teilen-Intent. */
@@ -17060,7 +17243,6 @@ fun ArtikelAnsicht(
     val teilKopf: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("AI Snip", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            ergebnis?.let { e -> VorleseKnopf(e.text, artikel?.titel ?: "Zusammenfassung", bildUrl = artikel?.bild ?: "") }
             AnbieterChip()
             IconButton(onClick = {
                 if (imFenster) Sprecher.beenden(ctx)
@@ -17087,17 +17269,58 @@ fun ArtikelAnsicht(
                     lokal = istScan
                 )
             }
+            // Datumszeile wie im Feed: von wann ist der Artikel?
+            val zeit = remember(a.url) { Db.get(ctx).artikelZeit(a.url) }
+            DatumZeile(zeit)
             Text(a.titel, style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp, lineHeight = 28.sp), fontWeight = FontWeight.Bold)
             if (a.quelle.isNotEmpty()) Text(a.quelle, style = MaterialTheme.typography.bodySmall)
+            // Knopfreihe direkt unter dem Titel: Vorlesen · Merken · Teilen · Original
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val e = ergebnis
+                val liestDas = Sprecher.textId != null && Sprecher.titel == (a.titel.ifBlank { "Zusammenfassung" }) && Sprecher.spricht
+                androidx.compose.material3.Button(
+                    onClick = {
+                        if (liestDas) Sprecher.pause()
+                        else if (e != null) Sprecher.vorlesen(ctx, a.url.ifBlank { a.titel }, a.titel.ifBlank { "Zusammenfassung" }, e.text, bildUrl = a.bild)
+                    },
+                    enabled = e != null && !fasst,
+                    contentPadding = PaddingValues(horizontal = 16.dp)
+                ) { Text(if (liestDas) "⏸ Pause" else "▶ Vorlesen") }
+                if (a.url.isNotEmpty()) OutlinedButton(
+                    onClick = {
+                        if (gemerkt) Db.get(ctx).entferneMerk(a.url) else Db.get(ctx).merke(a.url, a.titel, a.quelle, a.bild)
+                        gemerkt = !gemerkt
+                    },
+                    contentPadding = PaddingValues(horizontal = 14.dp)
+                ) { Text(if (gemerkt) "❤ Gemerkt" else "♡ Merken") }
+                OutlinedButton(
+                    onClick = { teilen(ctx, (e?.text?.let { Md.whatsapp(it) + "\n\n" } ?: "") + a.titel + (if (a.url.startsWith("http")) "\n" + a.url else "")) },
+                    contentPadding = PaddingValues(horizontal = 14.dp)
+                ) { Text("⤴ Teilen") }
+                if (!imFenster && !istScan && a.url.startsWith("http")) OutlinedButton(
+                    onClick = { oeffneUrl(ctx, a.url) },
+                    contentPadding = PaddingValues(horizontal = 14.dp)
+                ) { Text("🌐 Original") }
+            }
             if (a.offline) Text("📴 Offline-Kopie – die Seite ist gerade nicht erreichbar", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
             if (a.paywall) {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
-                    Text(
-                        "E451: Bezahlschranke erkannt – vermutlich wurde nur der Anfang geladen. " +
-                            "Tipp: Text im Browser markieren und „AI Snip“ wählen.",
-                        modifier = Modifier.padding(12.dp),
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                // Schmal statt großem Kasten – Tipp nur auf Antippen
+                var tippOffen by remember { mutableStateOf(false) }
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { tippOffen = !tippOffen }
+                        .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f)).padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text("🔒 Bezahlschranke – evtl. unvollständig  ⓘ", style = MaterialTheme.typography.labelLarge)
+                    Aufklappen(tippOffen, abstand = 4.dp) {
+                        Text(
+                            "Vermutlich wurde nur der Anfang geladen (E451). Tipp: Text im Browser markieren und „AI Snip“ wählen.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             }
             if (mitOriginal && a.url.isNotEmpty()) {
@@ -17108,17 +17331,32 @@ fun ArtikelAnsicht(
                 androidx.compose.material3.FilledTonalButton(onClick = { textUebersetzen = true }) { Text("🌍 Text übersetzen") }
                 if (textUebersetzen) UebersetzenDialog(text, "Markierter Text") { textUebersetzen = false }
             }
-            if (scanTyp != "uebersetzung" && profile.size > 1) {
-                Chips(profile.map { it.id to it.name }, profilId) { profilId = it }
-            }
             if (scanTyp != "uebersetzung") {
-                Chips(listOf("kurz" to "Kurz", "mittel" to "Mittel", "lang" to "Ausführlich"), laenge) {
-                    laenge = it
-                    Einst.laenge = it
+                // Optionen in einer Zeile – antippen klappt die Auswahl auf
+                var optOffen by remember { mutableStateOf(false) }
+                val laengeName = mapOf("kurz" to "Kurz", "mittel" to "Mittel", "lang" to "Ausführlich")[laenge] ?: laenge
+                val stilName = mapOf("gemischt" to "Gemischt", "fliess" to "Fließtext", "punkte" to "Stichpunkte")[stil] ?: stil
+                val profilName = profile.firstOrNull { it.id == profilId }?.name
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).clickable { optOffen = !optOffen }
+                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)).padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "⚙ " + listOfNotNull(profilName.takeIf { profile.size > 1 }, laengeName, stilName).joinToString(" · ") + if (optOffen) "  ▴" else "  ▾",
+                        style = MaterialTheme.typography.labelLarge
+                    )
                 }
-                Chips(listOf("gemischt" to "Gemischt", "fliess" to "Fließtext", "punkte" to "Stichpunkte"), stil) {
-                    stil = it
-                    Einst.stil = it
+                Aufklappen(optOffen) {
+                    if (profile.size > 1) Chips(profile.map { it.id to it.name }, profilId) { profilId = it }
+                    Chips(listOf("kurz" to "Kurz", "mittel" to "Mittel", "lang" to "Ausführlich"), laenge) {
+                        laenge = it
+                        Einst.laenge = it
+                    }
+                    Chips(listOf("gemischt" to "Gemischt", "fliess" to "Fließtext", "punkte" to "Stichpunkte"), stil) {
+                        stil = it
+                        Einst.stil = it
+                    }
                 }
             }
         }
@@ -17176,17 +17414,6 @@ fun ArtikelAnsicht(
             TextAktionen(e.text, a?.titel ?: "Zusammenfassung", bildUrl = a?.bild ?: "")
             Umbruch {
                 OutlinedButton(onClick = { karte = true }) { Text("Als Karte teilen") }
-                if (a != null && a.url.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = {
-                            if (gemerkt) Db.get(ctx).entferneMerk(a.url) else Db.get(ctx).merke(a.url, a.titel, a.quelle, a.bild)
-                            gemerkt = !gemerkt
-                        }
-                    ) { Text(if (gemerkt) "❤ Gemerkt · entfernen" else "♡ Für später merken") }
-                    if (!imFenster && !istScan) {
-                        OutlinedButton(onClick = { oeffneUrl(ctx, a.url) }) { Text("Im Browser") }
-                    }
-                }
             }
         }
     }
@@ -19116,6 +19343,8 @@ import kotlinx.coroutines.launch
 
 val HILFE = listOf(
     "Erste Schritte" to listOf(
+        "Player in der Android-Leiste: zeigt Titel, Abschnitt und Fortschritt (Balken ziehen = springen). Eigene Knöpfe: Tempo (1× → 1,25× → 1,5× → 2×) und ✕ Beenden. Pausiert lässt er sich wegwischen; nach dem Ende verschwindet er nach einer Minute von selbst. Antippen öffnet den Artikel.",
+        "Artikel öffnen: über dem Titel steht, von wann er ist; direkt darunter ▶ Vorlesen, ♡ Merken, ⤴ Teilen und 🌐 Original. Die Optionen (Länge, Stil) stehen kompakt in einer Zeile „⚙ … ▾“.",
         "🔈 Vorlesen ohne Pausen: Ist die KI-Stimme gerade nicht schnell genug (Limit, Störung, langsamer Dienst), liest sofort die Handy-Stimme weiter – die KI holt im Hintergrund auf und übernimmt am nächsten fertigen Abschnitt wieder.",
         "🔎 „Was möchtest du tun?“ (oben in Einstellungen und Hilfe): in eigenen Worten schreiben oder 🎤 sprechen, z. B. „WhatsApp-Bilder anzeigen“. Passendes erscheint sofort; sonst „🤖 KI fragen“. „➜“ bzw. „➜ Hinbringen“ springt direkt zur Option und lässt sie kurz aufleuchten.",
         "Einstellungen sind übersichtlich zugeklappt: Jede Karte zeigt ihren Stand in einer Zeile (⚠ orange = hier fehlt noch etwas). Antippen klappt auf – es ist immer nur eine offen. Selten Gebrauchtes steht unten unter „⚙ Für Fortgeschrittene“.",
@@ -25481,6 +25710,24 @@ cat > 'app/src/main/res/drawable/ic_mono.xml' <<'AISNIP_EOF'
         android:pathData="M60,69 L80,41 M76,67 L66,39" />
     <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3.5"
         android:pathData="M52,73 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 z M72,71 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 z" />
+</vector>
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/res/drawable/ic_schliessen.xml")"
+cat > 'app/src/main/res/drawable/ic_schliessen.xml' <<'AISNIP_EOF'
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z"/>
+</vector>
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/res/drawable/ic_tempo.xml")"
+cat > 'app/src/main/res/drawable/ic_tempo.xml' <<'AISNIP_EOF'
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M20.38,8.57l-1.23,1.85a8,8 0,0 1,-0.22 7.58H5.07A8,8 0,0 1,15.58 6.85l1.85,-1.23A10,10 0,0 0,3.35 19a2,2 0,0 0,1.72 1h13.85a2,2 0,0 0,1.74 -1,10 10,0 0,0 -0.27,-10.44zM10.59,15.41a2,2 0,0 0,2.83 0l5.66,-8.49 -8.49,5.66a2,2 0,0 0,0 2.83z"/>
 </vector>
 AISNIP_EOF
 
