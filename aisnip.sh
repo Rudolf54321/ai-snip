@@ -14828,7 +14828,7 @@ fun UebKarte(e: UebEintrag, offen: Boolean, umschalten: () -> Unit) {
                             FilledTonalButton(onClick = {
                                 Sprecher.vorlesen(
                                     ctx, "ueb|${e.id}|${aktuell.first}", e.titel + " (" + spracheAktuell + ")", aktuell.second,
-                                    bildUrl = foto?.let { "file://$it" }, sprache = Sprachen.code(spracheAktuell)
+                                    bildUrl = foto?.let { "file://$it" } ?: "", sprache = Sprachen.code(spracheAktuell)
                                 )
                             }) { Text("🔊 Vorlesen") }
                             OutlinedButton(onClick = {
