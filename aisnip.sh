@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.26 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.26.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,16 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.26.1 – Bessere Suche nach freien Alternativen
+
+- 🔒 **Knopf heißt jetzt „Bezahlschranke“**, z. B. „🔒 Bezahlschranke · 🔎 12 offen · 3 ohne Alternative ausgeblendet ▾“. „Ohne Alternative“ zählt nur noch wirklich erfolglos gesuchte.
+- 🔎 **Zwei Suchmaschinen:** zusätzlich zu Google News jetzt Bing News – liefert die echte Adresse gleich mit (der langsame Umweg über Google-Links entfällt meist).
+- 🧠 **Bessere Suchbegriffe:** Findet die erste Suche wenig, formuliert die KI kurze Suchanfragen aus Namen, Ort und Anlass.
+- 📺 **Freie Quellen zuerst:** tagesschau, ZDF, WDR, NDR, BR, n-tv, t-online, Lokalradios u. a. werden bevorzugt geprüft.
+- 🎯 **Lockerer abgeglichen:** Auch anders formulierte Berichte und Nachberichte zum selben Ereignis zählen; ist die KI am Limit, vergleicht AI Snip die Titel selbst. Kürzere freie Meldungen (ab ca. 700 Zeichen) werden akzeptiert.
+- ⏱ **Dranbleiben:** Ohne Treffer wird nach 3 Stunden erneut gesucht (freie Fassungen erscheinen oft später), bis zu 40 Artikel je Durchlauf, auch beim Öffnen des Feeds.
+- 🩺 **Nachvollziehbar:** „👁 Ausgeblendete ansehen“ zeigt je Artikel, woran es lag (z. B. „Suche 9 · passend 2 · geladen 2 · lesbar 0“) – und „🔎 Nochmal suchen“.
+
 ## Neu in AI Snip 3.26 – Freie Alternativen zu Bezahlartikeln
 
 - 🔓 **Statt Bezahlschranke:** Zu jedem Bezahlartikel sucht AI Snip im Hintergrund frei lesbare Artikel zum selben Ereignis – erst kostenlos über Google News, die KI prüft nur kurz die Titel. Findet das nichts, sucht die KI im Netz (höchstens 3 je Aktualisierung).
@@ -400,7 +410,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.26
+3.26.1
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1540,13 +1550,25 @@ object Ai {
     suspend fun gleichesThema(titel: String, beschreibung: String, kandidaten: List<String>): List<Int> = withContext(Dispatchers.IO) {
         if (kandidaten.isEmpty()) return@withContext emptyList()
         val system = "Du vergleichst Nachrichten-Titel. Gegeben ist ein Artikel und eine nummerierte Liste anderer Artikel. " +
-            "Nenne die Nummern der Artikel, die über GENAU dasselbe Ereignis bzw. denselben konkreten Anlass berichten – " +
-            "nicht bloß über ein ähnliches Thema. Beste Übereinstimmung zuerst. " +
+            "Nenne die Nummern der Artikel, die über dasselbe Ereignis bzw. denselben konkreten Anlass berichten " +
+            "(auch wenn sie anders formuliert sind, andere Details nennen oder ein Nachbericht sind) – nicht bloß über ein allgemein ähnliches Thema. " +
+            "Beste Übereinstimmung zuerst. " +
             "Antworte NUR mit den Nummern, durch Komma getrennt, oder mit 0, wenn keiner passt."
         val user = "Artikel: $titel\n${beschreibung.take(300)}\n\nListe:\n" +
             kandidaten.mapIndexed { i, k -> "${i + 1}. $k" }.joinToString("\n")
         val r = anfrage(system, user)
         Regex("\\d+").findAll(r.text).map { it.value.toInt() - 1 }.filter { it in kandidaten.indices }.distinct().toList()
+    }
+
+    /** 🔓 2–3 kurze Suchanfragen für Google/Bing News (Namen, Ort, Anlass) */
+    suspend fun suchbegriffe(titel: String, beschreibung: String): List<String> = withContext(Dispatchers.IO) {
+        val r = anfrage(
+            "Formuliere für eine Nachrichtensuche 3 kurze Suchanfragen (je 2–5 Wörter) zu genau diesem Ereignis: " +
+                "wichtigste Namen, Ort, Organisation, Anlass. Keine Füllwörter, keine Anführungszeichen. Je Zeile eine Anfrage, sonst nichts.",
+            "Titel: $titel\n${beschreibung.take(400)}"
+        )
+        r.text.lines().map { it.trim().trimStart('-', '*', '•', ' ', '1', '2', '3', '.', ')').trim().trim('"', '„', '“') }
+            .filter { it.length in 3..60 }.distinct().take(3)
     }
 
     /** 🔓 KI-Websuche: frei lesbare Artikel zum selben Ereignis (URL zu Titel). Teurer – nur wenn Google News nichts fand. */
@@ -2147,7 +2169,7 @@ data class AltFund(val link: String, val titel: String, val quelle: String, val 
  */
 object Alternativen {
     /** Stand je Bezahlartikel: sucht · gefunden · keine · fehler · weg (Gruppe weggewischt) */
-    class Eintrag(val stand: String, val ts: Long, val funde: List<AltFund>, val versuche: Int = 0)
+    class Eintrag(val stand: String, val ts: Long, val funde: List<AltFund>, val versuche: Int = 0, val info: String = "")
 
     val daten = mutableStateMapOf<String, Eintrag>()
     /** Gelesene Texte der Alternativen (für „🧩 Aus n Quellen zusammenfassen“) */
@@ -2189,7 +2211,7 @@ object Alternativen {
                     val x = a.getJSONObject(i)
                     AltFund(x.optString("link"), x.optString("titel"), x.optString("quelle"), x.optString("bild"), x.optLong("ts"), x.optInt("zeichen"))
                 }
-                daten[k] = Eintrag(stand, ts, funde, e.optInt("versuche"))
+                daten[k] = Eintrag(stand, ts, funde, e.optInt("versuche"), e.optString("info"))
             }
         } catch (e: Exception) {
             DevLog.log("E466", "Alternativen nicht lesbar", e)
@@ -2203,7 +2225,7 @@ object Alternativen {
             daten.toMap().forEach { (k, e) ->
                 if (e.stand == "sucht") return@forEach
                 o.put(
-                    k, JSONObject().put("stand", e.stand).put("ts", e.ts).put("versuche", e.versuche).put(
+                    k, JSONObject().put("stand", e.stand).put("ts", e.ts).put("versuche", e.versuche).put("info", e.info).put(
                         "funde", JSONArray().apply {
                             e.funde.forEach { f ->
                                 put(
@@ -2226,7 +2248,7 @@ object Alternativen {
     /** Gruppe weggewischt: nicht wieder zeigen */
     fun weg(ctx: Context, link: String) {
         val e = daten[link] ?: return
-        daten[link] = Eintrag("weg", e.ts, e.funde, e.versuche)
+        daten[link] = Eintrag("weg", e.ts, e.funde, e.versuche, e.info)
         bereich.launch { speichern(ctx) }
     }
 
@@ -2301,6 +2323,16 @@ object Alternativen {
         }
     }
 
+    /** „🔎 Nochmal suchen“: alle ohne Alternative neu versuchen */
+    fun nochmal(ctx: Context, links: List<String>) {
+        links.forEach { l -> if (daten[l]?.stand == "keine" || daten[l]?.stand == "fehler") daten.remove(l) }
+        android.widget.Toast.makeText(ctx, "🔎 Suche läuft im Hintergrund …", android.widget.Toast.LENGTH_SHORT).show()
+        imHintergrund(ctx)
+    }
+
+    /** Noch nicht (fertig) gesucht – für „🔎 n offen“ */
+    fun offen(links: List<String>): Int = links.count { l -> daten[l]?.stand.let { it == null || it == "sucht" || it == "fehler" } }
+
     private class Offen(val link: String, val titel: String, val beschreibung: String, val ts: Long, val seite: String, val quelle: String)
 
     private suspend fun alleSuchen(c: Context) {
@@ -2308,7 +2340,7 @@ object Alternativen {
         val liste = mutableListOf<Offen>()
         Db.get(c).readableDatabase.rawQuery(
             "SELECT link, titel, beschreibung, ts, original, herkunft_url, herkunft, quelle FROM feed " +
-                "WHERE bezahl = 1 AND weg IN (0, 2) AND ts >= ? ORDER BY ts DESC LIMIT 40",
+                "WHERE bezahl = 1 AND weg IN (0, 2) AND ts >= ? ORDER BY ts DESC LIMIT 80",
             arrayOf((jetzt - 2 * TAG).toString())
         ).use { k ->
             while (k.moveToNext()) {
@@ -2317,32 +2349,38 @@ object Alternativen {
                 liste += Offen(link, k.getString(1) ?: "", k.getString(2) ?: "", k.getLong(3), seite, (k.getString(6) ?: "").ifBlank { k.getString(7) ?: "" })
             }
         }
+        // Neu · Fehler (nach 1 h) · „keine“ nach 3 h nochmal – freie Fassungen erscheinen oft erst später
         val offen = liste.filter { o ->
             val e = daten[o.link]
-            e == null || (e.stand == "fehler" && jetzt - e.ts > 2 * STUNDE && e.versuche < 3)
-        }.take(10)
+            e == null || (e.stand == "fehler" && jetzt - e.ts > STUNDE && e.versuche < 4) ||
+                (e.stand == "keine" && jetzt - e.ts > 3 * STUNDE && e.versuche < 3 && jetzt - o.ts < TAG)
+        }.take(40)
         if (offen.isEmpty()) return
-        var webRest = 3
+        var webRest = 5
         for (o in offen) {
             if (!an()) return
+            if (Einst.altNurWlan && !imWlan(c)) return
             val vorher = daten[o.link]
-            daten[o.link] = Eintrag("sucht", jetzt, emptyList(), vorher?.versuche ?: 0)
+            val versuch = (vorher?.versuche ?: 0) + 1
+            daten[o.link] = Eintrag("sucht", jetzt, emptyList(), versuch - 1)
             sucht++
             try {
-                var funde = ueberGoogle(c, o)
+                val (gefunden, info) = ueberNews(c, o)
+                var funde = gefunden
+                var text = info
                 if (funde.isEmpty() && webRest > 0) {
                     webRest--
                     funde = try {
-                        ueberKi(o)
+                        ueberKi(o).also { text += " · KI-Websuche ${it.size}" }
                     } catch (e: Exception) {
-                        DevLog.log("E466", "KI-Websuche nach Alternativen: " + fehlerText(e))
+                        text += " · KI-Websuche: " + fehlerText(e).take(60)
                         emptyList()
                     }
                 }
-                daten[o.link] = Eintrag(if (funde.isEmpty()) "keine" else "gefunden", System.currentTimeMillis(), funde)
+                daten[o.link] = Eintrag(if (funde.isEmpty()) "keine" else "gefunden", System.currentTimeMillis(), funde, versuch, text)
                 if (funde.isNotEmpty()) Live.rev++
             } catch (e: Exception) {
-                daten[o.link] = Eintrag("fehler", System.currentTimeMillis(), emptyList(), (vorher?.versuche ?: 0) + 1)
+                daten[o.link] = Eintrag("fehler", System.currentTimeMillis(), emptyList(), versuch, fehlerText(e).take(80))
                 DevLog.log("E466", "Alternativen für „${o.titel.take(40)}“ nicht gefunden", e)
             } finally {
                 sucht--
@@ -2358,40 +2396,126 @@ object Alternativen {
     /** „Z+: …“, „SPIEGEL+ …“ und „ - Quelle“ am Ende entfernen */
     private fun sauber(titel: String, quelle: String = ""): String {
         var t = titel.replace(Regex("^\\s*\\(?([A-ZÄÖÜ]{1,7}|k|SPIEGEL|WELT|BILD|SZ|FAZ)\\s*(\\+|plus|Plus)\\)?\\s*[:\\-–|]?\\s*"), "")
-        if (quelle.isNotBlank()) t = t.removeSuffix(" - $quelle").removeSuffix(" – $quelle")
+        if (quelle.isNotBlank()) t = t.removeSuffix(" - $quelle").removeSuffix(" – $quelle").removeSuffix(" | $quelle")
         return t.trim()
     }
 
-    private suspend fun ueberGoogle(c: Context, o: Offen): List<AltFund> {
+    /** Frei lesbare Seiten (öffentlich-rechtlich, Agenturen, große Gratis-Portale) – kommen zuerst dran */
+    private val FREI = setOf(
+        "tagesschau.de", "zdf.de", "br.de", "ndr.de", "wdr.de", "mdr.de", "swr.de", "hr.de", "hessenschau.de", "rbb24.de", "sr.de",
+        "butenunbinnen.de", "deutschlandfunk.de", "deutschlandfunkkultur.de", "dw.com", "n-tv.de", "t-online.de", "web.de", "gmx.net",
+        "merkur.de", "fr.de", "tz.de", "ruhr24.de", "wa.de", "fnp.de", "op-online.de", "hna.de", "kreiszeitung.de", "radioessen.de",
+        "radio912.de", "radiobochum.de", "radioduisburg.de", "radioemscherlippe.de", "antenne.de", "sport1.de", "sportschau.de",
+        "kicker.de", "transfermarkt.de", "watson.de", "euronews.com", "orf.at", "srf.ch", "heute.at", "chip.de", "golem.de",
+        "netzwelt.de", "giga.de", "tagesspiegel.de", "morgenpost.de", "stern.de", "focus.de", "rnd.de", "zeit.de", "spiegel.de", "welt.de"
+    )
+    private fun rang(url: String, quelle: String): Int {
+        val d = Feeds.domain(url)
+        val i = FREI.indexOf(d)
+        return when {
+            i in 0..44 -> i
+            Bezahl.pruefSeite(url) -> 300
+            i >= 0 -> 100 + i
+            else -> 150
+        }.let { if (quelle.contains("dpa", true) || quelle.contains("AFP", true)) it - 5 else it }
+    }
+
+    /** Treffer aus der News-Suche – Link schon direkt (Bing) oder über Google News */
+    private class Treffer(val link: String, val direkt: String, val titel: String, val quelle: String, val ts: Long)
+
+    /** Bing-News-RSS: liefert die echte Adresse gleich mit (kein Umweg über einen Browser) */
+    private fun bing(suche: String): List<Treffer> {
+        if (suche.isBlank()) return emptyList()
+        return try {
+            val q = java.net.URLEncoder.encode(suche, "UTF-8")
+            val (_, xml) = Net.get("https://www.bing.com/news/search?q=$q&format=rss&setlang=de-DE&cc=DE&mkt=de-DE", "E466", geduldig = false)
+            Feeds.parse(xml, "Bing").second.mapNotNull { a ->
+                val roh = Regex("[?&]url=([^&]+)").find(a.link)?.groupValues?.get(1)
+                val echt = roh?.let { java.net.URLDecoder.decode(it, "UTF-8") } ?: a.link.takeIf { !it.contains("bing.com") } ?: return@mapNotNull null
+                Treffer(echt, echt, a.titel, a.herkunft.ifBlank { ArtikelLeser.host(echt) }, a.ts)
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun google(suche: String): List<Treffer> = try {
+        ScanWerk.googleNews(suche).map { a ->
+            val echt = a.original.ifBlank { GoogleAufloeser.original(a.link) ?: "" }
+            Treffer(a.link, echt, sauber(a.titel, a.anzeige), a.anzeige, a.ts)
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    /** Ähnlichkeit zweier Titel (Wortstämme) – Ersatz, falls die KI gerade nicht erreichbar ist */
+    private fun aehnlich(a: String, b: String): Double {
+        fun w(s: String) = s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length > 3 }.map { it.take(6) }.toSet()
+        val x = w(a)
+        val y = w(b)
+        if (x.isEmpty() || y.isEmpty()) return 0.0
+        return x.intersect(y).size.toDouble() / minOf(x.size, y.size)
+    }
+
+    private suspend fun ueberNews(c: Context, o: Offen): Pair<List<AltFund>, String> {
         val titel = sauber(o.titel)
         val eigene = Feeds.domain(o.seite)
         val kern = ScanWerk.kernwoerter(titel)
-        var treffer = ScanWerk.googleNews(kern)
-        if (treffer.size < 4) treffer = treffer + ScanWerk.googleNews(kern.split(" ").take(4).joinToString(" "))
-        val kandidaten = treffer.distinctBy { it.link }
-            .filter { kotlin.math.abs(it.ts - o.ts) < 3 * TAG }
-            .filter { k ->
-                val d = Feeds.domain(k.herkunftUrl.ifBlank { k.link })
-                d != eigene && !k.anzeige.equals(o.quelle, ignoreCase = true)
+        val kurz = kern.split(" ").take(4).joinToString(" ")
+        fun sammeln(vararg suchen: String): List<Treffer> = suchen.filter { it.isNotBlank() }.distinct()
+            .flatMap { bing(it) + google(it) }
+        var treffer = sammeln(kern, kurz)
+        fun filtern(l: List<Treffer>) = l
+            .filter { kotlin.math.abs(it.ts - o.ts) < 4 * TAG }
+            .filter { t ->
+                val d = Feeds.domain(t.direkt.ifBlank { t.link })
+                (t.direkt.isBlank() || d != eigene) && !t.quelle.equals(o.quelle, ignoreCase = true)
             }
-            .filter { !Bezahl.beimEinlesen(it.titel, it.link, "") }
-            .distinctBy { it.anzeige.lowercase() }
-            .take(8)
-        if (kandidaten.isEmpty()) return emptyList()
-        val passend = Ai.gleichesThema(titel, o.beschreibung, kandidaten.map { sauber(it.titel, it.anzeige) + " (" + it.anzeige + ")" })
+            .filter { !Bezahl.beimEinlesen(it.titel, it.direkt.ifBlank { it.link }, "") }
+            .distinctBy { sauber(it.titel).lowercase().take(60) }
+        var kandidaten = filtern(treffer)
+        var info = "Suche ${kandidaten.size}"
+        // Zu wenig? Die KI formuliert bessere Suchbegriffe (Namen, Ort, Anlass)
+        if (kandidaten.size < 3) {
+            val begriffe = try {
+                Ai.suchbegriffe(titel, o.beschreibung)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (begriffe.isNotEmpty()) {
+                treffer = treffer + sammeln(*begriffe.toTypedArray())
+                kandidaten = filtern(treffer)
+                info = "Suche ${kandidaten.size} (mit KI-Begriffen)"
+            }
+        }
+        // Frei lesbare Seiten zuerst, höchstens 12 zur Prüfung
+        kandidaten = kandidaten.sortedBy { rang(it.direkt.ifBlank { "https://" + it.quelle }, it.quelle) }.take(12)
+        if (kandidaten.isEmpty()) return emptyList<AltFund>() to info
+        val passend = try {
+            Ai.gleichesThema(titel, o.beschreibung, kandidaten.map { it.titel + " (" + it.quelle + ")" })
+        } catch (_: Exception) {
+            // KI am Limit: Wortvergleich der Titel
+            kandidaten.indices.filter { aehnlich(titel, kandidaten[it].titel) >= 0.5 }
+        }
+        info += " · passend ${passend.size}"
         val funde = mutableListOf<AltFund>()
-        for (i in passend.take(6)) {
+        var geladen = 0
+        for (i in passend.take(8)) {
             if (funde.size >= 4) break
             val k = kandidaten[i]
-            val url = try {
-                GoogleAufloeser.aufloesen(k.link)
-            } catch (_: Exception) {
-                null
-            } ?: continue
-            if (Feeds.domain(url) == eigene) continue
-            lesetest(url, sauber(k.titel, k.anzeige), k.anzeige, k.ts)?.let { funde += it }
+            val url = k.direkt.ifBlank {
+                try {
+                    GoogleAufloeser.aufloesen(k.link)
+                } catch (_: Exception) {
+                    null
+                } ?: ""
+            }
+            if (url.isBlank() || Feeds.domain(url) == eigene || funde.any { it.link == url }) continue
+            geladen++
+            lesetest(url, k.titel, k.quelle, k.ts)?.let { funde += it }
         }
-        return sortieren(funde)
+        info += " · geladen $geladen · lesbar ${funde.size}"
+        return sortieren(funde) to info
     }
 
     private suspend fun ueberKi(o: Offen): List<AltFund> {
@@ -2405,10 +2529,10 @@ object Alternativen {
         return sortieren(funde)
     }
 
-    /** Lesetest: lädt die Seite – nur voller Text ohne Bezahlschranke zählt */
+    /** Lesetest: lädt die Seite – nur ein richtiger Artikeltext ohne Bezahlschranke zählt */
     private suspend fun lesetest(url: String, titel: String, quelle: String, ts: Long): AltFund? = try {
         val a = ArtikelLeser.ladeOnline(url)
-        if (a.paywall || a.text.length < 1200) null else {
+        if (a.paywall || a.text.length < 700) null else {
             texte[url] = a.text
             AltFund(url, a.titel.ifBlank { titel }, quelle.ifBlank { a.quelle.ifBlank { ArtikelLeser.host(url) } }, a.bild, ts, a.text.length)
         }
@@ -2416,8 +2540,9 @@ object Alternativen {
         null
     }
 
-    /** ★ Empfohlen: der vollständigste Text zuerst */
-    private fun sortieren(l: List<AltFund>) = l.distinctBy { it.link }.sortedByDescending { it.zeichen }
+    /** ★ Empfohlen: frei bekannte Quelle mit vollständigem Text zuerst */
+    private fun sortieren(l: List<AltFund>) = l.distinctBy { it.link }
+        .sortedByDescending { it.zeichen.coerceAtMost(6000) - rang(it.link, it.quelle) * 10 }
 
     // ---------- 🧩 Aus allen Quellen ----------
     /** Pseudo-Artikel „alt:<Bezahl-Link>“: alle freien Alternativen zusammen, damit die KI daraus eine Zusammenfassung schreibt */
@@ -27154,7 +27279,10 @@ fun ThemenLeiste(artikel: List<FeedArtikel>, zeigeArtikel: (String) -> Unit = {}
         val ohne = Einst.ohneBezahl
         val modus = Bezahl.modus()
         val versteckt = remember(Live.rev, modus) { if (ohne) Alternativen.ausgeblendet(ctx) else emptyList() }
-        val ohneAlt = versteckt.count { Alternativen.funde(it.link).isEmpty() }
+        val ohneAlt = versteckt.count { Alternativen.daten[it.link]?.stand == "keine" }
+        val offen = if (modus == "alternativen") Alternativen.offen(versteckt.map { it.link }) else 0
+        // Beim Öffnen des Feeds weitersuchen (nicht nur beim Aktualisieren)
+        androidx.compose.runtime.LaunchedEffect(modus) { if (modus == "alternativen") Alternativen.imHintergrund(ctx) }
         var menue by remember { mutableStateOf(false) }
         var ansehen by remember { mutableStateOf(false) }
         if (ansehen) {
@@ -27172,10 +27300,14 @@ fun ThemenLeiste(artikel: List<FeedArtikel>, zeigeArtikel: (String) -> Unit = {}
                                 Text(v.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
                                 Text(
                                     v.anzeige + if (Alternativen.funde(v.link).isNotEmpty()) " · 🔓 mit Alternativen im Feed"
-                                    else when (Alternativen.daten[v.link]?.stand) {
-                                        "sucht" -> " · 🔎 wird gesucht"
-                                        "keine" -> " · keine Alternative gefunden"
-                                        else -> ""
+                                    else Alternativen.daten[v.link].let { e ->
+                                        when (e?.stand) {
+                                            "sucht" -> " · 🔎 wird gesucht"
+                                            "keine" -> " · keine Alternative (${e.info})"
+                                            "fehler" -> " · Fehler: ${e.info}"
+                                            null -> " · noch nicht gesucht"
+                                            else -> ""
+                                        }
                                     },
                                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -27183,7 +27315,15 @@ fun ThemenLeiste(artikel: List<FeedArtikel>, zeigeArtikel: (String) -> Unit = {}
                         }
                     }
                 },
-                confirmButton = { androidx.compose.material3.TextButton(onClick = { ansehen = false }) { Text("Schließen") } }
+                confirmButton = { androidx.compose.material3.TextButton(onClick = { ansehen = false }) { Text("Schließen") } },
+                dismissButton = {
+                    if (modus == "alternativen" && ohneAlt > 0) {
+                        androidx.compose.material3.TextButton(onClick = {
+                            ansehen = false
+                            Alternativen.nochmal(ctx, versteckt.map { it.link })
+                        }) { Text("🔎 Nochmal suchen") }
+                    }
+                }
             )
         }
         androidx.compose.foundation.layout.Box {
@@ -27193,10 +27333,10 @@ fun ThemenLeiste(artikel: List<FeedArtikel>, zeigeArtikel: (String) -> Unit = {}
             label = {
                 Text(
                     when (modus) {
-                        "alternativen" -> "🔓 Freie Alternativen" + (if (Alternativen.sucht > 0) " · 🔎" else "") +
+                        "alternativen" -> "🔒 Bezahlschranke" + (if (offen > 0) " · 🔎 $offen offen" else "") +
                             (if (ohneAlt > 0) " · $ohneAlt ohne Alternative ausgeblendet" else "")
-                        "aus" -> "🔓 Ohne Bezahlartikel · ${versteckt.size} übersprungen"
-                        else -> "🔒 Bezahlartikel: zeigen"
+                        "aus" -> "🔒 Bezahlschranke · ${versteckt.size} ausgeblendet"
+                        else -> "🔒 Bezahlschranke · wird gezeigt"
                     } + " ▾"
                 )
             },
