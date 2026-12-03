@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.22 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.24.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,32 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.24.1 – Artikel vor und zurück
+
+- ⏮⏭ **Ganzer Artikel vor/zurück:** Läuft die Hörliste, hat der aufgeklappte Player außen zwei neue Knöpfe „⏮ Artikel“ und „⏭ Artikel“. Innen springen ⏪ ⏩ wie bisher von Abschnitt zu Abschnitt (z. B. Überblick → Fazit). ⏮ holt auch einen schon gehörten Artikel zurück.
+- 🎧 **Kopfhörer & Sperrbildschirm:** Zurück-Taste = vorheriger Artikel, solange die Hörliste läuft.
+
+## Neu in AI Snip 3.24 – Hörliste: Länge wählen
+
+- 📏 **Länge für die ganze Liste:** Oben in der Hörliste „Kurz · Mittel · Ausführlich“ – gilt für alle Artikel. Schnell auch über die 🎧-Pille: „🎧 3“ lange drücken.
+- 🎚 **Länge je Artikel:** Unter jedem Eintrag eine schmale Leiste. Hell = folgt der Liste, kräftig = eigene Wahl; nochmal tippen = wieder wie die Liste. Lange drücken → „für alle übernehmen“.
+- ♻ **Klug neu erstellt:** Passt eine fertige Zusammenfassung nicht mehr zur Länge, wird sie neu gemacht (⏳). Schon mal erstellte Längen kommen gratis aus dem Verlauf. Der laufende Artikel bleibt unverändert – Änderungen gelten ab dem nächsten.
+- 🗣 **Zum Hören geschrieben:** Hörliste-Zusammenfassungen kommen als Fließtext ohne Aufzählungen (Einstellungen → Vorlesen, abschaltbar).
+- ⏱ **Hördauer:** Jeder Eintrag zeigt „≈ 3 Min.“, oben die Summe, z. B. „7 Artikel · ≈ 24 Min.“ (passt sich dem Tempo an).
+
+## Neu in AI Snip 3.23.1 – In der Hörliste bleiben
+
+- 🎧 **▶ in der Hörliste:** Startest du aus der Hörliste (Abspielen-Knopf oder einen Eintrag), öffnet sich der Player gleich aufgeklappt im Reiter „🎧 Hörliste“ – du bleibst in der Liste und siehst, was läuft.
+
+## Neu in AI Snip 3.23 – Zeitungsseiten, aufgeräumter Zuschnitt, Seiten löschen
+
+- 🗞 **Mehrere Artikel auf einem Foto:** Umschalter „📄 Ganze Seite · 📰 Ein Artikel · 🗞 Mehrere Artikel“ – im Zuschnitt und in der Serien-Kamera (je Typ gemerkt). Bei „Mehrere“ zeigt AI Snip jeden Artikel als farbigen, nummerierten Rahmen: antippen = herausnehmen (z. B. Werbung), lange drücken + anderen antippen = verbinden. Jeder Artikel wird eine eigene Karte – in nur einer KI-Anfrage.
+- ✨ **Vorschlag:** Sieht AI Snip mehrere Überschriften auf einem Foto, schlägt es „Mehrere Artikel“ von selbst vor.
+- 📐 **Hilfslinien in der Serien-Kamera:** Rahmen in der Mitte bei „Ein Artikel“, Eckmarken bei „Ganze Seite“.
+- ⚙ **Typ in einer Zeile:** Oben im Zuschnitt steht jetzt z. B. „⚙ 📘 Magazin · WWF Magazin 1 ▾“ – antippen klappt alle Typen (ohne Seitwärts-Scrollen), Zuschnitt-Art und die passenden Optionen weich auf.
+- 🗑 **Seiten löschen im Zuschnitt:** ✕ an jedem Vorschaubild, nach oben wegwischen oder 🗑 oben rechts im Bild – jeweils 4 Sekunden „↶ Rückgängig“. Lange drücken → „☑ Mehrere auswählen“ → „🗑 3 löschen“. Lange drücken und seitlich ziehen = Reihenfolge ändern.
+- 🖼 **Fertige Scans:** In der Foto-Galerie eines Scans „🗑 Foto entfernen“ – der Scan bleibt.
+
 ## Neu in AI Snip 3.22 – Hörliste jederzeit erreichbar
 
 - 🎧 **Hörliste-Pille:** Liegt etwas in der Hörliste und gerade läuft nichts, schwebt unten rechts „🎧 3 ▶“. ▶ spielt sofort ab, „🎧 3“ öffnet die Hörliste unten wie den Player – ordnen, löschen, starten. Nach unten wischen blendet sie aus (bis zum nächsten 🎧).
@@ -356,7 +382,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.22
+3.24.1
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1269,13 +1295,13 @@ object Ai {
     else "\nAntworte ausschließlich auf ${Einst.sprache} – auch die vorgegebenen Überschriften (## …) übersetzt du in diese Sprache. " +
         "Feste Kennwörter wie TITEL:, BUCH:, FIGUR:, SPRACHE: und Marker in eckigen Klammern bleiben unverändert."
 
-    suspend fun artikel(ctx: Context, a: ArtikelText, profil: Profil, laenge: String): Ergebnis = withContext(Dispatchers.IO) {
+    suspend fun artikel(ctx: Context, a: ArtikelText, profil: Profil, laenge: String, stil: String = Einst.stil): Ergebnis = withContext(Dispatchers.IO) {
         val quelle = a.url.ifEmpty { sha(a.text) }
-        val schluessel = sha("art|$quelle|$laenge|${Einst.stil}|${profil.anweisung}|${Einst.anbieter}|${Einst.modell()}|${Einst.sprache}")
+        val schluessel = sha("art|$quelle|$laenge|$stil|${profil.anweisung}|${Einst.anbieter}|${Einst.modell()}|${Einst.sprache}")
         val db = Db.get(ctx)
         val alt = db.verlaufHole(schluessel)
         if (alt != null) return@withContext Ergebnis(alt.text, 0, 0, 0.0, true, 1)
-        val system = profil.anweisung + "\n\n" + stilZeile() + "\n" + (LAENGEN[laenge] ?: "") + sprachZeile() +
+        val system = profil.anweisung + "\n\n" + stilZeile(stil) + "\n" + (LAENGEN[laenge] ?: "") + sprachZeile() +
             (if (a.paywall) "\nEs liegt vermutlich nur der Anfang des Artikels vor (Bezahlschranke). Weise kurz darauf hin." else "")
         val user = "Titel: ${a.titel}\nQuelle: ${a.quelle}\n\n${a.text}"
         val r = anfrage(system, user)
@@ -6744,6 +6770,16 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         readableDatabase.rawQuery("SELECT id, ts, typ, titel, quelle, datum, text, zf, fotos, funde, fristen, IFNULL(sammlung, 0) FROM scan WHERE id = ?", arrayOf(id.toString()))
             .use { c -> if (c.moveToFirst()) scanAus(c) else null }
 
+    /** Ein Foto aus einem fertigen Scan entfernen (der Scan bleibt). Datei nur löschen, wenn kein anderer Scan sie nutzt. */
+    fun scanFotoEntfernen(id: Long, pfad: String) {
+        val s = scan(id) ?: return
+        val rest = s.fotos.filter { it != pfad }
+        writableDatabase.update("scan", ContentValues().apply { put("fotos", org.json.JSONArray(rest).toString()) }, "id = ?", arrayOf(id.toString()))
+        val woanders = scans().any { it.id != id && pfad in it.fotos }
+        if (!woanders) java.io.File(pfad).delete()
+        Live.rev++
+    }
+
     fun setScanFunde(id: Long, f: List<ScanFund>) {
         writableDatabase.update("scan", ContentValues().apply { put("funde", fundeJson(f)) }, "id = ?", arrayOf(id.toString()))
         Live.rev++
@@ -7594,6 +7630,10 @@ object Einst {
     var coverSuche by BoolP("cover_suche", true)
     var coverNurWlan by BoolP("cover_nur_wlan", false)
     var hoerDanach by StrP("hoer_danach", "aus")
+    /** 3.24: Länge der Hörliste-Zusammenfassungen ("" = wie Artikel-Länge) und Fließtext zum Hören */
+    var hoerLaenge by StrP("hoer_laenge", "")
+    var hoerFliess by BoolP("hoer_fliess", true)
+    fun hoerLaengeWirk() = hoerLaenge.ifEmpty { laenge }
     /** 3.22: Benachrichtigung „🎧 Hörliste bereit“ (ab Werk aus) */
     var hoerBenachrichtigung by BoolP("hoer_benachrichtigung", false)
     var kiStimmeGemerkt by StrP("ki_stimme_gemerkt", "")
@@ -9270,6 +9310,7 @@ fun ArtikelFotos(
     val fotos = (if (erlaubt) alle else alle.take(1)).filter { it.url !in doppelt }
     var gewaehlt by remember(a.url) { mutableIntStateOf(0) }
     var galerie by remember { mutableStateOf(false) }
+    var entfernt by remember(a.url) { mutableStateOf<Set<String>>(emptySet()) }
 
     if (fotos.isEmpty() || (fotos.size == 1 && !lokal)) {
         ArtikelBild(a.bild, a.url, a.titel, a.quelle, hoehe = hoehe, nachladen = false, modifier = modifier, ecken = ecken)
@@ -9388,7 +9429,22 @@ fun ArtikelFotos(
             }
         }
     }
-    if (galerie) FotoGalerie(fotos, sicher, a.titel, onWahl = { gewaehlt = it }) { galerie = false }
+    // Fertiger Scan: in der Galerie „🗑 Foto entfernen“ (der Scan bleibt)
+    val scanId = if (lokal) a.url.removePrefix("scan:").toLongOrNull() else null
+    if (galerie) FotoGalerie(
+        fotos.filter { it.url !in entfernt }, sicher, a.titel, onWahl = { gewaehlt = it },
+        aktionen = if (scanId == null) null else { i ->
+            androidx.compose.material3.TextButton(onClick = {
+                val f = fotos.filter { it.url !in entfernt }.getOrNull(i) ?: return@TextButton
+                val pfad = (android.net.Uri.parse(f.url).path ?: f.url).removePrefix("file:")
+                Db.get(ctx).scanFotoEntfernen(scanId, pfad)
+                entfernt = entfernt + f.url
+                gewaehlt = 0
+                galerie = false
+                android.widget.Toast.makeText(ctx, "Foto entfernt", android.widget.Toast.LENGTH_SHORT).show()
+            }) { Text("🗑 Foto entfernen", color = Color.White) }
+        }
+    ) { galerie = false }
 }
 
 /**
@@ -9827,9 +9883,20 @@ import org.json.JSONObject
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 
-/** Ein Artikel in der Hörliste – [zf] ist die schon erstellte Zusammenfassung (auch offline hörbar). */
-data class HoerEintrag(val url: String, val titel: String, val quelle: String, val bild: String, val zf: String = "")
+/**
+ * Ein Artikel in der Hörliste – [zf] ist die schon erstellte Zusammenfassung (auch offline hörbar).
+ * [laenge] = eigene Länge ("" = wie die Liste), [zfArt] = womit [zf] erstellt wurde: "laenge|stil" (stil "*" = aus der Artikelansicht).
+ */
+data class HoerEintrag(
+    val url: String, val titel: String, val quelle: String, val bild: String, val zf: String = "",
+    val laenge: String = "", val zfArt: String = ""
+)
+
+/** Anzeigenamen der Längen */
+val LAENGE_NAMEN = listOf("kurz" to "Kurz", "mittel" to "Mittel", "lang" to "Ausführlich")
 
 /**
  * 🎧 Hörliste: Artikel nacheinander vorlesen lassen. Die nächsten zwei werden im Hintergrund vorbereitet
@@ -9851,6 +9918,16 @@ object Hoerliste {
     var pilleWeg by mutableStateOf(false)
     /** Hörliste ohne laufenden Text geöffnet (Panel unten) */
     var panelOffen by mutableStateOf(false)
+    /** Reiter im aufgeklappten Player: "jetzt" oder "liste" */
+    var spielerReiter by mutableStateOf("jetzt")
+    /** Wird gerade im Hintergrund (neu) zusammengefasst */
+    var bauen by mutableStateOf(setOf<String>())
+
+    /** Aus der Hörliste gestartet: Player aufgeklappt auf dem Reiter „🎧 Hörliste“ – man bleibt in der Liste */
+    fun inListeBleiben() {
+        spielerReiter = "liste"
+        Einst.spielerGross = true
+    }
     /** In dieser Sitzung gehört – „Danach weiter“ nimmt sie nicht nochmal */
     private val gehoert = mutableSetOf<String>()
     private var vorbereiter: Job? = null
@@ -9859,7 +9936,10 @@ object Hoerliste {
         val a = JSONArray(App.ctx.getSharedPreferences("hoerliste", Context.MODE_PRIVATE).getString("liste", "[]") ?: "[]")
         (0 until a.length()).map { i ->
             val o = a.getJSONObject(i)
-            HoerEintrag(o.optString("url"), o.optString("titel"), o.optString("quelle"), o.optString("bild"), o.optString("zf"))
+            val zf = o.optString("zf")
+            // Ältere Einträge: mit der damaligen Artikel-Länge erstellt
+            val art = o.optString("art").ifEmpty { if (zf.isNotBlank()) Einst.laenge + "|*" else "" }
+            HoerEintrag(o.optString("url"), o.optString("titel"), o.optString("quelle"), o.optString("bild"), zf, o.optString("laenge"), art)
         }.filter { it.url.isNotBlank() }
     } catch (_: Exception) {
         emptyList()
@@ -9869,7 +9949,8 @@ object Hoerliste {
         liste = l
         val a = JSONArray()
         l.forEach { e ->
-            a.put(JSONObject().put("url", e.url).put("titel", e.titel).put("quelle", e.quelle).put("bild", e.bild).put("zf", e.zf))
+            a.put(JSONObject().put("url", e.url).put("titel", e.titel).put("quelle", e.quelle).put("bild", e.bild).put("zf", e.zf)
+                    .put("laenge", e.laenge).put("art", e.zfArt))
         }
         sp().edit().putString("liste", a.toString()).apply()
     }
@@ -9896,9 +9977,53 @@ object Hoerliste {
     }
 
     /** Schon vorhandene Zusammenfassung übernehmen (z. B. aus der Artikelansicht) – spart eine Anfrage. */
-    fun zfSetzen(url: String, zf: String) {
-        if (zf.isNotBlank() && enthaelt(url)) aendern(url) { it.copy(zf = zf) }
+    fun zfSetzen(url: String, zf: String, laenge: String = Einst.laenge) {
+        if (zf.isNotBlank() && enthaelt(url)) aendern(url) { it.copy(zf = zf, zfArt = "$laenge|*") }
     }
+
+    /** Länge, die für diesen Eintrag gilt (eigene oder die der Liste) */
+    fun laengeVon(e: HoerEintrag) = e.laenge.ifEmpty { Einst.hoerLaengeWirk() }
+    private fun stil() = if (Einst.hoerFliess) "fliess" else Einst.stil
+    private fun ziel(e: HoerEintrag) = laengeVon(e) + "|" + stil()
+
+    /** Passt die vorhandene Zusammenfassung zur gewünschten Länge (und Form)? */
+    fun bereit(e: HoerEintrag): Boolean {
+        if (e.zf.isBlank()) return false
+        val (l, s) = (e.zfArt.split("|") + listOf("", "")).let { it[0] to it[1] }
+        return l == laengeVon(e) && (s == "*" || s == stil())
+    }
+
+    /** Eigene Länge für einen Eintrag (gleich der Liste = folgt wieder der Liste). Gilt nicht für den laufenden Artikel. */
+    fun laengeSetzen(url: String, k: String) {
+        if (url == aktuell && Sprecher.textId == url) return
+        aendern(url) { it.copy(laenge = if (k == Einst.hoerLaengeWirk()) "" else k) }
+        zielGeaendert()
+    }
+
+    /** Länge der ganzen Liste; [alle] = auch eigene Längen zurücksetzen */
+    fun listenLaenge(k: String, alle: Boolean = false) {
+        Einst.hoerLaenge = k
+        if (alle) speichern(liste.map { if (it.url == aktuell && Sprecher.textId == it.url) it else it.copy(laenge = "") })
+        else speichern(liste.map { if (it.laenge == k) it.copy(laenge = "") else it })
+        zielGeaendert()
+    }
+
+    /** Länge/Form geändert: läuft die Liste, die nächsten passend neu vorbereiten (der laufende Artikel bleibt). */
+    fun zielGeaendert() {
+        if (aktuell != null) vorbereiten(App.ctx)
+    }
+
+    /** Geschätzte Hördauer in Sekunden (vorhandener Text oder Erfahrungswert je Länge) */
+    fun sekunden(e: HoerEintrag): Int {
+        val zeichen = if (bereit(e)) e.zf.length else when (laengeVon(e)) {
+            "kurz" -> 650
+            "lang" -> 3400
+            else -> 1400
+        }
+        return (zeichen / (15f * Einst.tempo.coerceAtLeast(0.5f))).toInt()
+    }
+
+    fun dauerText(sek: Int) = if (sek < 60) "< 1 Min." else "≈ ${(sek + 30) / 60} Min."
     fun leeren() {
         speichern(if (aktuell != null) liste.filter { it.url == aktuell } else emptyList())
         benachrichtigen(App.ctx)
@@ -9985,11 +10110,14 @@ object Hoerliste {
         val e = liste.firstOrNull { it.url == url } ?: return
         aktuell = url
         panelOffen = false
+        gespielt.removeAll { it.url == url }
+        gespielt += e
+        if (gespielt.size > 30) gespielt.removeAt(0)
         try {
             androidx.core.app.NotificationManagerCompat.from(c).cancel(NR)
         } catch (_: Exception) {
         }
-        if (e.zf.isNotBlank()) {
+        if (bereit(e)) {
             starten(c, e, mitAnsage)
             vorbereiten(c)
             return
@@ -9998,9 +10126,8 @@ object Hoerliste {
         if (!mitAnsage) Toast.makeText(c, "🎧 Wird vorbereitet …", Toast.LENGTH_SHORT).show()
         bereich.launch {
             try {
-                val zf = zusammenfassen(c, e)
-                aendern(url) { it.copy(zf = zf) }
-                if (aktuell == url) liste.firstOrNull { it.url == url }?.let { starten(c, it, mitAnsage) }
+                val x = erstellen(c, e)
+                if (aktuell == url) starten(c, x, mitAnsage)
             } catch (ex: Exception) {
                 Toast.makeText(c, "„${e.titel.take(40)}“ übersprungen: " + fehlerText(ex), Toast.LENGTH_LONG).show()
                 if (aktuell == url) {
@@ -10019,36 +10146,68 @@ object Hoerliste {
         Sprecher.vorlesen(c, e.url, e.titel, text(e, mitAnsage), bildUrl = e.bild)
     }
 
-    private suspend fun zusammenfassen(c: Context, e: HoerEintrag): String {
-        val a = ArtikelLeser.lade(e.url)
-        return Ai.artikel(c, a, Einst.artikelProfil(), Einst.laenge).text
+    /** Zusammenfassung in der gewünschten Länge erstellen (gleiche Länge vorher schon mal = gratis aus dem Verlauf). */
+    private suspend fun erstellen(c: Context, e: HoerEintrag): HoerEintrag {
+        val z = ziel(e)
+        bauen = bauen + e.url
+        try {
+            val a = ArtikelLeser.lade(e.url)
+            val zf = Ai.artikel(c, a, Einst.artikelProfil(), laengeVon(e), stil()).text
+            aendern(e.url) { it.copy(zf = zf, zfArt = z) }
+            return e.copy(zf = zf, zfArt = z)
+        } finally {
+            bauen = bauen - e.url
+        }
     }
+    private var nochmal = false
 
     /** Die nächsten zwei vorbereiten: Zusammenfassung und (bei KI-Stimme) der erste Ton-Abschnitt. */
     fun vorbereiten(ctx: Context) {
         val c = ctx.applicationContext
-        if (vorbereiter?.isActive == true) return
+        if (vorbereiter?.isActive == true) {
+            nochmal = true
+            return
+        }
         vorbereiter = bereich.launch {
-            val start = liste.indexOfFirst { it.url == aktuell }
-            val naechste = liste.drop(start + 1).filter { it.url !in gehoert }.take(2)
-            for (e in naechste) {
-                try {
-                    var x = e
-                    if (x.zf.isBlank()) {
-                        val zf = zusammenfassen(c, x)
-                        aendern(x.url) { it.copy(zf = zf) }
-                        x = x.copy(zf = zf)
+            do {
+                nochmal = false
+                val start = liste.indexOfFirst { it.url == aktuell }
+                val naechste = liste.drop(start + 1).filter { it.url !in gehoert }.take(2)
+                for (e in naechste) {
+                    try {
+                        var x = liste.firstOrNull { it.url == e.url } ?: continue
+                        if (!bereit(x)) x = erstellen(c, x)
+                        Sprecher.tonVorbereiten(c, text(x, mitAnsage = true))
+                    } catch (_: Exception) {
                     }
-                    Sprecher.tonVorbereiten(c, text(x, mitAnsage = true))
-                } catch (_: Exception) {
                 }
-            }
+            } while (nochmal)
         }
     }
 
     private fun naechsterNach(url: String): HoerEintrag? {
         val i = liste.indexOfFirst { it.url == url }
         return liste.drop(i + 1).firstOrNull { it.url !in gehoert }
+    }
+
+    /** In dieser Sitzung gespielte Einträge – damit ⏮ auch schon entfernte Artikel zurückholt */
+    private val gespielt = mutableListOf<HoerEintrag>()
+
+    /** ⏮ Artikel zurück: vorheriger Eintrag der Liste, sonst der zuletzt gehörte; gibt es keinen, von vorn. */
+    fun vorheriger(ctx: Context) {
+        val a = aktuell ?: return
+        val i = liste.indexOfFirst { it.url == a }
+        val ziel = if (i > 0) liste[i - 1] else gespielt.lastOrNull { it.url != a && !enthaelt(it.url) }?.also { alt ->
+            // schon entfernt (gehört) → wieder vor den laufenden Artikel setzen
+            val pos = i.coerceAtLeast(0)
+            speichern(liste.take(pos) + alt + liste.drop(pos))
+        }
+        if (ziel == null) {
+            Sprecher.springe(ctx, 0)
+            return
+        }
+        gehoert -= ziel.url
+        abspielen(ctx, ziel.url, mitAnsage = true)
     }
 
     /** ⏭ im Player/der Benachrichtigung: nächster Artikel */
@@ -10208,19 +10367,59 @@ fun HoerlisteListe(dunkel: Boolean, oeffneArtikel: ((String) -> Unit)? = null) {
                 )
             }
         }
+        if (l.isNotEmpty()) {
+            // Kopf: Anzahl, Gesamtdauer und Länge für die ganze Liste
+            Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${l.size} Artikel · " + Hoerliste.dauerText(l.sumOf { Hoerliste.sekunden(it) }),
+                    style = MaterialTheme.typography.labelMedium, color = leise, modifier = Modifier.weight(1f)
+                )
+                Text("Länge", style = MaterialTheme.typography.labelMedium, color = leise)
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(50))
+                    .background(if (dunkel) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(3.dp)
+            ) {
+                LAENGE_NAMEN.forEach { (k, n) ->
+                    val an = Einst.hoerLaengeWirk() == k
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (an) akzent else Color.Transparent)
+                            .combinedClickable(onClick = { Hoerliste.listenLaenge(k) })
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(n, style = MaterialTheme.typography.labelMedium, color = if (an) MaterialTheme.colorScheme.onPrimary else schrift)
+                    }
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+        }
         l.forEachIndexed { i, e ->
             key(e.url) {
                 val laeuft = Hoerliste.aktuell == e.url
                 WischWeg(onWeg = { Hoerliste.entfernen(e.url) }, text = "Aus der Hörliste") {
+                  Column(
+                      Modifier
+                          .fillMaxWidth()
+                          .onSizeChanged { zeilenHoehe = it.height.coerceAtLeast(1) }
+                          .graphicsLayer { translationY = if (zieht == e.url) versatz else 0f }
+                          .clip(RoundedCornerShape(12.dp))
+                          .background(if (laeuft) akzent.copy(alpha = 0.25f) else if (dunkel) Color.White.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                  ) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .onSizeChanged { zeilenHoehe = it.height.coerceAtLeast(1) }
-                            .graphicsLayer { translationY = if (zieht == e.url) versatz else 0f }
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (laeuft) akzent.copy(alpha = 0.25f) else if (dunkel) Color.White.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
                             .combinedClickable(
-                                onClick = { Hoerliste.abspielen(ctx, e.url) },
+                                onClick = {
+                                    Hoerliste.inListeBleiben()
+                                    Hoerliste.abspielen(ctx, e.url)
+                                },
                                 onLongClick = { oeffneArtikel?.invoke(e.url) }
                             )
                             .padding(6.dp),
@@ -10242,8 +10441,8 @@ fun HoerlisteListe(dunkel: Boolean, oeffneArtikel: ((String) -> Unit)? = null) {
                             )
                             Text(
                                 e.quelle + when {
-                                    Hoerliste.laedt == e.url -> " · ⏳ wird vorbereitet"
-                                    e.zf.isNotBlank() -> " · ✓ bereit"
+                                    Hoerliste.laedt == e.url || e.url in Hoerliste.bauen -> " · ⏳ wird vorbereitet"
+                                    Hoerliste.bereit(e) -> " · ✓ bereit"
                                     else -> ""
                                 },
                                 style = MaterialTheme.typography.labelSmall, color = leise, maxLines = 1
@@ -10274,6 +10473,8 @@ fun HoerlisteListe(dunkel: Boolean, oeffneArtikel: ((String) -> Unit)? = null) {
                                 }
                         )
                     }
+                    LaengenLeiste(e, laeuft, dunkel)
+                  }
                 }
             }
         }
@@ -10348,10 +10549,31 @@ fun HoerPille(sichtbar: Boolean, modifier: Modifier = Modifier) {
                 .padding(start = 14.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                "🎧 $n", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
-                modifier = Modifier.clip(RoundedCornerShape(50)).combinedClickable(onClick = { Hoerliste.panelOffen = true }).padding(end = 10.dp)
-            )
+            var menue by remember { mutableStateOf(false) }
+            Box {
+                Text(
+                    "🎧 $n", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .combinedClickable(onClick = { Hoerliste.panelOffen = true }, onLongClick = { menue = true })
+                        .padding(end = 10.dp)
+                )
+                androidx.compose.material3.DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+                    Text(
+                        "Länge der Zusammenfassungen", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                    LAENGE_NAMEN.forEach { (k, name) ->
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text((if (Einst.hoerLaengeWirk() == k) "✓  " else "     ") + name) },
+                            onClick = {
+                                menue = false
+                                Hoerliste.listenLaenge(k)
+                                Toast.makeText(ctx, "🎧 Hörliste: $name", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
+                }
+            }
             Box(
                 Modifier.size(38.dp).clip(CircleShape).background(akzent).combinedClickable(onClick = { Hoerliste.starten(ctx) }),
                 contentAlignment = Alignment.Center
@@ -10396,7 +10618,7 @@ fun HoerlistePanel(modifier: Modifier = Modifier, oeffneArtikel: (String) -> Uni
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "🎧 Hörliste · ${Hoerliste.liste.size} Artikel bereit", color = Color.White,
+                    "🎧 Hörliste · ${Hoerliste.liste.size} Artikel · " + Hoerliste.dauerText(Hoerliste.liste.sumOf { Hoerliste.sekunden(it) }), color = Color.White,
                     style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
                 )
                 Box(
@@ -10410,7 +10632,10 @@ fun HoerlistePanel(modifier: Modifier = Modifier, oeffneArtikel: (String) -> Uni
                     .padding(vertical = 6.dp)
                     .clip(RoundedCornerShape(50))
                     .background(akzent)
-                    .combinedClickable(onClick = { Hoerliste.starten(ctx) })
+                    .combinedClickable(onClick = {
+                        Hoerliste.inListeBleiben()
+                        Hoerliste.starten(ctx)
+                    })
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -10423,6 +10648,80 @@ fun HoerlistePanel(modifier: Modifier = Modifier, oeffneArtikel: (String) -> Uni
                 })
             }
         }
+    }
+}
+
+/**
+ * Schmale Leiste unter jedem Hörliste-Eintrag: Kurz · Mittel · Ausführlich und die Hördauer.
+ * Hell = folgt der Liste, kräftig = eigene Wahl (nochmal tippen = wieder wie die Liste), lange drücken = für alle.
+ */
+@Composable
+private fun LaengenLeiste(e: HoerEintrag, laeuft: Boolean, dunkel: Boolean) {
+    val ctx = LocalContext.current
+    val schrift = if (dunkel) Color.White else MaterialTheme.colorScheme.onSurface
+    val leise = schrift.copy(alpha = 0.6f)
+    val akzent = MaterialTheme.colorScheme.primary
+    val gesperrt = laeuft && Sprecher.textId == e.url
+    val gilt = Hoerliste.laengeVon(e)
+    Row(
+        Modifier.fillMaxWidth().padding(start = 8.dp, end = 10.dp, bottom = 5.dp).graphicsLayer { alpha = if (gesperrt) 0.45f else 1f },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        LAENGE_NAMEN.forEach { (k, name) ->
+            val eigen = e.laenge == k
+            val liste = e.laenge.isEmpty() && gilt == k
+            var menue by remember { mutableStateOf(false) }
+            Box {
+                Text(
+                    name,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (eigen || liste) FontWeight.Bold else FontWeight.Normal,
+                    color = when {
+                        eigen -> MaterialTheme.colorScheme.onPrimary
+                        liste -> schrift
+                        else -> leise
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            when {
+                                eigen -> akzent
+                                liste -> akzent.copy(alpha = 0.22f)
+                                else -> Color.Transparent
+                            }
+                        )
+                        .combinedClickable(
+                            onClick = {
+                                if (gesperrt) {
+                                    Toast.makeText(ctx, "Läuft gerade – die Länge gilt ab dem nächsten Anhören", Toast.LENGTH_SHORT).show()
+                                } else if (eigen) {
+                                    Hoerliste.laengeSetzen(e.url, Einst.hoerLaengeWirk())
+                                } else {
+                                    Hoerliste.laengeSetzen(e.url, k)
+                                }
+                            },
+                            onLongClick = { menue = true }
+                        )
+                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                )
+                androidx.compose.material3.DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("„$name“ für alle übernehmen") },
+                        onClick = {
+                            menue = false
+                            Hoerliste.listenLaenge(k, alle = true)
+                            Toast.makeText(ctx, "🎧 Alle Artikel: $name", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                }
+            }
+        }
+        androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+        Text(
+            if (e.url in Hoerliste.bauen || Hoerliste.laedt == e.url) "⏳" else Hoerliste.dauerText(Hoerliste.sekunden(e)),
+            style = MaterialTheme.typography.labelSmall, color = leise
+        )
     }
 }
 AISNIP_EOF
@@ -13483,6 +13782,10 @@ class ScanSeite(var bild: Bitmap) {
     var ecken by mutableStateOf(ganz(bild))
     var kontrast by mutableStateOf(false)
     var version by mutableStateOf(0)
+    /** 🗞 Mehrere Artikel: erkannte Blöcke (Bild-Koordinaten), herausgenommene, und welche zusammengehören */
+    var bloecke by mutableStateOf<List<RectF>>(emptyList())
+    var weg by mutableStateOf<Set<Int>>(emptySet())
+    var gruppe by mutableStateOf<List<Int>>(emptyList())
 
     companion object {
         fun ganz(b: Bitmap) = listOf(
@@ -13965,15 +14268,125 @@ object ScanWerk {
      * Artikel → Überschrift + Spalte innerhalb der Haupt-Textgruppe;
      * Magazin, Buch, Dokument … → Papierkante, sonst eng um die Haupt-Textgruppe.
      */
-    fun eckenFinden(b: Bitmap, z: List<ScanZeile>, typ: String): List<PointF> {
+    // ---------- Zuschnitt-Art: 📄 ganze Seite · 📰 ein Artikel · 🗞 mehrere Artikel (je Typ gemerkt) ----------
+    fun modusFuer(typ: String): String {
+        val t = typ.ifBlank { "artikel" }
+        val gemerkt = try {
+            Einst.p.getString("scan_modus_$t", null)
+        } catch (_: Exception) {
+            null
+        }
+        val erlaubt = if (t == "artikel" || t == "magazin") setOf("seite", "artikel", "mehrere") else setOf("seite", "artikel")
+        return gemerkt?.takeIf { it in erlaubt } ?: if (t == "artikel" || t == "uebersetzen") "artikel" else "seite"
+    }
+
+    fun modusSetzen(typ: String, m: String) {
+        Einst.put { putString("scan_modus_" + typ.ifBlank { "artikel" }, m) }
+    }
+
+    fun eckenFinden(b: Bitmap, z: List<ScanZeile>, typ: String, modus: String = modusFuer(typ)): List<PointF> {
         val gruppe = textGruppe(z).ifEmpty { z }
         fun viereck(r: RectF) = listOf(PointF(r.left, r.top), PointF(r.right, r.top), PointF(r.right, r.bottom), PointF(r.left, r.bottom))
-        if (typ == "artikel" || typ == "uebersetzen") {
+        if (modus == "mehrere") {
+            // Alle Artikel: gerader Rahmen um den ganzen Text (die Blöcke liegen darin)
+            return viereck(textRahmen(z, b.width, b.height) ?: return ScanSeite.ganz(b))
+        }
+        if (modus == "artikel") {
             val a = artikelRahmen(gruppe, b.width, b.height)
             if (a != null) return viereck(a)
         }
         val kern = textRahmen(gruppe, b.width, b.height) ?: return ScanSeite.ganz(b)
         return papierEcken(b, kern) ?: viereck(kern)
+    }
+
+    /**
+     * 🗞 Einzelne Artikel auf einer Seite finden: Jede große Überschrift beginnt einen Block, dazu der Text
+     * darunter in derselben Spalte (bis zur nächsten Überschrift). Übrige Textgruppen werden eigene Blöcke.
+     * Reihenfolge: Spalte für Spalte, oben nach unten.
+     */
+    fun bloecke(z: List<ScanZeile>, bw: Int, bh: Int): List<RectF> {
+        val zeilen = z.filter { it.text.trim().length >= 2 && it.rahmen.width() > 4 && it.rahmen.height() > 3 }
+        if (zeilen.size < 4) return emptyList()
+        val median = zeilen.map { it.rahmen.height() }.sorted()[zeilen.size / 2]
+        // Überschriften (mehrzeilige zusammenfassen)
+        val koepfe = mutableListOf<RectF>()
+        zeilen.filter { it.rahmen.height() >= 1.45f * median && it.text.trim().length >= 6 }.sortedBy { it.rahmen.top }.forEach { l ->
+            val q = l.rahmen
+            val passt = koepfe.firstOrNull { k ->
+                q.top - k.bottom < 0.9f * q.height() && minOf(q.right, k.right) - maxOf(q.left, k.left) > 0.3f * minOf(q.width(), k.width())
+            }
+            if (passt != null) passt.union(q) else koepfe += RectF(q)
+        }
+        if (koepfe.size < 2) return emptyList()
+        val vergeben = mutableSetOf<ScanZeile>()
+        val bl = mutableListOf<RectF>()
+        for (k in koepfe.sortedBy { it.top }) {
+            val spiel = maxOf(3f * median, 0.15f * k.width())
+            val links = k.left - spiel
+            val rechts = k.right + spiel
+            // nächste Überschrift darunter, die diese Spalte überlappt
+            val ende = koepfe.filter { it.top > k.bottom && minOf(it.right, rechts) - maxOf(it.left, links) > 0.3f * it.width() }
+                .minOfOrNull { it.top } ?: bh.toFloat()
+            val r = RectF(k)
+            for (l in zeilen) {
+                if (l in vergeben) continue
+                val q = l.rahmen
+                if (q.centerX() in links..rechts && q.top >= k.top - median && q.bottom <= ende + median * 0.3f) {
+                    r.union(q)
+                    vergeben += l
+                }
+            }
+            bl += r
+        }
+        // Übrig gebliebener Text (z. B. Meldung ohne große Überschrift) als eigener Block
+        val rest = zeilen.filter { it !in vergeben }
+        if (rest.size >= 3 && rest.sumOf { it.text.length } >= 60) {
+            val g = textGruppe(rest)
+            if (g.size >= 3) {
+                val r = RectF(g.first().rahmen)
+                g.forEach { r.union(it.rahmen) }
+                bl += r
+            }
+        }
+        // stark überlappende Blöcke zusammenlegen, Ränder etwas großzügiger
+        val fertig = mutableListOf<RectF>()
+        for (r in bl) {
+            val ueber = fertig.firstOrNull { f ->
+                val schnitt = RectF()
+                schnitt.setIntersect(f, r) && schnitt.width() * schnitt.height() > 0.5f * minOf(f.width() * f.height(), r.width() * r.height())
+            }
+            if (ueber != null) ueber.union(r) else fertig += RectF(r)
+        }
+        val rand = median * 0.6f
+        val spalte = bw / 4f
+        return fertig.map {
+            RectF((it.left - rand).coerceAtLeast(0f), (it.top - rand).coerceAtLeast(0f), (it.right + rand).coerceAtMost(bw.toFloat()), (it.bottom + rand).coerceAtMost(bh.toFloat()))
+        }.sortedWith(compareBy<RectF>({ (it.left / spalte).toInt() }, { it.top }))
+    }
+
+    /** 🗞 Blöcke einer Seite neu erkennen (alle drin, jeder für sich). */
+    suspend fun bloeckeSetzen(s: ScanSeite, z: List<ScanZeile>? = null) {
+        val zl = z ?: zeilen(s.bild)
+        val b = withContext(Dispatchers.Default) { bloecke(zl, s.bild.width, s.bild.height) }
+        s.bloecke = b
+        s.weg = emptySet()
+        s.gruppe = b.indices.toList()
+    }
+
+    /** 🗞 Aus den gewählten Blöcken eigene Seiten machen (verbundene Blöcke = eine Seite). */
+    private fun alsBloecke(s: ScanSeite): List<ScanSeite> {
+        if (s.bloecke.isEmpty()) return listOf(s)
+        val gruppen = s.bloecke.indices.filter { it !in s.weg }.groupBy { s.gruppe.getOrElse(it) { it } }
+        if (gruppen.isEmpty()) return emptyList()
+        return gruppen.values.sortedBy { it.minOrNull() ?: 0 }.map { idx ->
+            val r = RectF(s.bloecke[idx.first()])
+            idx.forEach { r.union(s.bloecke[it]) }
+            val l = r.left.toInt().coerceIn(0, s.bild.width - 2)
+            val t = r.top.toInt().coerceIn(0, s.bild.height - 2)
+            val w = (r.right.toInt() - l).coerceIn(2, s.bild.width - l)
+            val h = (r.bottom.toInt() - t).coerceIn(2, s.bild.height - t)
+            ScanSeite(Bitmap.createBitmap(s.bild, l, t, w, h)).also { it.kontrast = s.kontrast }
+        }
     }
 
     /** Typ-Vorschlag aus dem erkannten Text. */
@@ -14059,7 +14472,9 @@ object ScanWerk {
         zielSprache: String = Einst.zielSprache,
         /** Selbst vergebener Name für ein neues Buch / eine neue Ausgabe (leer = KI-Vorschlag). */
         neuTitel: String = "",
-        neuAutor: String = ""
+        neuAutor: String = "",
+        /** 🗞 Mehrere Artikel je Foto: jeder Block wird eine eigene Karte (bzw. ein Beitrag der Ausgabe) */
+        mehrere: Boolean = false
     ) {
         if (laeuft) return
         val c = ctx.applicationContext
@@ -14070,6 +14485,10 @@ object ScanWerk {
         stand = "Fotos werden zugeschnitten …"
         bereich.launch {
             try {
+                // 🗞 Blöcke → eigene „Seiten“; bei Artikeln trennt die KI danach in einzelne Karten
+                val seiten = if (mehrere) seiten.flatMap { alsBloecke(it) } else seiten
+                val zeitung = mehrere && typ !in setOf("magazin", "buch", "comic", "uebersetzen") && seiten.size > 1
+                if (seiten.isEmpty()) throw AiFehler("E724", "Alle Blöcke wurden herausgenommen – mindestens einen Artikel drinlassen.")
                 val ts = System.currentTimeMillis()
                 val pfade = mutableListOf<String>()
                 val texte = mutableListOf<String>()
@@ -14092,7 +14511,7 @@ object ScanWerk {
                 }
                 val text = texte.joinToString("\n\n").trim()
                 // Magazin: Seitenmarken, damit die KI jeden Beitrag seinen Seiten zuordnen kann
-                val textMitSeiten = if (typ == "magazin" && texte.size > 1)
+                val textMitSeiten = if ((typ == "magazin" || zeitung) && texte.size > 1)
                     texte.mapIndexed { i, t -> "[[Seite ${i + 1}]]\n$t" }.joinToString("\n\n") else text
                 val db = Db.get(c)
                 if (typ == "uebersetzen") {
@@ -14136,9 +14555,23 @@ object ScanWerk {
                     "magazin" -> "KI trennt die Beiträge …"
                     else -> "KI fasst zusammen …"
                 }
-                val a = Ai.scanAuswerten(textMitSeiten, typ, if (mitBildern) bilder else emptyList(), manga, bekannt)
+                val a = Ai.scanAuswerten(textMitSeiten, if (zeitung) "magazin" else typ, if (mitBildern) bilder else emptyList(), manga, bekannt)
                 val datumHeute = java.text.SimpleDateFormat("dd.MM.", java.util.Locale.GERMANY).format(java.util.Date())
-                when (typ) {
+                when (if (zeitung) "zeitung" else typ) {
+                    "zeitung" -> {
+                        // 🗞 Jeder Artikel eine eigene Karte – mit seinen Ausschnitten und seinem Text
+                        val teile = a.beitraege.ifEmpty { listOf(a.titel to a.zf) }
+                        val ids = teile.mapIndexed { i, (titel, zf) ->
+                            val nr = a.beitragSeiten.getOrNull(i).orEmpty().filter { it in 1..pfade.size }
+                            val eigeneFotos = if (nr.isNotEmpty()) nr.map { pfade[it - 1] } else pfade
+                            val eigenerText = if (nr.isNotEmpty()) nr.joinToString("\n\n") { texte[it - 1] }.trim() else text
+                            db.scanSpeichern(Scan(0, ts + i, "artikel", titel, a.quelle, a.datum, eigenerText, zf, eigeneFotos, emptyList(), emptyList()))
+                        }
+                        if (ids.size > 1) {
+                            android.widget.Toast.makeText(c, "🗞 ${ids.size} Artikel erkannt – alle im Reiter „Scans“", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                        fertig = ids.firstOrNull()
+                    }
                     "buch" -> {
                         val sid = vorhanden?.id ?: db.sammlungNeu("buch", neuTitel.ifBlank { a.buch.ifBlank { "Buch vom $datumHeute" } }, neuAutor.ifBlank { a.autor })
                         // Platzhalter-Titel durch den erkannten ersetzen
@@ -14883,6 +15316,9 @@ fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
     var kamera by remember { mutableStateOf<Camera?>(null) }
     var blitz by remember { mutableStateOf(false) }
     val teilbar = typ.isBlank() || typ == "buch" || typ == "magazin"
+    // 📄 Ganze Seite · 📰 Ein Artikel · 🗞 Mehrere Artikel (je Typ gemerkt, gilt auch für die Vorarbeit)
+    var modus by remember { mutableStateOf(ScanWerk.modusFuer(typ)) }
+    val mitMehrere = typ.isBlank() || typ == "artikel" || typ == "magazin"
     // Filmstreifen mit allen Aufnahmen, Kontrollansicht von Hand geöffnet, nächste Aufnahme ersetzt Seite …
     var streifen by remember { mutableStateOf(false) }
     var manuell by remember { mutableStateOf(false) }
@@ -15106,6 +15542,57 @@ fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
                 RundKnopf("🔦", hervor = licht) { licht = !licht }
             }
 
+            // Hilfslinien: „Ein Artikel“ = Rahmen in der Mitte, „Ganze Seite“/„Mehrere“ = Eckmarken
+            if (erlaubt) Canvas(Modifier.fillMaxSize()) {
+                val weiss = Color.White.copy(alpha = 0.55f)
+                val dick = 3.dp.toPx()
+                if (modus == "artikel") {
+                    val w = size.width * 0.72f
+                    val h = size.height * 0.5f
+                    drawRoundRect(
+                        weiss, topLeft = Offset((size.width - w) / 2, (size.height - h) / 2 - 20.dp.toPx()), size = androidx.compose.ui.geometry.Size(w, h),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(16.dp.toPx()),
+                        style = Stroke(dick, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(18f, 14f)))
+                    )
+                } else {
+                    val rx = size.width * 0.08f
+                    val oben = size.height * 0.16f
+                    val unten = size.height * 0.74f
+                    val l = 28.dp.toPx()
+                    listOf(Offset(rx, oben) to Offset(1f, 1f), Offset(size.width - rx, oben) to Offset(-1f, 1f),
+                        Offset(rx, unten) to Offset(1f, -1f), Offset(size.width - rx, unten) to Offset(-1f, -1f)
+                    ).forEach { (p, r) ->
+                        drawLine(weiss, p, p + Offset(l * r.x, 0f), dick)
+                        drawLine(weiss, p, p + Offset(0f, l * r.y), dick)
+                    }
+                }
+            }
+
+            // Zuschnitt-Art wählen
+            Row(
+                Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp)
+                    .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.5f)).padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                listOf("seite" to "📄 Seite", "artikel" to "📰 Artikel", "mehrere" to "🗞 Mehrere")
+                    .filter { it.first != "mehrere" || mitMehrere }
+                    .forEach { (k, n) ->
+                        val an = modus == k
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (an) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                .clickable {
+                                    modus = k
+                                    ScanWerk.modusSetzen(typ, k)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(n, style = MaterialTheme.typography.labelLarge, color = if (an) MaterialTheme.colorScheme.onPrimary else Color.White)
+                        }
+                    }
+            }
+
             // Kontrolle: eingefrorenes Foto mit leuchtendem Zuschnitt
             AnimatedVisibility(
                 visible = zeige != null,
@@ -15154,7 +15641,7 @@ fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
                     Modifier
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
-                        .padding(top = 64.dp)
+                        .padding(top = 112.dp)
                         .clip(RoundedCornerShape(50))
                         .background(Color(0xFFFFC107).copy(alpha = 0.9f))
                         .padding(start = 14.dp, end = 4.dp),
@@ -16107,6 +16594,7 @@ object Sprecher {
         // Neu angetippt (nicht aus der Hörliste): Player startet eingeklappt, Hörliste pausiert
         if (!ausListe) {
             Einst.spielerGross = false
+            Hoerliste.spielerReiter = "jetzt"
             Hoerliste.verlassen()
         }
         ausListe = false
@@ -16877,7 +17365,9 @@ object Sprecher {
             override fun onSkipToNext() {
                 if (Hoerliste.aktiv()) Hoerliste.naechster(c) else vor(c)
             }
-            override fun onSkipToPrevious() = zurueck(c)
+            override fun onSkipToPrevious() {
+                if (Hoerliste.aktiv()) Hoerliste.vorheriger(c) else zurueck(c)
+            }
             override fun onFastForward() = vor(c)
             override fun onRewind() = zurueck(c)
             override fun onSeekTo(pos: Long) {
@@ -18666,7 +19156,8 @@ fun Modifier.wischenErkennen(): Modifier = pointerInput(Unit) {
 @Composable
 fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = null, oeffneArtikel: ((String) -> Unit)? = null) {
     val ctx = LocalContext.current
-    var reiter by remember { mutableStateOf("jetzt") }
+    // Reiter liegt in der Hörliste: aus der Liste gestartet → Player bleibt auf „🎧 Hörliste“
+    val reiter = Hoerliste.spielerReiter
     val liste = Hoerliste.position()
     val n = Sprecher.saetze.size
     val video = Sprecher.modus == Modus.VIDEO
@@ -18833,8 +19324,10 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // Hörliste: ganzer Artikel zurück / vor (außen), Abschnitt zurück / vor (innen)
+                    if (liste != null && !video) ArtikelSprung("⏮", "Artikel") { Hoerliste.vorheriger(ctx) }
                     Box(Modifier.size(48.dp).clip(CircleShape).clickable { Sprecher.zurueck(ctx) }, contentAlignment = Alignment.Center) {
-                        Text(if (video) "⏪10" else "⏮", fontSize = if (video) 15.sp else 24.sp, color = Color.White)
+                        Text(if (video) "⏪10" else if (liste != null) "⏪" else "⏮", fontSize = if (video) 15.sp else 24.sp, color = Color.White)
                     }
                     Box(
                         Modifier
@@ -18848,8 +19341,9 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
                         WiedergabeSymbol(Sprecher.spricht, MaterialTheme.colorScheme.onPrimary, 26.dp)
                     }
                     Box(Modifier.size(48.dp).clip(CircleShape).clickable { Sprecher.vor(ctx) }, contentAlignment = Alignment.Center) {
-                        Text(if (video) "10⏩" else "⏭", fontSize = if (video) 15.sp else 24.sp, color = Color.White)
+                        Text(if (video) "10⏩" else if (liste != null) "⏩" else "⏭", fontSize = if (video) 15.sp else 24.sp, color = Color.White)
                     }
+                    if (liste != null && !video) ArtikelSprung("⏭", "Artikel", enabled = liste.first < liste.second || Einst.hoerDanach != "aus") { Hoerliste.naechster(ctx) }
                 }
                 // ---------- Fortschritt ----------
                 val farben = SliderDefaults.colors(
@@ -18930,7 +19424,7 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
                                     .weight(1f)
                                     .clip(RoundedCornerShape(50))
                                     .background(if (an) akzent else Color.Transparent)
-                                    .clickable { reiter = k }
+                                    .clickable { Hoerliste.spielerReiter = k }
                                     .padding(vertical = 7.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -19561,6 +20055,25 @@ fun SpielerExtras(oeffneArtikel: ((String) -> Unit)?) {
                 }
             }
         }
+    }
+}
+
+/** Hörliste im Player: ganzer Artikel zurück/vor – kleiner, mit Beschriftung, damit er sich vom Abschnitt-Sprung abhebt. */
+@Composable
+private fun ArtikelSprung(symbol: String, wort: String, enabled: Boolean = true, tun: () -> Unit) {
+    Column(
+        Modifier
+            .padding(horizontal = 2.dp)
+            .size(width = 52.dp, height = 52.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.08f))
+            .clickable(enabled = enabled) { tun() }
+            .graphicsLayer { alpha = if (enabled) 1f else 0.35f },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(symbol, fontSize = 18.sp, color = Color.White)
+        Text(wort, fontSize = 9.sp, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
     }
 }
 AISNIP_EOF
@@ -21211,7 +21724,7 @@ fun ArtikelAnsicht(
                     add(Aktion(if (drin) "🎧✓" else "🎧", "Hörliste", farbe = 0xFFAB47BC, tun = {
                         if (drin) Hoerliste.entfernen(a.url) else {
                             Hoerliste.dazu(a.url, a.titel, a.quelle, a.bild)
-                            ergebnis?.let { Hoerliste.zfSetzen(a.url, it.text) }
+                            ergebnis?.let { Hoerliste.zfSetzen(a.url, it.text, laenge) }
                         }
                         android.widget.Toast.makeText(
                             ctx, if (drin) "Aus der Hörliste entfernt" else "🎧 Zur Hörliste (${Hoerliste.liste.size})", android.widget.Toast.LENGTH_SHORT
@@ -22155,6 +22668,10 @@ fun VorleseKarte() {
         ) { Einst.tempo = it.toFloat() }
         Schalter("Text beim Vorlesen mitscrollen", Einst.mitscrollen) { Einst.mitscrollen = it }
         Schalter("„Auf einen Blick“ beim Vorlesen überspringen", Einst.blickUeberspringen) { Einst.blickUeberspringen = it }
+        Schalter("🎧 Hörliste: Zusammenfassungen als Fließtext (angenehmer zum Hören)", Einst.hoerFliess) {
+            Einst.hoerFliess = it
+            Hoerliste.zielGeaendert()
+        }
         Schalter("🎧 Benachrichtigung „Hörliste bereit“ (▶ vom Sperrbildschirm)", Einst.hoerBenachrichtigung) {
             Einst.hoerBenachrichtigung = it
             Hoerliste.benachrichtigen(App.ctx)
@@ -23572,7 +24089,9 @@ val HILFE = listOf(
     "Reiter „Scans“" to listOf(
         "📷 Scannen: Kamera oder Galerie (auch mehrere Seiten). Oder in jeder App ein Bild teilen → „AI Snip“ (derselbe Eintrag wie für Links – kein zusätzliches Symbol). App-Symbol lange drücken → „Scannen“ öffnet direkt die Kamera.",
         "✂ Zuschneiden: AI Snip sucht den Artikel im Foto automatisch (Überschrift + zugehörige Spalte, ohne Menüs und Werbung). Ecken ziehen – eine Lupe hilft beim genauen Setzen; schräg gezogene Ecken werden gerade entzerrt. ✨ Auto · ⟳ Drehen · ⬚ Ganzes Bild · ☀ Lesbar (mehr Kontrast für Papierfotos – sofort in der Vorschau sichtbar). Bei Magazin, Buch und Dokument schneidet Auto eng am Text zu; ein Typwechsel setzt den Zuschnitt neu.",
-        "Mehrere Seiten: „📷 ➕ Seite“ unten neben „Übernehmen“ (Kamera, Serie oder Galerie). Die Seitenleiste springt zur aktuellen Seite; ein Vorschaubild lange drücken = nach vorne, nach hinten oder entfernen.",
+        "Mehrere Seiten: „📷 ➕ Seite“ unten neben „Übernehmen“ (Kamera, Serie oder Galerie). In der Seitenleiste: ✕ oder nach oben wischen = löschen (4 Sekunden ↶ Rückgängig), lange drücken = Menü (verschieben, entfernen, ☑ mehrere auswählen), lange drücken und seitlich ziehen = verschieben. 🗑 oben rechts im Bild löscht die gezeigte Seite.",
+        "Oben im Zuschnitt steht alles in einer Zeile, z. B. „⚙ 📰 Artikel · Mehrere Artikel ▾“ – antippen klappt Typ und Zuschnitt-Art auf: 📄 Ganze Seite, 📰 Ein Artikel oder 🗞 Mehrere Artikel (bei Artikel und Magazin). Die Wahl wird je Typ gemerkt und gilt auch in der Serien-Kamera.",
+        "🗞 Mehrere Artikel: AI Snip zeigt jeden erkannten Artikel als farbigen, nummerierten Rahmen. Antippen = herausnehmen (grau) bzw. zurückholen, lange drücken und dann einen anderen Rahmen antippen = verbinden (z. B. ein Artikel über zwei Spalten). Jeder Artikel wird eine eigene Karte – in einer einzigen KI-Anfrage.",
         "📚 Serie (Scans → 📷 → Serie, oder ➕ Seite → Serie): Die Kamera bleibt offen. Nach jedem Foto zeigt AI Snip 2 Sekunden den automatischen Zuschnitt, dann geht es gleich weiter. ↶ Nochmal verwirft das Foto, 🔦 Licht, „⫿ Doppelseiten teilen“ bei Buch und Magazin. Die Vorschau zeigt genau das spätere Foto; zoomen mit zwei Fingern oder „1× / 2×“. Drehen, Teilen und Rahmen laufen schon beim Fotografieren – „✓ Fertig“ ist sofort im Zuschnitt.",
         "🎞 In der Serie den Bilderstapel unten links antippen: Filmstreifen mit allen Aufnahmen. ✕ löscht (4 Sekunden ↶ Rückgängig), antippen öffnet die Kontrolle mit 🗑 Löschen und ↶ Neu aufnehmen (das nächste Foto ersetzt genau diese Seite), lange drücken und ziehen ändert die Reihenfolge, „🗑 Alle“ verwirft die Serie. Bei Doppelseiten lässt sich jede Hälfte einzeln löschen.",
         "🌐 Titelbild aus dem Netz: Nach einem Scan in ein Buch oder eine Ausgabe sucht AI Snip das passende Cover (Bücher über die ISBN, Magazine per Websuche) und zeigt bis zu 3 Vorschläge unter dem Cover – antippen übernimmt, „📷 Eigenes Foto behalten“ bleibt beim eigenen. Ist Seite 1 schon die Titelseite, bleibt dein Foto. Einstellungen → „📚 Titelbilder für Scans“.",
@@ -23613,7 +24132,8 @@ val HILFE = listOf(
         "„🔊 Vorlesen“ nutzt die Sprachausgabe deines Handys – kostenlos. Der gelesene Satz ist farbig markiert, der Text scrollt mit.",
         "Die dunkle Vorlese-Leiste ist unten angeheftet – normal als schmale Mini-Leiste (Titel, ⏸, ✕, dünner Fortschrittsstrich). Nach oben wischen oder den Titel antippen klappt sie auf: ⏮ / ⏭ = Satz zurück/vor, ⏸ / ▶ = Pause/Weiter, Schieberegler = beliebige Stelle, Tempo 0,75× bis 2×. Nach unten wischen = wieder schmal. Jedes neue Vorlesen startet als Mini-Leiste.",
         "Aufgeklappt, Reiter „▶ Jetzt“: 📑 Abschnitte zum Antippen, Tempo-Chips, 🌙 Schlaf-Timer (5/15/30 Min, Ende des Artikels oder der Hörliste), 🔈/🤖 Stimme umschalten, ♡ Merken, ⤴ Teilen, ↗ Zum Artikel.",
-        "🎧 Hörliste: auf Karten (Feed, Gemerkt, Verlauf, Artikel) 🎧 antippen = in die Liste, lange drücken = als Nächstes. Abspielen im Player (Reiter „🎧 Hörliste“) oder unter Gemerkt → 🎧 Hörliste. Die nächsten zwei Artikel werden vorbereitet, dazwischen eine kurze Ansage; ⏭ = nächster Artikel. Ist die Liste leer, geht es auf Wunsch mit Gemerkt oder dem Feed weiter.",
+        "🎧 Hörliste: auf Karten (Feed, Gemerkt, Verlauf, Artikel) 🎧 antippen = in die Liste, lange drücken = als Nächstes. Abspielen im Player (Reiter „🎧 Hörliste“) oder unter Gemerkt → 🎧 Hörliste. Die nächsten zwei Artikel werden vorbereitet, dazwischen eine kurze Ansage; Im aufgeklappten Player: außen „⏮ Artikel / ⏭ Artikel“ = ganzer Artikel zurück/vor, innen ⏪ ⏩ = Abschnitt zurück/vor. Ist die Liste leer, geht es auf Wunsch mit Gemerkt oder dem Feed weiter.",
+        "📏 Hörliste-Länge: oben „Kurz · Mittel · Ausführlich“ für alle, unter jedem Eintrag eine schmale Leiste für diesen Artikel (hell = wie die Liste, kräftig = eigene Wahl, nochmal tippen = zurück, lange drücken = für alle). „🎧 3“ an der Pille lange drücken = Länge schnell wählen. ≈ Min. zeigt die Hördauer; Änderungen gelten ab dem nächsten Artikel.",
         "🎧-Pille: Ist etwas in der Hörliste und gerade nichts zu hören, schwebt unten rechts „🎧 3 ▶“. ▶ = abspielen, „🎧 3“ antippen = Hörliste öffnen (ordnen, löschen, starten), nach unten wischen = ausblenden. Auch: AI-Snip-Symbol lange drücken → „🎧 Hörliste abspielen“.",
         "Beim Scannen ist die Leiste ausgeblendet, das Vorlesen läuft weiter: oben „🔊 ⏸“ antippen = Pause/Weiter, lange drücken = Leiste zurückholen.",
         "Scrollst du selbst oder ziehst den Regler, pausiert das Mitscrollen. „↧ Zur Stelle“ springt zurück zum gelesenen Satz.",
@@ -24952,7 +25472,10 @@ fun GemerktScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (Hoerliste.liste.isNotEmpty()) {
                             androidx.compose.material3.Button(
-                                onClick = { Hoerliste.abspielen(ctx, Hoerliste.liste.first().url) },
+                                onClick = {
+                                    Hoerliste.inListeBleiben()
+                                    Hoerliste.abspielen(ctx, Hoerliste.liste.first().url)
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text("▶ Hörliste abspielen") }
                         }
@@ -25863,6 +26386,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.combinedClickable
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.draw.alpha
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.graphics.nativeCanvas
 
 private val SCAN_DATUM = SimpleDateFormat("dd.MM.yy HH:mm", Locale.GERMANY)
 
@@ -26124,6 +26654,9 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
     var nameDialog by remember { mutableIntStateOf(0) }
     var manga by remember { mutableStateOf(false) }
     var zielSprache by remember { mutableStateOf(Einst.zielSprache) }
+    // 📄 Ganze Seite · 📰 Ein Artikel · 🗞 Mehrere Artikel (je Typ gemerkt)
+    var modus by remember { mutableStateOf(ScanWerk.modusFuer(ScanWerk.zielTyp.ifBlank { "artikel" })) }
+    var optOffen by remember { mutableStateOf(false) }
     val rev = Live.rev
     val zielListe = remember(typ, rev) { if (typ == "buch" || typ == "magazin") db.sammlungen(typ) else emptyList() }
     // Buch: zuletzt gelesenes vorschlagen; Magazin: die Ausgabe von heute (sonst neu)
@@ -26138,6 +26671,11 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
         }
     }
     var sucht by remember { mutableStateOf(false) }
+    var modusVorschlag by remember { mutableStateOf(false) }
+    // Gelöschte Seiten (Position → Seite) für „↶ Rückgängig“, Mehrfachauswahl
+    var geloescht by remember { mutableStateOf<List<Pair<Int, Pair<String, ScanSeite>>>>(emptyList()) }
+    var loeschNr by remember { mutableIntStateOf(0) }
+    var auswahl by remember { mutableStateOf<Set<String>?>(null) }
     var hinzu by remember { mutableStateOf(false) }
     // 📚 Serienmodus: eigene Kamera liegt über dem Zuschnitt; neue Fotos landen wieder hier
     var serieOffen by remember { mutableStateOf(ScanWerk.serieStart.also { ScanWerk.serieStart = false }) }
@@ -26157,9 +26695,29 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
             s.version++
             z = ScanWerk.zeilen(s.bild)
         }
-        if (ersteSeite && !typGewaehlt) typ = ScanWerk.typVorschlag(z)
+        if (ersteSeite && !typGewaehlt) {
+            typ = ScanWerk.typVorschlag(z)
+            modus = ScanWerk.modusFuer(typ)
+        }
         // Artikel: Überschrift + Spalte; Magazin/Buch/Dokument: Papierkante – fremder Text drumherum zählt nicht
-        s.ecken = withContext(Dispatchers.Default) { ScanWerk.eckenFinden(s.bild, z, typ) }
+        s.ecken = withContext(Dispatchers.Default) { ScanWerk.eckenFinden(s.bild, z, typ, modus) }
+        // 🗞 Mehrere Artikel: Blöcke erkennen; ✨ Vorschlag, wenn mehrere Überschriften da sind
+        val bl = withContext(Dispatchers.Default) { ScanWerk.bloecke(z, s.bild.width, s.bild.height) }
+        if (modus == "mehrere") {
+            s.bloecke = bl
+            s.weg = emptySet()
+            s.gruppe = bl.indices.toList()
+        } else {
+            s.bloecke = emptyList()
+            if (ersteSeite && !typGewaehlt && typ == "artikel" && bl.size >= 3) {
+                modus = "mehrere"
+                s.ecken = withContext(Dispatchers.Default) { ScanWerk.eckenFinden(s.bild, z, typ, modus) }
+                s.bloecke = bl
+                s.weg = emptySet()
+                s.gruppe = bl.indices.toList()
+                modusVorschlag = true
+            }
+        }
         sucht = false
     }
 
@@ -26175,6 +26733,7 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                     val s = ScanSeite(t.bild)
                     s.ecken = t.ecken
                     seiten.add((p + t.suffix) to s)
+                    if (modus == "mehrere") ScanWerk.bloeckeSetzen(s)
                 }
                 aktiv = seiten.lastIndex
                 if (erste && !typGewaehlt) typ = v.first().typ
@@ -26240,80 +26799,123 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                     }
                     VorleseChip()
                 }
-                // Typ – scrollt zum gewählten Typ, weicher Verlauf zeigt: da kommt noch mehr
+                // Typ & Zuschnitt-Art in einer Zeile (wie „⚙ Artikel · Kurz · Gemischt ▾“) – antippen klappt auf
                 val typen = listOf(
                     "artikel" to "📰 Artikel", "dokument" to "📄 Dokument", "buch" to "📖 Buch",
                     "magazin" to "📘 Magazin", "comic" to "💬 Comic", "uebersetzen" to "🌍 Übersetzen"
                 )
-                val typLeiste = rememberLazyListState()
-                LaunchedEffect(typ) {
-                    val i = typen.indexOfFirst { it.first == typ }
-                    if (i >= 0) typLeiste.animateScrollToItem((i - 1).coerceAtLeast(0))
+                val modi = listOf("seite" to "📄 Ganze Seite", "artikel" to "📰 Ein Artikel", "mehrere" to "🗞 Mehrere Artikel")
+                    .filter { (k, _) -> k != "mehrere" || typ == "artikel" || typ == "magazin" }
+                val mitModus = typ == "artikel" || typ == "magazin"
+                fun neuZuschneiden() {
+                    scope.launch { for (x in seiten.toList()) auto(x.second, false, autoDrehen = false) }
                 }
-                LazyRow(
-                    state = typLeiste,
-                    modifier = Modifier.fillMaxWidth().randVerlauf(typLeiste),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                val zusatz = when (typ) {
+                    "buch", "magazin" -> zielListe.firstOrNull { it.id == ziel }?.titel ?: neuTitel.ifBlank { if (typ == "buch") "Neues Buch" else "Neue Ausgabe" }
+                    "comic" -> if (manga) "⇠ Manga" else "⇢ links → rechts"
+                    "uebersetzen" -> "ins $zielSprache"
+                    else -> ""
+                }
+                Row(
+                    Modifier
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable { optOffen = !optOffen }
+                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(typen, key = { it.first }) { (k, l) ->
-                        FilterChip(selected = typ == k, onClick = {
-                            val artikelArt = { t: String -> t == "artikel" || t == "uebersetzen" }
-                            val neuerRahmen = artikelArt(typ) != artikelArt(k)
-                            typ = k; typGewaehlt = true
-                            // Anderer Typ → Zuschnitt passend neu setzen (Artikel: Spalte; sonst eng um den Text)
-                            val s = seiten.getOrNull(aktiv)?.second
-                            if (neuerRahmen && s != null && !sucht) scope.launch { auto(s, false, autoDrehen = false) }
-                        }, label = { Text(l) })
-                    }
-                    if (!typGewaehlt && seiten.isNotEmpty()) item { Text("✨ Vorschlag", style = MaterialTheme.typography.labelSmall) }
+                    Text(
+                        "⚙ " + (if ((!typGewaehlt && seiten.isNotEmpty()) || modusVorschlag) "✨ " else "") +
+                            listOfNotNull(
+                                typen.firstOrNull { it.first == typ }?.second,
+                                if (mitModus) modi.firstOrNull { it.first == modus }?.second?.substringAfter(" ") else null,
+                                zusatz.takeIf { it.isNotBlank() }
+                            ).joinToString(" · "),
+                        style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Text(if (optOffen) "  ▴" else "  ▾", style = MaterialTheme.typography.labelLarge)
                 }
-                // Übersetzen: Zielsprache (Handschrift und fremde Schriften liest die Bild-KI)
-                if (typ == "uebersetzen") {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Übersetzen ins", style = MaterialTheme.typography.labelLarge)
-                        SprachWahl(zielSprache) { zielSprache = it }
-                        Text("· auch Handschrift", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-                // Buch/Magazin: wohin? · Comic: Leserichtung
-                if (typ == "buch" || typ == "magazin" || typ == "comic") {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (typ == "comic") {
-                            FilterChip(selected = manga, onClick = { manga = !manga }, label = { Text(if (manga) "⇠ Manga (rechts → links)" else "⇢ Lesen links → rechts") })
-                        } else {
-                            Text(if (typ == "buch") "Buch:" else "Ausgabe:", style = MaterialTheme.typography.labelLarge)
-                            Box {
-                                OutlinedButton(onClick = { zielMenue = true }, contentPadding = PaddingValues(horizontal = 12.dp)) {
-                                    Text(
-                                        zielListe.firstOrNull { it.id == ziel }?.titel
-                                            ?: neuTitel.ifBlank { if (typ == "buch") "➕ Neues Buch" else "➕ Neue Ausgabe" },
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(" ▾")
-                                }
-                                DropdownMenu(expanded = zielMenue, onDismissRequest = { zielMenue = false }) {
-                                    DropdownMenuItem(
-                                        text = { Text(if (typ == "buch") "➕ Neues Buch …" else "➕ Neue Ausgabe …") },
-                                        onClick = { ziel = 0L; zielMenue = false; nameDialog = 1 }
-                                    )
-                                    zielListe.forEach { z ->
-                                        DropdownMenuItem(text = { Text((if (z.id == ziel) "✓ " else "") + z.titel) }, onClick = { ziel = z.id; zielMenue = false })
-                                    }
+                Aufklappen(optOffen, abstand = 0.dp) {
+                    Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Umbruch(6.dp) {
+                            typen.forEach { (k, l) ->
+                                FilterChip(selected = typ == k, onClick = {
+                                    typ = k; typGewaehlt = true
+                                    modus = ScanWerk.modusFuer(k)
+                                    modusVorschlag = false
+                                    // Anderer Typ → Zuschnitt passend neu setzen
+                                    if (!sucht) neuZuschneiden()
+                                    // Ohne weitere Optionen gleich wieder zuklappen
+                                    if (k == "dokument") optOffen = false
+                                }, label = { Text(l) })
+                            }
+                        }
+                        if (mitModus) {
+                            Text("Zuschnitt", style = MaterialTheme.typography.labelMedium)
+                            Umbruch(6.dp) {
+                                modi.forEach { (k, l) ->
+                                    FilterChip(selected = modus == k, onClick = {
+                                        modus = k
+                                        modusVorschlag = false
+                                        ScanWerk.modusSetzen(typ, k)
+                                        if (!sucht) neuZuschneiden()
+                                    }, label = { Text(l) })
                                 }
                             }
-                            // ✎ Namen geben bzw. ändern (z. B. „WWF Magazin 1“)
-                            IconButton(onClick = { nameDialog = if (ziel > 0) 2 else 1 }) { Text("✎") }
+                            if (modus == "mehrere") Text(
+                                "Jeder Rahmen wird ein eigener Artikel. Antippen = herausnehmen · lange drücken, dann anderen Rahmen antippen = verbinden.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
+                // Übersetzen: Zielsprache (Handschrift und fremde Schriften liest die Bild-KI)
+                    if (typ == "uebersetzen") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Übersetzen ins", style = MaterialTheme.typography.labelLarge)
+                            SprachWahl(zielSprache) { zielSprache = it }
+                            Text("· auch Handschrift", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    // Buch/Magazin: wohin? · Comic: Leserichtung
+                    if (typ == "buch" || typ == "magazin" || typ == "comic") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (typ == "comic") {
+                                FilterChip(selected = manga, onClick = { manga = !manga }, label = { Text(if (manga) "⇠ Manga (rechts → links)" else "⇢ Lesen links → rechts") })
+                            } else {
+                                Text(if (typ == "buch") "Buch:" else "Ausgabe:", style = MaterialTheme.typography.labelLarge)
+                                Box {
+                                    OutlinedButton(onClick = { zielMenue = true }, contentPadding = PaddingValues(horizontal = 12.dp)) {
+                                        Text(
+                                            zielListe.firstOrNull { it.id == ziel }?.titel
+                                                ?: neuTitel.ifBlank { if (typ == "buch") "➕ Neues Buch" else "➕ Neue Ausgabe" },
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(" ▾")
+                                    }
+                                    DropdownMenu(expanded = zielMenue, onDismissRequest = { zielMenue = false }) {
+                                        DropdownMenuItem(
+                                            text = { Text(if (typ == "buch") "➕ Neues Buch …" else "➕ Neue Ausgabe …") },
+                                            onClick = { ziel = 0L; zielMenue = false; nameDialog = 1 }
+                                        )
+                                        zielListe.forEach { z ->
+                                            DropdownMenuItem(text = { Text((if (z.id == ziel) "✓ " else "") + z.titel) }, onClick = { ziel = z.id; zielMenue = false })
+                                        }
+                                    }
+                                }
+                                // ✎ Namen geben bzw. ändern (z. B. „WWF Magazin 1“)
+                                IconButton(onClick = { nameDialog = if (ziel > 0) 2 else 1 }) { Text("✎") }
+                            }
+                        }
+                    }
                     }
                 }
                 // Seiten – kleiner, springt zur aktuellen Seite; lange drücken = Menü (verschieben, entfernen)
@@ -26322,11 +26924,21 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                     if (seiten.isNotEmpty()) seitenLeiste.animateScrollToItem((aktiv - 2).coerceAtLeast(0))
                 }
                 var seitenMenue by remember { mutableIntStateOf(-1) }
-                fun entfernen(i: Int) {
-                    val p = seiten.removeAt(i).first
+                /** Endgültig: Foto aus dem Eingang nehmen (falls keine Hälfte mehr übrig ist) */
+                fun endgueltig(p: String) {
                     if (seiten.none { it.first.substringBefore('#') == p.substringBefore('#') }) ScanWerk.eingang = ScanWerk.eingang - p.substringBefore('#')
+                }
+                /** Löschen mit 4 Sekunden „↶ Rückgängig“ (einzeln oder mehrere) */
+                fun entfernenAlle(nummern: List<Int>) {
+                    geloescht.forEach { endgueltig(it.second.first) }
+                    val weg = nummern.sorted().mapNotNull { i -> seiten.getOrNull(i)?.let { i to it } }
+                    if (weg.isEmpty()) return
+                    weg.reversed().forEach { (i, _) -> seiten.removeAt(i) }
+                    geloescht = weg
+                    loeschNr++
                     aktiv = aktiv.coerceAtMost((seiten.size - 1).coerceAtLeast(0))
                 }
+                fun entfernen(i: Int) = entfernenAlle(listOf(i))
                 fun schieben(i: Int, nach: Int) {
                     if (nach !in seiten.indices) return
                     val x = seiten.removeAt(i)
@@ -26340,22 +26952,88 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    itemsIndexed(seiten, key = { _, p -> p.first }) { i, (_, s) ->
+                    itemsIndexed(seiten, key = { _, p -> p.first }) { i, (schl, s) ->
                         val bild = remember(s.bild, s.version) { s.bild.asImageBitmap() }
                         val gross by androidx.compose.animation.core.animateDpAsState(if (i == aktiv) 50.dp else 42.dp, tween(220), label = "seite")
-                        Box(Modifier.animateItem()) {
+                        val markiert = auswahl?.contains(schl) == true
+                        // hochwischen = löschen · lange drücken + seitlich ziehen = verschieben
+                        var hoch by remember(schl) { mutableStateOf(0f) }
+                        var seitlich by remember(schl) { mutableStateOf(0f) }
+                        val breite = with(androidx.compose.ui.platform.LocalDensity.current) { 50.dp.toPx() }
+                        Box(
+                            Modifier
+                                .animateItem()
+                                .graphicsLayer { translationY = hoch.coerceAtMost(0f); translationX = seitlich; alpha = 1f + (hoch / 160f).coerceIn(-0.7f, 0f) }
+                                .pointerInput(schl) {
+                                    detectVerticalDragGestures(
+                                        onDragEnd = {
+                                            if (hoch < -60f) {
+                                                val pos = seiten.indexOfFirst { it.first == schl }
+                                                if (pos >= 0) entfernen(pos)
+                                            }
+                                            hoch = 0f
+                                        },
+                                        onDragCancel = { hoch = 0f }
+                                    ) { c, d ->
+                                        c.consume()
+                                        hoch += d
+                                    }
+                                }
+                                .pointerInput(schl + "#zieh") {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragEnd = { seitlich = 0f },
+                                        onDragCancel = { seitlich = 0f }
+                                    ) { c, d ->
+                                        c.consume()
+                                        seitenMenue = -1
+                                        seitlich += d.x
+                                        val pos = seiten.indexOfFirst { it.first == schl }
+                                        if (seitlich > breite * 0.6f && pos < seiten.lastIndex) {
+                                            schieben(pos, pos + 1)
+                                            seitlich -= breite
+                                        } else if (seitlich < -breite * 0.6f && pos > 0) {
+                                            schieben(pos, pos - 1)
+                                            seitlich += breite
+                                        }
+                                    }
+                                }
+                        ) {
                             Box(
                                 Modifier
                                     .size(gross)
                                     .clip(RoundedCornerShape(9.dp))
-                                    .then(if (i == aktiv) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(9.dp)) else Modifier)
-                                    .combinedClickable(onClick = { aktiv = i }, onLongClick = { aktiv = i; seitenMenue = i })
+                                    .then(
+                                        when {
+                                            markiert -> Modifier.border(3.dp, MaterialTheme.colorScheme.error, RoundedCornerShape(9.dp))
+                                            i == aktiv -> Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(9.dp))
+                                            else -> Modifier
+                                        }
+                                    )
+                                    .combinedClickable(
+                                        onClick = {
+                                            val a = auswahl
+                                            if (a != null) auswahl = if (schl in a) a - schl else a + schl else aktiv = i
+                                        },
+                                        onLongClick = { aktiv = i; seitenMenue = i }
+                                    )
                             ) {
                                 androidx.compose.foundation.Image(bild, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                                 Text(
                                     "${i + 1}", color = Color.White, style = MaterialTheme.typography.labelSmall,
                                     modifier = Modifier.align(Alignment.BottomEnd).background(Color.Black.copy(alpha = 0.5f)).padding(horizontal = 4.dp)
                                 )
+                                if (markiert) Text("✓", color = Color.White, modifier = Modifier.align(Alignment.Center).background(MaterialTheme.colorScheme.error, CircleShape).padding(horizontal = 6.dp))
+                                // ✕ = löschen (mit Rückgängig)
+                                if (auswahl == null) Box(
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(2.dp)
+                                        .size(17.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.6f))
+                                        .clickable { entfernen(seiten.indexOfFirst { it.first == schl }) },
+                                    contentAlignment = Alignment.Center
+                                ) { Text("✕", color = Color.White, fontSize = 10.sp) }
                             }
                             DropdownMenu(expanded = seitenMenue == i, onDismissRequest = { seitenMenue = -1 }) {
                                 DropdownMenuItem(
@@ -26370,8 +27048,57 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                                     text = { Text("🗑  Entfernen", color = MaterialTheme.colorScheme.error) },
                                     onClick = { seitenMenue = -1; entfernen(i) }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("☑  Mehrere auswählen") },
+                                    onClick = { seitenMenue = -1; auswahl = setOf(seiten[i].first) }
+                                )
                             }
                         }
+                    }
+                }
+                // Mehrfachauswahl: „🗑 n löschen“
+                val aw = auswahl
+                if (aw != null) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${aw.size} ausgewählt", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { auswahl = null }) { Text("Abbrechen") }
+                        Button(
+                            onClick = {
+                                entfernenAlle(seiten.mapIndexedNotNull { i, x -> if (x.first in aw) i else null })
+                                auswahl = null
+                            },
+                            enabled = aw.isNotEmpty(),
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                        ) { Text("🗑 ${aw.size} löschen") }
+                    }
+                }
+                // Gelöscht · ↶ Rückgängig (4 Sekunden)
+                LaunchedEffect(loeschNr) {
+                    if (geloescht.isNotEmpty()) {
+                        kotlinx.coroutines.delay(4_000)
+                        geloescht.forEach { endgueltig(it.second.first) }
+                        geloescht = emptyList()
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(visible = geloescht.isNotEmpty()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.inverseSurface)
+                            .padding(start = 16.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (geloescht.size == 1) "🗑 Seite ${geloescht[0].first + 1} gelöscht" else "🗑 ${geloescht.size} Seiten gelöscht",
+                            color = MaterialTheme.colorScheme.inverseOnSurface, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = {
+                            geloescht.forEach { (i, x) -> seiten.add(i.coerceAtMost(seiten.size), x) }
+                            aktiv = geloescht.first().first.coerceIn(0, (seiten.size - 1).coerceAtLeast(0))
+                            geloescht = emptyList()
+                        }) { Text("↶ Rückgängig", color = MaterialTheme.colorScheme.inversePrimary) }
                     }
                 }
                 // Editor
@@ -26379,6 +27106,12 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                     val s = seiten.getOrNull(aktiv)?.second
                     if (s != null) {
                         ZuschnittEditor(s)
+                        // 🗑 diese Seite löschen (danach die Nachbarseite)
+                        IconButton(
+                            onClick = { entfernen(aktiv) },
+                            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(40.dp)
+                                .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                        ) { Text("🗑", fontSize = 18.sp) }
                     } else {
                         Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                             LeerHinweis("Kein Foto", "Nimm ein Foto auf oder wähle eines aus der Galerie.")
@@ -26450,7 +27183,8 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                             onClick = {
                                 ScanWerk.auswerten(
                                     ctx, seiten.map { it.second }, typ, if (typ == "buch" || typ == "magazin") ziel else 0L, manga, zielSprache,
-                                    neuTitel = neuTitel.trim(), neuAutor = neuAutor.trim()
+                                    neuTitel = neuTitel.trim(), neuAutor = neuAutor.trim(),
+                                    mehrere = modus == "mehrere" && (typ == "artikel" || typ == "magazin")
                                 )
                             },
                             enabled = !ScanWerk.laeuft && !sucht,
@@ -26496,6 +27230,8 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                     typ = if (typGewaehlt) typ else "",
                     fertig = { fotos ->
                         serieOffen = false
+                        // In der Kamera gewählte Zuschnitt-Art übernehmen
+                        modus = ScanWerk.modusFuer(if (typGewaehlt) typ else "artikel")
                         if (fotos.isNotEmpty()) ScanWerk.eingang = ScanWerk.eingang + fotos.filter { it !in ScanWerk.eingang }
                         else if (seiten.isEmpty()) onBack()
                     }
@@ -26549,6 +27285,9 @@ fun ZuschnittEditor(s: ScanSeite) {
     val oy = (groesse.height - bh * skala) / 2f
     var zieht by remember { mutableIntStateOf(-1) }
     val farbe = MaterialTheme.colorScheme.primary
+    // 🗞 Mehrere Artikel: lange gedrückter Block wartet aufs Verbinden
+    var verbinde by remember(s) { mutableStateOf<Int?>(null) }
+    val blockFarben = listOf(Color(0xFF42A5F5), Color(0xFF66BB6A), Color(0xFFFFA726), Color(0xFFAB47BC), Color(0xFFEF5350), Color(0xFF26A69A), Color(0xFFFFEE58), Color(0xFF8D6E63))
 
     fun zuAnsicht(p: PointF) = Offset(ox + p.x * skala, oy + p.y * skala)
     fun zuBild(o: Offset) = PointF(((o.x - ox) / skala).coerceIn(0f, bw), ((o.y - oy) / skala).coerceIn(0f, bh))
@@ -26566,6 +27305,31 @@ fun ZuschnittEditor(s: ScanSeite) {
         Modifier
             .fillMaxSize()
             .onSizeChanged { groesse = it }
+            // 🗞 Block antippen = herausnehmen/zurückholen · lange drücken, dann anderen antippen = verbinden
+            .pointerInput(s, s.bloecke, skala, ox, oy) {
+                fun treffer(o: Offset): Int? {
+                    val q = zuBild(o)
+                    return s.bloecke.indices.filter { s.bloecke[it].contains(q.x, q.y) }
+                        .minByOrNull { s.bloecke[it].width() * s.bloecke[it].height() }
+                }
+                detectTapGestures(
+                    onTap = { o ->
+                        val i = treffer(o) ?: return@detectTapGestures
+                        val v = verbinde
+                        if (v != null && v != i) {
+                            val ziel = s.gruppe.getOrElse(v) { v }
+                            val alt = s.gruppe.getOrElse(i) { i }
+                            s.gruppe = s.bloecke.indices.map { k -> s.gruppe.getOrElse(k) { k }.let { if (it == alt) ziel else it } }
+                            s.weg = s.weg - i
+                            verbinde = null
+                        } else {
+                            verbinde = null
+                            s.weg = if (i in s.weg) s.weg - i else s.weg + i
+                        }
+                    },
+                    onLongPress = { o -> verbinde = treffer(o) }
+                )
+            }
             .pointerInput(s, skala, ox, oy) {
                 detectDragGestures(
                     onDragStart = { o ->
@@ -26627,6 +27391,29 @@ fun ZuschnittEditor(s: ScanSeite) {
         }
         drawPath(rahmen, Color.White.copy(alpha = 0.9f), style = Stroke(4.dp.toPx()))
         drawPath(rahmen, farbe, style = Stroke(2.dp.toPx()))
+        // 🗞 Erkannte Artikel-Blöcke: farbig je Artikel, nummeriert; herausgenommene grau
+        if (s.bloecke.isNotEmpty()) {
+            val gruppen = s.bloecke.indices.filter { it !in s.weg }.map { s.gruppe.getOrElse(it) { it } }.distinct()
+            val stift = android.graphics.Paint().apply {
+                isAntiAlias = true
+                textSize = 15.dp.toPx()
+                isFakeBoldText = true
+                color = android.graphics.Color.WHITE
+            }
+            s.bloecke.forEachIndexed { i, r ->
+                val tl = Offset(ox + r.left * skala, oy + r.top * skala)
+                val gr = Size(r.width() * skala, r.height() * skala)
+                val draussen = i in s.weg
+                val g = s.gruppe.getOrElse(i) { i }
+                val f = if (draussen) Color.Gray else blockFarben[gruppen.indexOf(g).coerceAtLeast(0) % blockFarben.size]
+                drawRect(f.copy(alpha = if (draussen) 0.35f else 0.14f), tl, gr)
+                drawRect(f, tl, gr, style = Stroke(if (verbinde == i) 4.dp.toPx() else 2.dp.toPx()))
+                val nr = if (draussen) "✕" else "${gruppen.indexOf(g) + 1}"
+                val kreis = Offset(tl.x + 14.dp.toPx(), tl.y + 14.dp.toPx())
+                drawCircle(f, 12.dp.toPx(), kreis)
+                drawContext.canvas.nativeCanvas.drawText(nr, kreis.x - stift.measureText(nr) / 2, kreis.y + 5.dp.toPx(), stift)
+            }
+        }
         p.forEachIndexed { i, e ->
             val r = if (i == zieht) 14.dp.toPx() else 11.dp.toPx()
             drawCircle(Color.Black.copy(alpha = 0.25f), r + 2.dp.toPx(), e + Offset(0f, 2.dp.toPx()))
