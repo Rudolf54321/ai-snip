@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.24.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.26 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,24 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.26 – Freie Alternativen zu Bezahlartikeln
+
+- 🔓 **Statt Bezahlschranke:** Zu jedem Bezahlartikel sucht AI Snip im Hintergrund frei lesbare Artikel zum selben Ereignis – erst kostenlos über Google News, die KI prüft nur kurz die Titel. Findet das nichts, sucht die KI im Netz (höchstens 3 je Aktualisierung).
+- ✅ **Lesetest:** Jede Alternative wird geladen – nur voller Text ohne Bezahlschranke zählt.
+- 🗂 **Eine Karte je Thema:** Der Bezahlartikel steht rot umrandet im Feed, darunter „🔒 Bezahlschranke · 3 freie Alternativen ▾“. Aufgeklappt: die Alternativen als normale Feed-Karten, „★ Empfohlen“ (vollständigster Text) oben. Steht eine Alternative schon im Feed, wandert sie in die Gruppe.
+- 🧩 **Aus allen Quellen:** „Aus 3 Quellen zusammenfassen“ schreibt eine Zusammenfassung aus allen freien Artikeln – mit Vorlesen, Fragen und Länge wie gewohnt.
+- ♡ 🎧 **Merken und Hörliste** auf der Gruppenkarte nehmen die empfohlene Alternative.
+- 🚫 **Keine Alternative?** Dann bleibt der Bezahlartikel ausgeblendet. Der Filter oben zeigt „· 2 ohne Alternative ausgeblendet“ – antippen → „👁 Ausgeblendete ansehen“.
+- ⚙ **Drei Wege** (Filter „🔓 Freie Alternativen ▾“): Alternativen suchen (ab Werk) · ganz ausblenden · normal zeigen. Auf Wunsch „📶 Nur im WLAN suchen“.
+
+## Neu in AI Snip 3.25 – Unfertige Scans gehen nicht mehr verloren
+
+- 📄 **Automatischer Entwurf:** Seiten, Ausschnitte, Reihenfolge, Typ, Buch/Ausgabe und Zuschnitt-Art werden beim Zuschneiden laufend gesichert – übersteht Zurück-Geste, Reiterwechsel, App-Neustart und Absturz.
+- ▸ **Leicht weitermachen:** Oben in den Reitern steht „📄 Unfertiger Scan · 20 Seiten · Weiter ▸“. Auch unter Scans → 📷 Scannen → „Unfertigen Scan fortsetzen“. Es geht an derselben Seite weiter; neue Fotos werden hinten angefügt („Neu beginnen“ nimmt die alten heraus).
+- 📚 **Serien-Kamera:** Jedes Foto wird sofort mitgesichert.
+- 🗑 **Nur bewusst löschen:** Ein Entwurf verschwindet nur durch erfolgreiches „Übernehmen“ oder „🗑 Verwerfen“ (oben im Zuschnitt oder in der Leiste) – mit „↶ Rückgängig“. Liegt er 3 Tage, fragt AI Snip einmal, ob er weg kann.
+- 🎉 **Chats:** Kein Belohnungs-Regen mehr, wenn alles gelesen ist.
+
 ## Neu in AI Snip 3.24.1 – Artikel vor und zurück
 
 - ⏮⏭ **Ganzer Artikel vor/zurück:** Läuft die Hörliste, hat der aufgeklappte Player außen zwei neue Knöpfe „⏮ Artikel“ und „⏭ Artikel“. Innen springen ⏪ ⏩ wie bisher von Abschnitt zu Abschnitt (z. B. Überblick → Fazit). ⏮ holt auch einen schon gehörten Artikel zurück.
@@ -382,7 +400,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.24.1
+3.26
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1515,6 +1533,36 @@ object Ai {
             .distinct().take(6)
     }
 
+    /**
+     * 🔓 Prüft nur anhand der Titel, welche Kandidaten über GENAU dasselbe Ereignis berichten (ein kleiner Aufruf).
+     * Ergebnis: Indizes in [kandidaten], beste zuerst.
+     */
+    suspend fun gleichesThema(titel: String, beschreibung: String, kandidaten: List<String>): List<Int> = withContext(Dispatchers.IO) {
+        if (kandidaten.isEmpty()) return@withContext emptyList()
+        val system = "Du vergleichst Nachrichten-Titel. Gegeben ist ein Artikel und eine nummerierte Liste anderer Artikel. " +
+            "Nenne die Nummern der Artikel, die über GENAU dasselbe Ereignis bzw. denselben konkreten Anlass berichten – " +
+            "nicht bloß über ein ähnliches Thema. Beste Übereinstimmung zuerst. " +
+            "Antworte NUR mit den Nummern, durch Komma getrennt, oder mit 0, wenn keiner passt."
+        val user = "Artikel: $titel\n${beschreibung.take(300)}\n\nListe:\n" +
+            kandidaten.mapIndexed { i, k -> "${i + 1}. $k" }.joinToString("\n")
+        val r = anfrage(system, user)
+        Regex("\\d+").findAll(r.text).map { it.value.toInt() - 1 }.filter { it in kandidaten.indices }.distinct().toList()
+    }
+
+    /** 🔓 KI-Websuche: frei lesbare Artikel zum selben Ereignis (URL zu Titel). Teurer – nur wenn Google News nichts fand. */
+    suspend fun alternativenWeb(titel: String, beschreibung: String, quelle: String): List<Pair<String, String>> = withContext(Dispatchers.IO) {
+        val system = "Suche im Web nach frei lesbaren Nachrichtenartikeln OHNE Bezahlschranke (kein Abo, kein Plus-Artikel) " +
+            "über genau dasselbe Ereignis wie der beschriebene Artikel" + (if (quelle.isNotBlank()) ", aber nicht von $quelle" else "") + ". " +
+            "Bevorzugt deutschsprachige Medien, öffentlich-rechtliche Sender und Nachrichtenagenturen. " +
+            "Antworte NUR mit bis zu 5 Zeilen im Format: URL | Titel. Keine Erklärungen."
+        val r = mitAusweich(true) { id -> rufe(id, system, listOf("user" to "Titel: $titel\n${beschreibung.take(400)}"), emptyList(), true) }
+        val zeilen = r.text.lines().mapNotNull { z ->
+            val u = Regex("https?://[^\\s|)\\]>\"']+").find(z)?.value?.trimEnd('.', ',', ';') ?: return@mapNotNull null
+            u to z.substringAfter("|", "").trim().trim('*')
+        }
+        (zeilen + r.links.map { it.second to "" }).filter { it.first.startsWith("http") }.distinctBy { it.first }.take(6)
+    }
+
     /** Übersetzung mit erkannter Ausgangssprache. */
     data class Uebersetzung(val sprache: String, val text: String, val anbieter: String = "")
 
@@ -2061,6 +2109,337 @@ class AlarmWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             DevLog.log("E812", "Stichwort-Prüfung fehlgeschlagen", e)
             Result.retry()
         }
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Alternativen.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Alternativen.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Frei lesbarer Artikel zum selben Thema wie ein Bezahlartikel */
+data class AltFund(val link: String, val titel: String, val quelle: String, val bild: String, val ts: Long, val zeichen: Int)
+
+/**
+ * 🔓 Freie Alternativen zu Bezahlartikeln:
+ * 1. Google News nach den Kernwörtern des Titels (kostenlos),
+ * 2. KI prüft in EINEM kleinen Aufruf nur die Titel: wirklich dasselbe Ereignis?
+ * 3. Lesetest: Seite laden – voller Text, keine Bezahlschranke?
+ * 4. Nichts gefunden → KI-Websuche (teurer, höchstens 3 je Durchlauf).
+ * Ergebnis: eine Karte je Thema – der Bezahlartikel rot umrandet, die Alternativen aufklappbar darunter.
+ * Ohne Alternative bleibt der Bezahlartikel ausgeblendet.
+ */
+object Alternativen {
+    /** Stand je Bezahlartikel: sucht · gefunden · keine · fehler · weg (Gruppe weggewischt) */
+    class Eintrag(val stand: String, val ts: Long, val funde: List<AltFund>, val versuche: Int = 0)
+
+    val daten = mutableStateMapOf<String, Eintrag>()
+    /** Gelesene Texte der Alternativen (für „🧩 Aus n Quellen zusammenfassen“) */
+    private val texte = ConcurrentHashMap<String, String>()
+    /** Gerade in Arbeit (Zahl) – für den 🔎 im Filter */
+    var sucht by mutableIntStateOf(0)
+        private set
+
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val laeuft = AtomicBoolean(false)
+    @Volatile
+    private var geladen = false
+
+    private const val STUNDE = 3_600_000L
+    private const val TAG = 24 * STUNDE
+
+    fun an() = Einst.ohneBezahl && Einst.bezahlAlternativen
+
+    fun funde(link: String): List<AltFund> = daten[link]?.takeIf { it.stand == "gefunden" }?.funde.orEmpty()
+
+    // ---------- Speichern ----------
+    private fun datei(ctx: Context) = File(ctx.applicationContext.filesDir, "alternativen.json")
+
+    fun laden(ctx: Context) {
+        if (geladen) return
+        geladen = true
+        try {
+            val f = datei(ctx)
+            if (!f.exists()) return
+            val o = JSONObject(f.readText())
+            val grenze = System.currentTimeMillis() - 4 * TAG
+            o.keys().forEach { k ->
+                val e = o.getJSONObject(k)
+                val ts = e.optLong("ts")
+                val stand = e.optString("stand")
+                if (ts < grenze || stand == "sucht") return@forEach
+                val a = e.optJSONArray("funde") ?: JSONArray()
+                val funde = (0 until a.length()).map { i ->
+                    val x = a.getJSONObject(i)
+                    AltFund(x.optString("link"), x.optString("titel"), x.optString("quelle"), x.optString("bild"), x.optLong("ts"), x.optInt("zeichen"))
+                }
+                daten[k] = Eintrag(stand, ts, funde, e.optInt("versuche"))
+            }
+        } catch (e: Exception) {
+            DevLog.log("E466", "Alternativen nicht lesbar", e)
+        }
+    }
+
+    @Synchronized
+    private fun speichern(ctx: Context) {
+        try {
+            val o = JSONObject()
+            daten.toMap().forEach { (k, e) ->
+                if (e.stand == "sucht") return@forEach
+                o.put(
+                    k, JSONObject().put("stand", e.stand).put("ts", e.ts).put("versuche", e.versuche).put(
+                        "funde", JSONArray().apply {
+                            e.funde.forEach { f ->
+                                put(
+                                    JSONObject().put("link", f.link).put("titel", f.titel).put("quelle", f.quelle)
+                                        .put("bild", f.bild).put("ts", f.ts).put("zeichen", f.zeichen)
+                                )
+                            }
+                        }
+                    )
+                )
+            }
+            val tmp = File(datei(ctx).path + ".tmp")
+            tmp.writeText(o.toString())
+            tmp.renameTo(datei(ctx))
+        } catch (e: Exception) {
+            DevLog.log("E466", "Alternativen nicht gespeichert", e)
+        }
+    }
+
+    /** Gruppe weggewischt: nicht wieder zeigen */
+    fun weg(ctx: Context, link: String) {
+        val e = daten[link] ?: return
+        daten[link] = Eintrag("weg", e.ts, e.funde, e.versuche)
+        bereich.launch { speichern(ctx) }
+    }
+
+    // ---------- Feed ----------
+    /** Bezahlartikel mit gefundenen Alternativen als Gruppen-Karten (für Feeds.liste) */
+    fun gruppen(ctx: Context): List<FeedArtikel> {
+        if (!an()) return emptyList()
+        laden(ctx)
+        val mit = daten.filterValues { it.stand == "gefunden" && it.funde.isNotEmpty() }
+        if (mit.isEmpty()) return emptyList()
+        val out = mutableListOf<FeedArtikel>()
+        try {
+            val db = Db.get(ctx).readableDatabase
+            mit.keys.chunked(200).forEach { teil ->
+                val fragen = teil.joinToString(",") { "?" }
+                db.rawQuery(
+                    "SELECT link, titel, quelle, beschreibung, ts, gelesen, bild, herkunft, herkunft_url, video, region, interesse, original, thema " +
+                        "FROM feed WHERE link IN ($fragen) AND weg != 3",
+                    teil.toTypedArray()
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val link = c.getString(0)
+                        val funde = mit[link]?.funde ?: continue
+                        out += FeedArtikel(
+                            link, c.getString(1), c.getString(2), c.getString(3), c.getLong(4), c.getInt(5) == 1,
+                            c.getString(6) ?: "", c.getString(7) ?: "", c.getString(8) ?: "", c.getInt(9) == 1,
+                            c.getString(10) ?: "", c.getString(11) ?: "", c.getString(12) ?: "", c.getString(13) ?: "",
+                            bezahl = true,
+                            alternativen = funde.map { f ->
+                                FeedArtikel(f.link, f.titel, f.quelle, "", f.ts, bild = f.bild)
+                            }
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            DevLog.log("E466", "Alternativen-Gruppen nicht lesbar", e)
+        }
+        return out
+    }
+
+    /** Ausgeblendete Bezahlartikel der letzten 24 h (für „Ausgeblendete ansehen“) */
+    fun ausgeblendet(ctx: Context): List<FeedArtikel> = try {
+        val grenze = System.currentTimeMillis() - TAG
+        Db.get(ctx).readableDatabase.rawQuery(
+            "SELECT link, titel, quelle, ts, herkunft FROM feed WHERE bezahl = 1 AND weg = 2 AND ts >= ? ORDER BY ts DESC LIMIT 60",
+            arrayOf(grenze.toString())
+        ).use { c ->
+            val l = mutableListOf<FeedArtikel>()
+            while (c.moveToNext()) l += FeedArtikel(c.getString(0), c.getString(1), c.getString(2), "", c.getLong(3), herkunft = c.getString(4) ?: "")
+            l
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    // ---------- Suche ----------
+    fun imHintergrund(ctx: Context) {
+        if (!an()) return
+        val app = ctx.applicationContext
+        if (Einst.altNurWlan && !imWlan(app)) return
+        if (!laeuft.compareAndSet(false, true)) return
+        bereich.launch {
+            try {
+                laden(app)
+                alleSuchen(app)
+            } catch (e: Exception) {
+                DevLog.log("E466", "Suche nach Alternativen fehlgeschlagen", e)
+            } finally {
+                laeuft.set(false)
+            }
+        }
+    }
+
+    private class Offen(val link: String, val titel: String, val beschreibung: String, val ts: Long, val seite: String, val quelle: String)
+
+    private suspend fun alleSuchen(c: Context) {
+        val jetzt = System.currentTimeMillis()
+        val liste = mutableListOf<Offen>()
+        Db.get(c).readableDatabase.rawQuery(
+            "SELECT link, titel, beschreibung, ts, original, herkunft_url, herkunft, quelle FROM feed " +
+                "WHERE bezahl = 1 AND weg IN (0, 2) AND ts >= ? ORDER BY ts DESC LIMIT 40",
+            arrayOf((jetzt - 2 * TAG).toString())
+        ).use { k ->
+            while (k.moveToNext()) {
+                val link = k.getString(0)
+                val seite = (k.getString(4) ?: "").ifBlank { (k.getString(5) ?: "").ifBlank { link } }
+                liste += Offen(link, k.getString(1) ?: "", k.getString(2) ?: "", k.getLong(3), seite, (k.getString(6) ?: "").ifBlank { k.getString(7) ?: "" })
+            }
+        }
+        val offen = liste.filter { o ->
+            val e = daten[o.link]
+            e == null || (e.stand == "fehler" && jetzt - e.ts > 2 * STUNDE && e.versuche < 3)
+        }.take(10)
+        if (offen.isEmpty()) return
+        var webRest = 3
+        for (o in offen) {
+            if (!an()) return
+            val vorher = daten[o.link]
+            daten[o.link] = Eintrag("sucht", jetzt, emptyList(), vorher?.versuche ?: 0)
+            sucht++
+            try {
+                var funde = ueberGoogle(c, o)
+                if (funde.isEmpty() && webRest > 0) {
+                    webRest--
+                    funde = try {
+                        ueberKi(o)
+                    } catch (e: Exception) {
+                        DevLog.log("E466", "KI-Websuche nach Alternativen: " + fehlerText(e))
+                        emptyList()
+                    }
+                }
+                daten[o.link] = Eintrag(if (funde.isEmpty()) "keine" else "gefunden", System.currentTimeMillis(), funde)
+                if (funde.isNotEmpty()) Live.rev++
+            } catch (e: Exception) {
+                daten[o.link] = Eintrag("fehler", System.currentTimeMillis(), emptyList(), (vorher?.versuche ?: 0) + 1)
+                DevLog.log("E466", "Alternativen für „${o.titel.take(40)}“ nicht gefunden", e)
+            } finally {
+                sucht--
+            }
+            speichern(c)
+        }
+        // Alte Einträge aufräumen
+        val grenze = System.currentTimeMillis() - 4 * TAG
+        daten.keys.filter { (daten[it]?.ts ?: 0L) < grenze }.forEach { daten.remove(it) }
+        speichern(c)
+    }
+
+    /** „Z+: …“, „SPIEGEL+ …“ und „ - Quelle“ am Ende entfernen */
+    private fun sauber(titel: String, quelle: String = ""): String {
+        var t = titel.replace(Regex("^\\s*\\(?([A-ZÄÖÜ]{1,7}|k|SPIEGEL|WELT|BILD|SZ|FAZ)\\s*(\\+|plus|Plus)\\)?\\s*[:\\-–|]?\\s*"), "")
+        if (quelle.isNotBlank()) t = t.removeSuffix(" - $quelle").removeSuffix(" – $quelle")
+        return t.trim()
+    }
+
+    private suspend fun ueberGoogle(c: Context, o: Offen): List<AltFund> {
+        val titel = sauber(o.titel)
+        val eigene = Feeds.domain(o.seite)
+        val kern = ScanWerk.kernwoerter(titel)
+        var treffer = ScanWerk.googleNews(kern)
+        if (treffer.size < 4) treffer = treffer + ScanWerk.googleNews(kern.split(" ").take(4).joinToString(" "))
+        val kandidaten = treffer.distinctBy { it.link }
+            .filter { kotlin.math.abs(it.ts - o.ts) < 3 * TAG }
+            .filter { k ->
+                val d = Feeds.domain(k.herkunftUrl.ifBlank { k.link })
+                d != eigene && !k.anzeige.equals(o.quelle, ignoreCase = true)
+            }
+            .filter { !Bezahl.beimEinlesen(it.titel, it.link, "") }
+            .distinctBy { it.anzeige.lowercase() }
+            .take(8)
+        if (kandidaten.isEmpty()) return emptyList()
+        val passend = Ai.gleichesThema(titel, o.beschreibung, kandidaten.map { sauber(it.titel, it.anzeige) + " (" + it.anzeige + ")" })
+        val funde = mutableListOf<AltFund>()
+        for (i in passend.take(6)) {
+            if (funde.size >= 4) break
+            val k = kandidaten[i]
+            val url = try {
+                GoogleAufloeser.aufloesen(k.link)
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            if (Feeds.domain(url) == eigene) continue
+            lesetest(url, sauber(k.titel, k.anzeige), k.anzeige, k.ts)?.let { funde += it }
+        }
+        return sortieren(funde)
+    }
+
+    private suspend fun ueberKi(o: Offen): List<AltFund> {
+        val eigene = Feeds.domain(o.seite)
+        val funde = mutableListOf<AltFund>()
+        for ((url, t) in Ai.alternativenWeb(sauber(o.titel), o.beschreibung, o.quelle)) {
+            if (funde.size >= 3) break
+            if (Feeds.domain(url) == eigene || funde.any { it.link == url }) continue
+            lesetest(url, t, "", o.ts)?.let { funde += it }
+        }
+        return sortieren(funde)
+    }
+
+    /** Lesetest: lädt die Seite – nur voller Text ohne Bezahlschranke zählt */
+    private suspend fun lesetest(url: String, titel: String, quelle: String, ts: Long): AltFund? = try {
+        val a = ArtikelLeser.ladeOnline(url)
+        if (a.paywall || a.text.length < 1200) null else {
+            texte[url] = a.text
+            AltFund(url, a.titel.ifBlank { titel }, quelle.ifBlank { a.quelle.ifBlank { ArtikelLeser.host(url) } }, a.bild, ts, a.text.length)
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** ★ Empfohlen: der vollständigste Text zuerst */
+    private fun sortieren(l: List<AltFund>) = l.distinctBy { it.link }.sortedByDescending { it.zeichen }
+
+    // ---------- 🧩 Aus allen Quellen ----------
+    /** Pseudo-Artikel „alt:<Bezahl-Link>“: alle freien Alternativen zusammen, damit die KI daraus eine Zusammenfassung schreibt */
+    suspend fun artikel(ctx: Context, link: String): ArtikelText = withContext(Dispatchers.IO) {
+        laden(ctx)
+        val funde = daten[link]?.funde.orEmpty()
+        if (funde.isEmpty()) throw AiFehler("E466", "Keine Alternativen mehr gespeichert – Feed aktualisieren")
+        val teile = funde.mapNotNull { f ->
+            val t = texte[f.link] ?: try {
+                ArtikelLeser.ladeOnline(f.link).text.also { texte[f.link] = it }
+            } catch (_: Exception) {
+                null
+            }
+            t?.let { "### Quelle: ${f.quelle}\n\n" + it.take(7_000) }
+        }
+        if (teile.isEmpty()) throw AiFehler("E466", "Die Alternativen ließen sich gerade nicht laden")
+        val titel = sauber(Db.get(ctx).feedTitel(link)).ifBlank { funde.first().titel }
+        ArtikelText(
+            titel, "🧩 ${teile.size} Quellen: " + funde.joinToString(", ") { it.quelle }, "alt:$link",
+            teile.joinToString("\n\n---\n\n"), false,
+            bild = funde.firstOrNull { it.bild.startsWith("http") }?.bild ?: ""
+        )
     }
 }
 AISNIP_EOF
@@ -3262,6 +3641,9 @@ object ArtikelLeser {
 
     suspend fun lade(url: String): ArtikelText = if (url.startsWith("scan:")) {
         scanArtikel(url) ?: throw AiFehler("E723", "Scan nicht gefunden – vielleicht gelöscht")
+    } else if (url.startsWith("alt:")) {
+        // 🧩 Alle freien Alternativen zu einem Bezahlartikel zusammen
+        Alternativen.artikel(App.ctx, url.removePrefix("alt:"))
     } else try {
         ladeOnline(url).also { if (it.paywall) Bezahl.gefunden(url, ausblenden = true) }
     } catch (e: Exception) {
@@ -4009,6 +4391,32 @@ object Bezahl {
         }
     }
 
+    /** Drei Wege: "alternativen" (nur mit freien Alternativen), "aus" (ganz ausblenden), "zeigen" (normal) */
+    fun modus(): String = when {
+        !Einst.ohneBezahl -> "zeigen"
+        Einst.bezahlAlternativen -> "alternativen"
+        else -> "aus"
+    }
+
+    fun modusSetzen(ctx: Context, m: String) {
+        when (m) {
+            "zeigen" -> if (Einst.ohneBezahl) umschalten(ctx, false)
+            else -> {
+                Einst.bezahlAlternativen = m == "alternativen"
+                if (!Einst.ohneBezahl) umschalten(ctx, true) else Live.rev++
+                if (m == "alternativen") Alternativen.imHintergrund(ctx)
+            }
+        }
+    }
+
+    /** Einmalig: „Freie Alternativen“ ab Werk einschalten */
+    fun einrichten(ctx: Context) {
+        if (Einst.altEingerichtet) return
+        Einst.altEingerichtet = true
+        Einst.bezahlAlternativen = true
+        if (!Einst.ohneBezahl) umschalten(ctx, true)
+    }
+
     /** Schalter umgelegt. An: erkannte Bezahlartikel verstecken. Aus: nur die der letzten 24 h zurückholen. */
     fun umschalten(ctx: Context, an: Boolean) {
         Einst.ohneBezahl = an
@@ -4048,6 +4456,8 @@ object Bezahl {
                 }
                 laeuft.set(false)
                 Live.rev++
+                // 🔓 Zu frisch erkannten Bezahlartikeln freie Alternativen suchen
+                Alternativen.imHintergrund(app)
             }
         }
     }
@@ -6227,7 +6637,9 @@ data class FeedArtikel(
     /** Bezahlartikel (SPIEGEL+, Z+ …). */
     val bezahl: Boolean = false,
     /** Gleiche Meldung aus anderen Quellen (nur zur Anzeige, nicht gespeichert). */
-    val weitere: List<FeedArtikel> = emptyList()
+    val weitere: List<FeedArtikel> = emptyList(),
+    /** 🔓 Bezahlartikel: frei lesbare Alternativen zum selben Thema (nur zur Anzeige) */
+    val alternativen: List<FeedArtikel> = emptyList()
 ) {
     val istGoogle: Boolean get() = link.contains("news.google.")
     val anzeige: String get() = herkunft.ifBlank { quelle }
@@ -7642,6 +8054,10 @@ object Einst {
 
     // 2.7: Bezahlartikel nicht aufnehmen
     var ohneBezahl by BoolP("ohne_bezahl", false)
+    /** 3.26: Bezahlartikel nur mit freien Alternativen zeigen (sonst ganz ausblenden); Suche nur im WLAN */
+    var bezahlAlternativen by BoolP("bezahl_alternativen", true)
+    var altNurWlan by BoolP("alt_nur_wlan", false)
+    var altEingerichtet by BoolP("alt_eingerichtet", false)
     var bildHolenErklaert by BoolP("bild_holen_erklaert", false)
     /** Gelernte Seiten mit Bezahlschranke (| getrennt). */
     var bezahlSeiten by StrP("bezahl_seiten", "")
@@ -8423,8 +8839,10 @@ object Feeds {
         db.feedAlteLoeschen(System.currentTimeMillis() - Einst.loeschTage * 86_400_000L)
         Einst.letzteAktualisierung = System.currentTimeMillis()
         Live.rev++
+        Bezahl.einrichten(ctx)
         Bezahl.aufraeumen(ctx)
         Bezahl.imHintergrund(ctx)
+        Alternativen.imHintergrund(ctx)
         // Themen im Hintergrund einordnen (Rubrik → Adresse → KI), Widget auffrischen
         Themen.imHintergrund(ctx)
         SnipWidget.auffrischen(ctx)
@@ -8545,7 +8963,7 @@ object Feeds {
         val alle = roh.filter { a ->
             (region != null || passt(a)) && (!Einst.nurUngelesen || !a.gelesen || a.link in dieseSitzung) &&
                 !(region == null && a.istGoogle && a.herkunftUrl.isNotBlank() && domain(a.herkunftUrl) in abo)
-        }.let { gleichesZiel(buendeln(ohneGoogleDoppel(begrenzen(it)))) }
+        }.let { gleichesZiel(buendeln(ohneGoogleDoppel(begrenzen(it)))) }.let { mitAlternativen(ctx, it, region == null) }
         val tag = System.currentTimeMillis() - 86_400_000L
         // Angeschaute Artikel bleiben an ihrem Platz (nicht nach unten wegrutschen) – sie werden nur blasser
         val eil = alle.filter { istEil(it, auchGelesen = true) }.sortedByDescending { it.ts }
@@ -8560,6 +8978,25 @@ object Feeds {
         "weil", "schon", "will", "soll", "kann", "muss", "haben", "hatte", "zwei", "drei", "ganz", "neue", "neuer", "neues",
         "live", "ticker", "news", "video", "fotos", "bilder"
     )
+
+    /**
+     * 🔓 Bezahlartikel mit freien Alternativen als eine Karte je Thema einreihen. Alternativen, die schon als
+     * eigene Karte im Feed stehen, wandern in die Gruppe (keine Doppelten).
+     */
+    private fun mitAlternativen(ctx: Context, liste: List<FeedArtikel>, hauptFeed: Boolean): List<FeedArtikel> {
+        if (!hauptFeed || !Alternativen.an()) return liste
+        val gruppen = Alternativen.gruppen(ctx).filter { g ->
+            passt(g) && (!Einst.nurUngelesen || !g.gelesen || g.link in dieseSitzung) && liste.none { it.link == g.link }
+        }
+        if (gruppen.isEmpty()) return liste
+        fun schluessel(u: String) = u.substringBefore('#').substringBefore('?').trimEnd('/').removePrefix("https://").removePrefix("http://").removePrefix("www.")
+        val drin = gruppen.flatMap { g -> g.alternativen.map { schluessel(it.link) } }.toSet()
+        val ohne = liste.filter { a ->
+            val ziel = a.original.ifBlank { GoogleAufloeser.original(a.link) ?: a.link }
+            schluessel(ziel) !in drin
+        }
+        return (ohne + gruppen).sortedByDescending { it.ts }
+    }
 
     private fun stamm(titel: String): Set<String> =
         titel.lowercase().split(Regex("[^\\p{L}\\p{N}]+"))
@@ -11967,10 +12404,14 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                             else -> SprungKnoepfe(chatsState, rand, neuUnten = ChatNeu.unten, onNeuUnten = { ChatNeu.runter?.invoke() })
                         }
                         // Nach einem Update: goldene Karte „✨ Neu in …“ oben (antippen = ansehen, wischen = ausblenden)
-                        NeuesBanner(
-                            oeffne,
-                            Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp, start = 12.dp, end = 12.dp)
-                        )
+                        Column(
+                            Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp, start = 12.dp, end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            NeuesBanner(oeffne)
+                            // 📄 Unfertiger Scan: „Weiter ▸“ (nach Zurück-Geste oder Reiterwechsel)
+                            EntwurfLeiste(oeffne)
+                        }
                     }
                 }
                 // Tastatur offen: Inhalt endet über der Tastatur, die Reiter-Leiste macht Platz
@@ -13742,6 +14183,400 @@ object FeedStand {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/ScanEntwurf.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/ScanEntwurf.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.PointF
+import android.graphics.RectF
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * 📄 Unfertiger Scan: Seiten, Ausschnitte, Reihenfolge, Typ, Ziel und Modus werden laufend gesichert –
+ * übersteht Reiterwechsel, Zurück-Geste, App-Neustart und Absturz. Gelöscht wird nur durch „Übernehmen“
+ * (erfolgreich) oder „🗑 Verwerfen“ (mit Rückgängig).
+ */
+object ScanEntwurf {
+    private val schreiber = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private fun ordner(ctx: Context) = File(ctx.applicationContext.filesDir, "scan_entwurf")
+    private fun wegOrdner(ctx: Context) = File(ctx.applicationContext.filesDir, "scan_entwurf_weg")
+    /** Fotos der Serien-Kamera landen gleich hier (nicht im Cache) */
+    fun serieOrdner(ctx: Context) = File(ordner(ctx), "serie").apply { mkdirs() }
+
+    /** Für die Leiste: Seitenzahl, Typ, seit wann, zuletzt geändert */
+    data class Info(val seiten: Int, val typ: String, val erstellt: Long, val geaendert: Long)
+
+    var info by mutableStateOf<Info?>(null)
+        private set
+    /** Gerade verworfen – die Leiste bietet 6 Sekunden „↶ Rückgängig“ */
+    var verworfen by mutableStateOf(false)
+        private set
+    /** Leiste für diese Sitzung weggewischt */
+    var leisteWeg by mutableStateOf(false)
+    /** Laufende Serien-Aufnahmen (noch nicht im Zuschnitt) */
+    var serie by mutableStateOf<List<String>>(emptyList())
+
+    /** Zählt hoch bei Übernehmen/Verwerfen – alte Bildschirme sichern danach nichts mehr */
+    @Volatile
+    var gen = 0
+        private set
+    /** Entwurf, der gerade ausgewertet wird */
+    @Volatile
+    var inArbeit = -1
+    private var geprueft = false
+    private var erstellt = 0L
+
+    /** Bereits gesicherte Bilder (Seite → Datei, Bild-Kennung) – unverändert wird nicht neu geschrieben */
+    private val gesichert = java.util.WeakHashMap<ScanSeite, Pair<String, Int>>()
+
+    class Stand(
+        val seiten: List<Pair<String, ScanSeite>>,
+        val typ: String, val typGewaehlt: Boolean, val ziel: Long, val zielTyp: String, val modus: String,
+        val manga: Boolean, val zielSprache: String, val neuTitel: String, val neuAutor: String, val aktiv: Int,
+        val serie: List<String>
+    )
+
+    /** Beim App-Start: gibt es einen Entwurf? */
+    fun pruefen(ctx: Context) {
+        if (geprueft) return
+        geprueft = true
+        val c = ctx.applicationContext
+        schreiber.launch {
+            wegOrdner(c).deleteRecursively()
+            info = try {
+                val o = JSONObject(File(ordner(c), "entwurf.json").readText())
+                erstellt = o.optLong("erstellt")
+                Info(o.optJSONArray("seiten")?.length() ?: 0, o.optString("typ"), erstellt, o.optLong("geaendert"))
+            } catch (_: Exception) {
+                null
+            }?.takeIf { it.seiten > 0 }
+        }
+    }
+
+    private fun punkte(l: List<PointF>) = JSONArray().apply { l.forEach { put(it.x.toDouble()); put(it.y.toDouble()) } }
+    private fun rechtecke(l: List<RectF>) = JSONArray().apply { l.forEach { put(JSONArray().put(it.left.toDouble()).put(it.top.toDouble()).put(it.right.toDouble()).put(it.bottom.toDouble())) } }
+    private fun zahlen(l: Collection<Int>) = JSONArray().apply { l.forEach { put(it) } }
+
+    /** Stand sichern (vom Zuschnitt, gebündelt). [meinGen] = Generation beim Öffnen des Zuschnitts. */
+    fun sichern(ctx: Context, st: Stand, meinGen: Int) {
+        if (meinGen != gen) return
+        val c = ctx.applicationContext
+        val neu = mutableListOf<Pair<Bitmap, String>>()
+        val seiten = JSONArray()
+        for ((key, s) in st.seiten) {
+            val kennung = System.identityHashCode(s.bild)
+            val alt = gesichert[s]
+            val datei = if (alt != null && alt.second == kennung) alt.first else {
+                val n = "seite_${System.nanoTime()}.jpg"
+                neu += s.bild to n
+                gesichert[s] = n to kennung
+                n
+            }
+            seiten.put(
+                JSONObject().put("key", key).put("datei", datei).put("ecken", punkte(s.ecken)).put("kontrast", s.kontrast)
+                    .put("bloecke", rechtecke(s.bloecke)).put("weg", zahlen(s.weg)).put("gruppe", zahlen(s.gruppe))
+            )
+        }
+        if (erstellt == 0L) erstellt = System.currentTimeMillis()
+        val jetzt = System.currentTimeMillis()
+        val o = JSONObject()
+            .put("erstellt", erstellt).put("geaendert", jetzt)
+            .put("typ", st.typ).put("typGewaehlt", st.typGewaehlt).put("ziel", st.ziel).put("zielTyp", st.zielTyp)
+            .put("modus", st.modus).put("manga", st.manga).put("zielSprache", st.zielSprache)
+            .put("neuTitel", st.neuTitel).put("neuAutor", st.neuAutor).put("aktiv", st.aktiv)
+            .put("seiten", seiten).put("serie", JSONArray().apply { st.serie.forEach { put(it) } })
+        val anzahl = st.seiten.size
+        val typ = st.typ
+        val start = erstellt
+        schreiber.launch {
+            if (meinGen != gen) return@launch
+            try {
+                val d = ordner(c).apply { mkdirs() }
+                for ((b, n) in neu) {
+                    val tmp = File(d, "$n.tmp")
+                    tmp.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                    tmp.renameTo(File(d, n))
+                }
+                val tmp = File(d, "entwurf.json.tmp")
+                tmp.writeText(o.toString())
+                tmp.renameTo(File(d, "entwurf.json"))
+                // Nicht mehr gebrauchte Seitenbilder aufräumen
+                val benutzt = (0 until seiten.length()).map { seiten.getJSONObject(it).getString("datei") }.toSet()
+                d.listFiles()?.filter { it.isFile && it.name.startsWith("seite_") && it.name !in benutzt && !it.name.endsWith(".tmp") }?.forEach { it.delete() }
+                info = if (anzahl > 0) Info(anzahl, typ, start, jetzt) else null
+            } catch (e: Exception) {
+                DevLog.log("E729", "Scan-Entwurf konnte nicht gesichert werden", e)
+            }
+        }
+    }
+
+    /** Keine Seiten mehr: Entwurf leeren (Serien-Fotos bleiben, die werden evtl. gerade übernommen). */
+    fun leeren(ctx: Context, meinGen: Int) {
+        if (meinGen != gen) return
+        val c = ctx.applicationContext
+        schreiber.launch {
+            if (meinGen != gen) return@launch
+            ordner(c).listFiles()?.filter { it.isFile }?.forEach { it.delete() }
+            info = null
+            erstellt = 0L
+        }
+    }
+
+    class Geladen(val stand: Stand)
+
+    /** Entwurf laden (im Hintergrund aufrufen) */
+    fun laden(ctx: Context): Geladen? = try {
+        val d = ordner(ctx)
+        val o = JSONObject(File(d, "entwurf.json").readText())
+        erstellt = o.optLong("erstellt")
+        val a = o.getJSONArray("seiten")
+        val seiten = (0 until a.length()).mapNotNull { i ->
+            val j = a.getJSONObject(i)
+            val f = File(d, j.getString("datei"))
+            val b = ScanWerk.laden(f.absolutePath, max = 10_000) ?: return@mapNotNull null
+            val s = ScanSeite(b)
+            j.optJSONArray("ecken")?.let { e ->
+                if (e.length() == 8) s.ecken = (0 until 4).map { k -> PointF(e.getDouble(k * 2).toFloat(), e.getDouble(k * 2 + 1).toFloat()) }
+            }
+            s.kontrast = j.optBoolean("kontrast")
+            j.optJSONArray("bloecke")?.let { bl ->
+                s.bloecke = (0 until bl.length()).map { k ->
+                    val r = bl.getJSONArray(k)
+                    RectF(r.getDouble(0).toFloat(), r.getDouble(1).toFloat(), r.getDouble(2).toFloat(), r.getDouble(3).toFloat())
+                }
+            }
+            j.optJSONArray("weg")?.let { w -> s.weg = (0 until w.length()).map { w.getInt(it) }.toSet() }
+            j.optJSONArray("gruppe")?.let { g -> s.gruppe = (0 until g.length()).map { g.getInt(it) } }
+            gesichert[s] = f.name to System.identityHashCode(b)
+            j.getString("key") to s
+        }
+        val serie = o.optJSONArray("serie")?.let { s -> (0 until s.length()).map { s.getString(it) } }.orEmpty()
+            .filter { File(it).exists() }
+        if (seiten.isEmpty() && serie.isEmpty()) null else Geladen(
+            Stand(
+                seiten, o.optString("typ", "artikel"), o.optBoolean("typGewaehlt"), o.optLong("ziel"), o.optString("zielTyp"),
+                o.optString("modus", "artikel"), o.optBoolean("manga"), o.optString("zielSprache", Einst.zielSprache),
+                o.optString("neuTitel"), o.optString("neuAutor"), o.optInt("aktiv"), serie
+            )
+        )
+    } catch (_: Exception) {
+        null
+    }
+
+    fun da(ctx: Context) = File(ordner(ctx), "entwurf.json").exists()
+
+    /** Übernehmen gestartet: dieser Entwurf wird ausgewertet */
+    fun uebernehmen() {
+        inArbeit = gen
+    }
+
+    /** Auswertung erfolgreich: Entwurf (samt Serien-Fotos) löschen */
+    fun erledigt(ctx: Context) {
+        if (inArbeit != gen) return
+        inArbeit = -1
+        gen++
+        serie = emptyList()
+        val c = ctx.applicationContext
+        schreiber.launch {
+            ordner(c).deleteRecursively()
+            info = null
+            erstellt = 0L
+            gesichert.clear()
+        }
+    }
+
+    /** 🗑 Verwerfen – 6 Sekunden rückgängig machbar */
+    fun verwerfen(ctx: Context) {
+        gen++
+        serie = emptyList()
+        val c = ctx.applicationContext
+        val alt = info
+        verworfen = true
+        schreiber.launch {
+            wegOrdner(c).deleteRecursively()
+            ordner(c).renameTo(wegOrdner(c))
+            info = null
+            vorher = alt
+            erstellt = 0L
+            gesichert.clear()
+        }
+    }
+    private var vorher: Info? = null
+
+    fun rueckgaengig(ctx: Context) {
+        val c = ctx.applicationContext
+        verworfen = false
+        schreiber.launch {
+            if (wegOrdner(c).exists()) {
+                ordner(c).deleteRecursively()
+                wegOrdner(c).renameTo(ordner(c))
+                info = vorher
+                leisteWeg = false
+            }
+        }
+    }
+
+    fun endgueltig(ctx: Context) {
+        val c = ctx.applicationContext
+        verworfen = false
+        schreiber.launch { wegOrdner(c).deleteRecursively() }
+    }
+
+    // ---------- Erinnerung nach 3 Tagen ----------
+    private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences("scan_entwurf", Context.MODE_PRIVATE)
+    fun erinnern(ctx: Context, i: Info) = System.currentTimeMillis() - i.geaendert > 3 * 86_400_000L &&
+        sp(ctx).getLong("erinnert", 0L) != i.erstellt
+    fun erinnert(ctx: Context, i: Info) = sp(ctx).edit().putLong("erinnert", i.erstellt).apply()
+}
+
+private val TYP_NAMEN = mapOf(
+    "artikel" to "📰 Artikel", "dokument" to "📄 Dokument", "buch" to "📖 Buch",
+    "magazin" to "📘 Magazin", "comic" to "💬 Comic", "uebersetzen" to "🌍 Übersetzen"
+)
+
+/** „📄 Unfertiger Scan · 20 Seiten · Weiter ▸“ oben in den Reitern – nach 3 Tagen einmal die Frage, ob er weg kann. */
+@Composable
+fun EntwurfLeiste(oeffne: (String) -> Unit, modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    LaunchedEffect(Unit) { ScanEntwurf.pruefen(ctx) }
+    val i = ScanEntwurf.info
+    val verworfen = ScanEntwurf.verworfen
+    // Verworfen: 6 Sekunden Rückgängig, dann endgültig
+    LaunchedEffect(verworfen) {
+        if (verworfen) {
+            delay(6_000)
+            if (ScanEntwurf.verworfen) ScanEntwurf.endgueltig(ctx)
+        }
+    }
+    var frage by androidx.compose.runtime.remember { mutableStateOf(false) }
+    LaunchedEffect(i) {
+        if (i != null && ScanEntwurf.erinnern(ctx, i) && !ScanWerk.laeuft) {
+            delay(1_500)
+            frage = true
+        }
+    }
+    if (frage && i != null) {
+        val tage = ((System.currentTimeMillis() - i.geaendert) / 86_400_000L).coerceAtLeast(3L)
+        AlertDialog(
+            onDismissRequest = { frage = false; ScanEntwurf.erinnert(ctx, i) },
+            title = { Text("📄 Unfertiger Scan") },
+            text = { Text("Dein Scan mit ${i.seiten} ${if (i.seiten == 1) "Seite" else "Seiten"} liegt seit $tage Tagen unfertig da. Soll er gelöscht werden?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    frage = false
+                    ScanEntwurf.erinnert(ctx, i)
+                    ScanEntwurf.verwerfen(ctx)
+                }) { Text("🗑 Löschen", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    frage = false
+                    ScanEntwurf.erinnert(ctx, i)
+                    oeffne("scannen")
+                }) { Text("Weitermachen") }
+                TextButton(onClick = { frage = false; ScanEntwurf.erinnert(ctx, i) }) { Text("Behalten") }
+            }
+        )
+    }
+    AnimatedVisibility(
+        visible = verworfen || (i != null && !ScanEntwurf.leisteWeg && !ScanWerk.laeuft),
+        enter = slideInVertically { -it } + fadeIn(),
+        exit = slideOutVertically { -it } + fadeOut(),
+        modifier = modifier
+    ) {
+        val farbe = MaterialTheme.colorScheme.tertiaryContainer
+        val schrift = MaterialTheme.colorScheme.onTertiaryContainer
+        if (verworfen) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.inverseSurface)
+                    .padding(start = 16.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "🗑 Unfertiger Scan verworfen", color = MaterialTheme.colorScheme.inverseOnSurface,
+                    style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { ScanEntwurf.rueckgaengig(ctx) }) { Text("↶ Rückgängig", color = MaterialTheme.colorScheme.inversePrimary) }
+            }
+        } else if (i != null) {
+            WischWeg(onWeg = { ScanEntwurf.leisteWeg = true }, text = "Ausblenden") {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(farbe)
+                        .clickable { oeffne("scannen") }
+                        .padding(start = 14.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("📄", fontSize = 22.sp)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Unfertiger Scan", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = schrift
+                        )
+                        Text(
+                            "${i.seiten} ${if (i.seiten == 1) "Seite" else "Seiten"}" + (TYP_NAMEN[i.typ]?.let { " · $it" } ?: ""),
+                            style = MaterialTheme.typography.labelMedium, color = schrift.copy(alpha = 0.75f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        "Weiter ▸", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary)
+                            .clickable { oeffne("scannen") }.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                    Text(
+                        "🗑", fontSize = 18.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(50)).clickable { ScanEntwurf.verwerfen(ctx) }.padding(10.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/ScanWerk.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/ScanWerk.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -14527,6 +15362,7 @@ object ScanWerk {
                         )
                         eingang = emptyList()
                         eingangOrdner(c).listFiles()?.forEach { it.delete() }
+                        ScanEntwurf.erledigt(c)
                         return@launch
                     }
                     val zf = buildString {
@@ -14539,6 +15375,7 @@ object ScanWerk {
                     )
                     eingang = emptyList()
                     eingangOrdner(c).listFiles()?.forEach { it.delete() }
+                    ScanEntwurf.erledigt(c)
                     return@launch
                 }
                 // Kaum Text auf dem Handy erkannt (Handschrift?) → die Bild-KI liest
@@ -14606,6 +15443,7 @@ object ScanWerk {
                 ziel = 0L
                 zielTyp = ""
                 eingangOrdner(c).listFiles()?.forEach { it.delete() }
+                ScanEntwurf.erledigt(c)
             } catch (e: Exception) {
                 fehler = fehlerText(e)
                 DevLog.log(if (e is AiFehler) e.code else "E723", "Scan-Auswertung fehlgeschlagen", e)
@@ -14650,11 +15488,11 @@ object ScanWerk {
     )
 
     /** Kernwörter des Titels (ohne Füllwörter) – findet bei Google News deutlich öfter etwas als der ganze Satz. */
-    private fun kernwoerter(titel: String): String =
+    fun kernwoerter(titel: String): String =
         titel.replace(Regex("[\"„“”«»:;,.!?()–-]"), " ").split(Regex("\\s+"))
             .filter { it.length > 2 && it.lowercase() !in FUELL }.take(7).joinToString(" ")
 
-    private fun googleNews(suche: String): List<FeedArtikel> {
+    fun googleNews(suche: String): List<FeedArtikel> {
         if (suche.isBlank()) return emptyList()
         val q = URLEncoder.encode(suche, "UTF-8")
         val (_, xml) = Net.get("https://news.google.com/rss/search?q=$q&hl=de&gl=DE&ceid=DE:de", "E724", geduldig = false)
@@ -15367,6 +16205,11 @@ fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
         meldungNr++
     }
 
+    // Laufende Aufnahmen gehören zum Entwurf
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.snapshotFlow { fotos.map { it.pfad } }.collect { ScanEntwurf.serie = it }
+    }
+
     fun beenden() {
         abschliessen()
         ScanWerk.serienTyp = ""
@@ -15418,7 +16261,8 @@ fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
         if (ausloesend || !erlaubt) return
         ausloesend = true
         zeige = null
-        val f = File(ScanWerk.eingangOrdner(ctx), "serie_${System.currentTimeMillis()}.jpg")
+        // gleich in den Entwurf-Ordner: übersteht Absturz und Neustart
+        val f = File(ScanEntwurf.serieOrdner(ctx), "serie_${System.currentTimeMillis()}.jpg")
         aufnahme.takePicture(
             ImageCapture.OutputFileOptions.Builder(f).build(),
             ContextCompat.getMainExecutor(ctx),
@@ -23419,7 +24263,6 @@ fun AussehenScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState
             Schalter("Zitate mit Schmuck-Anführungszeichen", Einst.dekoZitat) { Einst.dekoZitat = it }
             Schalter("Eckverzierungen", Einst.dekoEcken) { Einst.dekoEcken = it }
             Schalter("Jahreszeiten-Deko (Schnee, Blüten, Blätter …)", Einst.dekoJahreszeit) { Einst.dekoJahreszeit = it }
-            Schalter("Belohnung bei „Alles gelesen“", Einst.dekoBelohnung) { Einst.dekoBelohnung = it }
         }
 
         KlappKarte("Hintergrund") {
@@ -23514,6 +24357,7 @@ val FEHLERCODES = listOf(
     "E723" to "Scan: Auswertung fehlgeschlagen",
     "E724" to "Scan: Google-News-Suche fehlgeschlagen",
     "E725" to "Scan: Kalender nicht verfügbar",
+    "E729" to "Scan: Entwurf konnte nicht gesichert werden (Speicher voll?)",
     "E486" to "KI-Stimme ausgefallen – Handy-Stimme liest weiter",
     "E487" to "Kein abspielbares Video auf der Seite gefunden",
     "E488" to "Video-Wiedergabe / Bild-in-Bild fehlgeschlagen",
@@ -23523,6 +24367,7 @@ val FEHLERCODES = listOf(
     "E455" to "Offline-Kopie eines gemerkten Artikels nicht möglich",
     "E471" to "Themen-Einordnung (KI) fehlgeschlagen",
     "E465" to "Bezahlartikel konnte nicht gemerkt werden",
+    "E466" to "Freie Alternativen zu Bezahlartikeln: Suche fehlgeschlagen",
     "E500" to "Update-Prüfung fehlgeschlagen",
     "E501" to "Update-Download oder Installation fehlgeschlagen",
     "E600" to "Keine Displaysperre für App-Sperre",
@@ -24040,7 +24885,7 @@ val HILFE = listOf(
         "Themen ausblenden, sortieren oder eigene anlegen (z. B. Bitcoin): ⚙ neben den Reitern → „🏷 Themen“. Dort auch der Schalter „KI-Einordnung“.",
         "📰 „3 Quellen · vergleichen“: Gleiche Meldung aus mehreren Seiten wird zu einer Karte gebündelt. Antippen zeigt alle Berichte und „Berichte vergleichen“ (was jede Quelle betont oder weglässt).",
         "🔍 Suche oben in News, Gemerkt und Verlauf: findet Schlagzeilen, gemerkte Artikel und alte Zusammenfassungen.",
-        "🔓 „Ohne Bezahlartikel“ (vorne in der Themen-Leiste): Artikel mit SPIEGEL+, Z+, BILDplus, WELTplus, F+, SZ Plus usw. werden gar nicht erst aufgenommen – kein Bild, keine KI. Erkannt an Adresse, Titel, Rubrik und am Seitenkopf. Ausschalten holt die übersprungenen der letzten 24 Stunden zurück, ältere nicht.",
+        "🔓 Bezahlartikel (vorne in der Themen-Leiste, antippen = Auswahl): „Freie Alternativen suchen“ (ab Werk) – zu jedem Bezahlartikel sucht AI Snip frei lesbare Artikel zum selben Ereignis (Google News, KI prüft die Titel, sonst KI-Websuche). Eine Karte je Thema: Bezahlartikel rot umrandet, „🔒 … freie Alternativen ▾“ klappt sie auf, ★ Empfohlen oben, „🧩 Aus n Quellen zusammenfassen“. Ohne Alternative bleibt er ausgeblendet („👁 Ausgeblendete ansehen“). Außerdem: „Ganz ausblenden“ oder „Normal zeigen“, auf Wunsch nur im WLAN suchen. Erkannt werden SPIEGEL+, Z+, BILDplus, WELTplus, F+, SZ Plus usw. an Adresse, Titel, Rubrik und Seitenkopf.",
         "Aktualisieren: nach unten ziehen – den Fortschritt zeigt die schmale Anzeige unter der Uhr.",
         "Bezahlartikel: Neue Artikel von Verlagen mit Abo-Angebot (SPIEGEL, kicker, Ruhr Nachrichten …) werden vor dem Anzeigen kurz geprüft. Kürzel wie (k+), RN+ oder Z+ werden erkannt. Wo einmal eine Bezahlschranke war, prüft die App künftig automatisch.",
         "▶ Videoseiten erkennt die App und spielt sie direkt ab – auch, wenn ein Artikel statt Text nur ein Video enthält.",
@@ -24092,6 +24937,7 @@ val HILFE = listOf(
         "Mehrere Seiten: „📷 ➕ Seite“ unten neben „Übernehmen“ (Kamera, Serie oder Galerie). In der Seitenleiste: ✕ oder nach oben wischen = löschen (4 Sekunden ↶ Rückgängig), lange drücken = Menü (verschieben, entfernen, ☑ mehrere auswählen), lange drücken und seitlich ziehen = verschieben. 🗑 oben rechts im Bild löscht die gezeigte Seite.",
         "Oben im Zuschnitt steht alles in einer Zeile, z. B. „⚙ 📰 Artikel · Mehrere Artikel ▾“ – antippen klappt Typ und Zuschnitt-Art auf: 📄 Ganze Seite, 📰 Ein Artikel oder 🗞 Mehrere Artikel (bei Artikel und Magazin). Die Wahl wird je Typ gemerkt und gilt auch in der Serien-Kamera.",
         "🗞 Mehrere Artikel: AI Snip zeigt jeden erkannten Artikel als farbigen, nummerierten Rahmen. Antippen = herausnehmen (grau) bzw. zurückholen, lange drücken und dann einen anderen Rahmen antippen = verbinden (z. B. ein Artikel über zwei Spalten). Jeder Artikel wird eine eigene Karte – in einer einzigen KI-Anfrage.",
+        "📄 Unfertiger Scan: Alles im Zuschnitt wird laufend gesichert. Gehst du zurück oder wechselst den Reiter, steht oben „📄 Unfertiger Scan · Weiter ▸“ (wischen = ausblenden). Weg nur mit „✓ Übernehmen“ oder „🗑 Verwerfen“ (mit Rückgängig). Nach 3 Tagen fragt AI Snip einmal, ob er gelöscht werden soll.",
         "📚 Serie (Scans → 📷 → Serie, oder ➕ Seite → Serie): Die Kamera bleibt offen. Nach jedem Foto zeigt AI Snip 2 Sekunden den automatischen Zuschnitt, dann geht es gleich weiter. ↶ Nochmal verwirft das Foto, 🔦 Licht, „⫿ Doppelseiten teilen“ bei Buch und Magazin. Die Vorschau zeigt genau das spätere Foto; zoomen mit zwei Fingern oder „1× / 2×“. Drehen, Teilen und Rahmen laufen schon beim Fotografieren – „✓ Fertig“ ist sofort im Zuschnitt.",
         "🎞 In der Serie den Bilderstapel unten links antippen: Filmstreifen mit allen Aufnahmen. ✕ löscht (4 Sekunden ↶ Rückgängig), antippen öffnet die Kontrolle mit 🗑 Löschen und ↶ Neu aufnehmen (das nächste Foto ersetzt genau diese Seite), lange drücken und ziehen ändert die Reihenfolge, „🗑 Alle“ verwirft die Serie. Bei Doppelseiten lässt sich jede Hälfte einzeln löschen.",
         "🌐 Titelbild aus dem Netz: Nach einem Scan in ein Buch oder eine Ausgabe sucht AI Snip das passende Cover (Bücher über die ISBN, Magazine per Websuche) und zeigt bis zu 3 Vorschläge unter dem Cover – antippen übernimmt, „📷 Eigenes Foto behalten“ bleibt beim eigenen. Ist Seite 1 schon die Titelseite, bleibt dein Foto. Einstellungen → „📚 Titelbilder für Scans“.",
@@ -24240,7 +25086,7 @@ val HILFE = listOf(
         "Einstellungen → Aussehen: oben die Live-Vorschau. Farbstil Rosé, Salbei, Lavendel, Mokka oder Klassik – jeweils hell und dunkel.",
         "„🍃 Jahreszeit“ (Standard) wechselt den Stil automatisch: Frühling Salbei, Sommer Rosé, Herbst Mokka, Winter Lavendel – die Zuordnung ist änderbar.",
         "Hintergrund-Muster mit Tiefe: Wellen, Lichtpunkte, Hügel, Kreise oder schlicht. Mit „Bewegter Hintergrund“ wandert es beim Scrollen leicht mit. Eigenes Foto geht weiterhin.",
-        "Verzierungen (einzeln abschaltbar): Begrüßung mit deinem Namen, Zweig-Ornament, Zier-Trennlinien, Initiale, Zitat-Schmuck, Eckverzierungen, Jahreszeiten-Deko und eine kleine Belohnung bei „Alles gelesen“.",
+        "Verzierungen (einzeln abschaltbar): Begrüßung mit deinem Namen, Zweig-Ornament, Zier-Trennlinien, Initiale, Zitat-Schmuck, Eckverzierungen und Jahreszeiten-Deko.",
         "Buchschrift für Titel und Lesetext – abschaltbar unter Aussehen → Schrift.",
         "Im Feed erscheint beim Herunterscrollen unten rechts ein ↑ – springt an den Anfang und zeigt neue Artikel als Zahl.",
         "App-Sperre: Fingerabdruck oder PIN. Erneut gesperrt wird erst nach der gewählten Zeit (Standard 2 Min.) – danach bist du wieder genau dort, wo du warst.",
@@ -24619,6 +25465,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 
 fun fehlerText(e: Exception): String =
     if (e is AiFehler) {
@@ -24719,15 +25568,18 @@ fun GoogleAusweg(adresse: String, name: String, fertig: () -> Unit) {
 @Composable
 fun FeedKarte(
     a: FeedArtikel, fmt: SimpleDateFormat, zeigeArtikel: (String) -> Unit, favoriten: Set<String> = emptySet(),
-    quer: Boolean = false, kartenHoehe: Dp = 0.dp
+    quer: Boolean = false, kartenHoehe: Dp = 0.dp,
+    /** 🔓 Bezahlartikel-Gruppe: ♡ Merken und 🎧 nehmen die empfohlene freie Alternative */
+    ersatz: FeedArtikel? = null
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val db = Db.get(ctx)
     // Herz: 2 = gemerkt (rot), 1 = schon einmal gemerkt (gelb umrandet), 0 = noch nie
     val merkRev = Live.rev
-    val merkStatus = remember(a.link, a.original, merkRev) {
-        maxOf(db.merkStatus(a.link), db.merkStatus(a.original), db.merkStatus(GoogleAufloeser.original(a.link) ?: ""))
+    val merkStatus = remember(a.link, a.original, merkRev, ersatz?.link) {
+        if (ersatz != null) db.merkStatus(ersatz.link)
+        else maxOf(db.merkStatus(a.link), db.merkStatus(a.original), db.merkStatus(GoogleAufloeser.original(a.link) ?: ""))
     }
     val gemerkt = merkStatus == 2
     var quellenOffen by remember(a.link) { mutableStateOf(false) }
@@ -24790,10 +25642,19 @@ fun FeedKarte(
                 )
             }
             // 🎧 Zur Hörliste (lange drücken = als Nächstes)
-            HoerKnopf(echt.ifBlank { if (a.istGoogle) "" else a.link }, a.titel, a.anzeige, bildUrl)
+            if (ersatz != null) HoerKnopf(ersatz.link, ersatz.titel, ersatz.anzeige, ersatz.bild)
+            else HoerKnopf(echt.ifBlank { if (a.istGoogle) "" else a.link }, a.titel, a.anzeige, bildUrl)
             IconButton(
                 onClick = {
-                    if (gemerkt) {
+                    if (ersatz != null) {
+                        if (gemerkt) {
+                            db.entferneMerk(ersatz.link)
+                            Toast.makeText(ctx, "Aus Gemerkt entfernt", Toast.LENGTH_SHORT).show()
+                        } else {
+                            db.merke(ersatz.link, ersatz.titel, ersatz.anzeige, ersatz.bild.takeIf { it.startsWith("http") } ?: "")
+                            Toast.makeText(ctx, "Gemerkt ✓ – die freie Alternative (${ersatz.anzeige})", Toast.LENGTH_SHORT).show()
+                        }
+                    } else if (gemerkt) {
                         listOf(a.link, a.original, echt).filter { it.isNotBlank() }.distinct().forEach { db.entferneMerk(it) }
                         Toast.makeText(ctx, "Aus Gemerkt entfernt", Toast.LENGTH_SHORT).show()
                     } else {
@@ -25054,6 +25915,7 @@ fun NewsScreen(
                 weggewischt = weggewischt - a.link
             } else {
                 db.feedAusblenden(a.link, true)
+                if (a.alternativen.isNotEmpty()) Alternativen.weg(ctx, a.link)
                 Live.rev++
                 weggewischt = weggewischt - a.link
             }
@@ -25111,7 +25973,7 @@ fun NewsScreen(
                     }
                 }
                 // Themen-Filter (je Tab eigene Auswahl)
-                item(span = voll, key = "themen") { ThemenLeiste(artikelVorThema) }
+                item(span = voll, key = "themen") { ThemenLeiste(artikelVorThema, zeigeArtikel) }
                 if (quellen.isEmpty() && wahl.isEmpty()) {
                     item(span = voll) {
                         Karte("Noch keine Quellen") {
@@ -25183,7 +26045,9 @@ fun NewsScreen(
 
                 items(artikel, key = { it.link }) { a ->
                     WischWeg(onWeg = { ausblenden(a) }, text = "Ausblenden", deckkraft = 0.3f, modifier = Modifier.animateItem()) {
-                        FeedKarte(a, fmt, zeigeArtikel, favoriten, quer, kartenHoehe)
+                        // 🔓 Bezahlartikel mit freien Alternativen: eine Karte je Thema
+                        if (a.alternativen.isNotEmpty()) BezahlGruppe(a, fmt, zeigeArtikel, favoriten, quer, kartenHoehe)
+                        else FeedKarte(a, fmt, zeigeArtikel, favoriten, quer, kartenHoehe)
                     }
                 }
             }
@@ -25794,6 +26658,88 @@ fun VerlaufKarte(v: VerlaufEintrag, art: String, oeffnen: () -> Unit) {
         }
     }
 }
+
+/**
+ * 🔓 Eine Karte je Thema: der Bezahlartikel rot umrandet, darunter „🔒 Bezahlschranke · 3 freie Alternativen ▾“.
+ * Aufgeklappt: die Alternativen als normale Feed-Karten (★ Empfohlen zuerst) und „🧩 Aus 3 Quellen zusammenfassen“.
+ */
+@Composable
+fun BezahlGruppe(
+    a: FeedArtikel, fmt: SimpleDateFormat, zeigeArtikel: (String) -> Unit, favoriten: Set<String>,
+    quer: Boolean, kartenHoehe: Dp
+) {
+    val rot = Color(0xFFE53935)
+    val alt = a.alternativen
+    var offen by remember(a.link) { mutableStateOf(false) }
+    val schild = "🔒 Bezahlschranke · ${alt.size} freie " + if (alt.size == 1) "Alternative" else "Alternativen"
+    val liste: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (alt.size >= 2) {
+                androidx.compose.material3.FilledTonalButton(
+                    onClick = { zeigeArtikel("alt:" + a.link) }, modifier = Modifier.fillMaxWidth()
+                ) { Text("🧩 Aus ${alt.size} Quellen zusammenfassen") }
+            }
+            alt.forEachIndexed { i, f ->
+                Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+                    Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(rot.copy(alpha = 0.35f)))
+                    Column(Modifier.padding(start = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (i == 0) {
+                            Text(
+                                "★ Empfohlen", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFFB300)
+                            )
+                        }
+                        FeedKarte(f, fmt, zeigeArtikel, favoriten)
+                    }
+                }
+            }
+        }
+    }
+    if (quer && kartenHoehe > 0.dp) {
+        // Querformat (feste Kartenhöhe): Schild unten auf der Karte, Alternativen im Fenster
+        Box(Modifier.border(2.dp, rot.copy(alpha = 0.75f), RoundedCornerShape(14.dp)).padding(2.dp)) {
+            FeedKarte(a, fmt, zeigeArtikel, favoriten, quer, kartenHoehe - 4.dp, ersatz = alt.first())
+            Text(
+                "🔒 ${alt.size} ▾", color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).clip(RoundedCornerShape(50)).background(rot)
+                    .clickable { offen = true }.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+        if (offen) {
+            AlertDialog(
+                onDismissRequest = { offen = false },
+                title = { Text(schild, style = MaterialTheme.typography.titleSmall) },
+                text = { Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) { liste() } },
+                confirmButton = { TextButton(onClick = { offen = false }) { Text("Schließen") } }
+            )
+        }
+        return
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .border(2.dp, rot.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
+            .padding(2.dp)
+    ) {
+        FeedKarte(a, fmt, zeigeArtikel, favoriten, ersatz = alt.first())
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(50))
+                .background(rot.copy(alpha = 0.12f))
+                .clickable { offen = !offen }
+                .padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(schild, color = rot, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text(if (offen) "▴" else "▾", color = rot, style = MaterialTheme.typography.labelLarge)
+        }
+        Aufklappen(offen, abstand = 0.dp) {
+            Column(Modifier.padding(start = 8.dp, end = 4.dp, bottom = 8.dp)) { liste() }
+        }
+    }
+}
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/UiRegion.kt")"
@@ -25858,6 +26804,8 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 
 /** Feed-Auswahl oben: Alle | 📍 Region … und rechts ⚙ für die Optionen. */
 @Composable
@@ -26193,7 +27141,7 @@ fun RegionAssistent() {
 
 /** Zweite Chip-Reihe: Themen mit Zählern, Mehrfachauswahl. Themen ohne Artikel sind blass. */
 @Composable
-fun ThemenLeiste(artikel: List<FeedArtikel>) {
+fun ThemenLeiste(artikel: List<FeedArtikel>, zeigeArtikel: (String) -> Unit = {}) {
     val tab = Einst.feedWahl
     val wahl = Themen.wahl(tab)
     val zaehler = remember(artikel, Einst.rev) { artikel.groupingBy { Themen.von(it) }.eachCount() }
@@ -26204,11 +27152,54 @@ fun ThemenLeiste(artikel: List<FeedArtikel>) {
         // Hervorgehoben: Bezahlartikel gar nicht erst aufnehmen
         val ctx = LocalContext.current
         val ohne = Einst.ohneBezahl
-        val uebersprungen = remember(Live.rev, ohne) { if (ohne) Bezahl.uebersprungen(ctx) else 0 }
+        val modus = Bezahl.modus()
+        val versteckt = remember(Live.rev, modus) { if (ohne) Alternativen.ausgeblendet(ctx) else emptyList() }
+        val ohneAlt = versteckt.count { Alternativen.funde(it.link).isEmpty() }
+        var menue by remember { mutableStateOf(false) }
+        var ansehen by remember { mutableStateOf(false) }
+        if (ansehen) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { ansehen = false },
+                title = { Text("🔒 Ausgeblendete Bezahlartikel (24 h)") },
+                text = {
+                    Column(
+                        Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (versteckt.isEmpty()) Text("Keine.")
+                        versteckt.forEach { v ->
+                            Column(Modifier.fillMaxWidth().clickable { ansehen = false; zeigeArtikel(v.link) }) {
+                                Text(v.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                                Text(
+                                    v.anzeige + if (Alternativen.funde(v.link).isNotEmpty()) " · 🔓 mit Alternativen im Feed"
+                                    else when (Alternativen.daten[v.link]?.stand) {
+                                        "sucht" -> " · 🔎 wird gesucht"
+                                        "keine" -> " · keine Alternative gefunden"
+                                        else -> ""
+                                    },
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = { androidx.compose.material3.TextButton(onClick = { ansehen = false }) { Text("Schließen") } }
+            )
+        }
+        androidx.compose.foundation.layout.Box {
         FilterChip(
             selected = ohne,
-            onClick = { Bezahl.umschalten(ctx, !ohne) },
-            label = { Text(if (ohne) "🔓 Ohne Bezahlartikel · $uebersprungen übersprungen" else "🔓 Ohne Bezahlartikel") },
+            onClick = { menue = true },
+            label = {
+                Text(
+                    when (modus) {
+                        "alternativen" -> "🔓 Freie Alternativen" + (if (Alternativen.sucht > 0) " · 🔎" else "") +
+                            (if (ohneAlt > 0) " · $ohneAlt ohne Alternative ausgeblendet" else "")
+                        "aus" -> "🔓 Ohne Bezahlartikel · ${versteckt.size} übersprungen"
+                        else -> "🔒 Bezahlartikel: zeigen"
+                    } + " ▾"
+                )
+            },
             colors = FilterChipDefaults.filterChipColors(
                 containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                 labelColor = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -26217,6 +27208,32 @@ fun ThemenLeiste(artikel: List<FeedArtikel>) {
             ),
             border = null
         )
+        androidx.compose.material3.DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+            listOf(
+                "alternativen" to "🔓 Freie Alternativen suchen",
+                "aus" to "🚫 Bezahlartikel ganz ausblenden",
+                "zeigen" to "🔒 Bezahlartikel normal zeigen"
+            ).forEach { (k, n) ->
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text((if (modus == k) "✓  " else "     ") + n) },
+                    onClick = { menue = false; Bezahl.modusSetzen(ctx, k) }
+                )
+            }
+            if (modus == "alternativen") {
+                androidx.compose.material3.HorizontalDivider()
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text((if (Einst.altNurWlan) "✓  " else "     ") + "📶 Nur im WLAN suchen") },
+                    onClick = { Einst.altNurWlan = !Einst.altNurWlan }
+                )
+            }
+            if (ohne) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text("     👁 Ausgeblendete ansehen (${versteckt.size})") },
+                    onClick = { menue = false; ansehen = true }
+                )
+            }
+        }
+        }
         FilterChip(selected = wahl.isEmpty(), onClick = { Themen.setzeWahl(tab, emptySet()) }, label = { Text("Alle Themen") })
         Themen.sichtbar().forEach { t ->
             val n = zaehler[t] ?: 0
@@ -26393,6 +27410,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.nativeCanvas
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.delay
 
 private val SCAN_DATUM = SimpleDateFormat("dd.MM.yy HH:mm", Locale.GERMANY)
 
@@ -26554,6 +27573,12 @@ fun ScansScreen(
                     text = { Text("Scannen") }
                 )
                 DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+                    ScanEntwurf.info?.let { e ->
+                        DropdownMenuItem(
+                            text = { Text("📄  Unfertigen Scan fortsetzen (${e.seiten} ${if (e.seiten == 1) "Seite" else "Seiten"})", fontWeight = FontWeight.Bold) },
+                            onClick = { menue = false; oeffne("scannen") }
+                        )
+                    }
                     DropdownMenuItem(text = { Text("📷  Kamera") }, onClick = { menue = false; starter.kamera() })
                     DropdownMenuItem(text = { Text("📚  Serie – viele Seiten am Stück") }, onClick = { menue = false; ScanWerk.serieStart = true; oeffne("scannen") })
                     DropdownMenuItem(text = { Text("🖼  Galerie (auch mehrere Seiten)") }, onClick = { menue = false; starter.galerie() })
@@ -26657,11 +27682,17 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
     // 📄 Ganze Seite · 📰 Ein Artikel · 🗞 Mehrere Artikel (je Typ gemerkt)
     var modus by remember { mutableStateOf(ScanWerk.modusFuer(ScanWerk.zielTyp.ifBlank { "artikel" })) }
     var optOffen by remember { mutableStateOf(false) }
+    /** Ziel (Buch/Ausgabe) aus dem Entwurf – überlebt den Typ-Wechsel beim Laden */
+    var entwurfZiel by remember { mutableStateOf<Long?>(null) }
     val rev = Live.rev
     val zielListe = remember(typ, rev) { if (typ == "buch" || typ == "magazin") db.sammlungen(typ) else emptyList() }
     // Buch: zuletzt gelesenes vorschlagen; Magazin: die Ausgabe von heute (sonst neu)
     LaunchedEffect(typ) {
-        if (ScanWerk.ziel == 0L) {
+        val ez = entwurfZiel
+        if (ez != null) {
+            ziel = ez
+            entwurfZiel = null
+        } else if (ScanWerk.ziel == 0L) {
             val erstes = zielListe.firstOrNull()
             ziel = when {
                 typ == "buch" && erstes != null -> erstes.id
@@ -26684,6 +27715,65 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
         serieOffen = true
     }
     val starter = rememberScanStarter(weiter = {})
+
+    // 📄 Entwurf: alles wird laufend gesichert und beim nächsten Öffnen fortgesetzt
+    val entwurfAn = remember { !ScanWerk.fuerUebersetzer && !ScanWerk.laeuft }
+    val meinGen = remember { ScanEntwurf.gen }
+    var geladen by remember { mutableStateOf(!entwurfAn || !ScanEntwurf.da(ctx)) }
+    var fortgesetzt by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var hinweisEntwurf by remember { mutableStateOf(false) }
+    var verwerfenFrage by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (geladen) return@LaunchedEffect
+        val g = withContext(Dispatchers.IO) { ScanEntwurf.laden(ctx) }
+        if (g != null) {
+            val st = g.stand
+            seiten.addAll(0, st.seiten)
+            if (ScanWerk.zielTyp.isBlank()) {
+                if (st.typ != typ) entwurfZiel = st.ziel
+                typ = st.typ
+                typGewaehlt = st.typGewaehlt
+                ziel = st.ziel
+                modus = st.modus
+            }
+            manga = st.manga
+            zielSprache = st.zielSprache
+            neuTitel = st.neuTitel
+            neuAutor = st.neuAutor
+            aktiv = st.aktiv.coerceIn(0, (seiten.size - 1).coerceAtLeast(0))
+            fortgesetzt = st.seiten.map { it.first }.toSet()
+            hinweisEntwurf = st.seiten.isNotEmpty()
+            // Serien-Fotos, die noch nicht im Zuschnitt waren
+            val offen = st.serie.filter { p -> seiten.none { it.first.substringBefore('#') == p } && p !in ScanWerk.eingang }
+            if (offen.isNotEmpty()) ScanWerk.eingang = ScanWerk.eingang + offen
+        }
+        geladen = true
+    }
+    fun entwurfSichern() {
+        if (!entwurfAn || !geladen || ScanWerk.laeuft) return
+        if (seiten.isEmpty() && ScanEntwurf.serie.isEmpty()) ScanEntwurf.leeren(ctx, meinGen)
+        else ScanEntwurf.sichern(
+            ctx,
+            ScanEntwurf.Stand(
+                seiten.toList(), typ, typGewaehlt, ziel, ScanWerk.zielTyp, modus, manga, zielSprache,
+                neuTitel, neuAutor, aktiv, ScanEntwurf.serie
+            ),
+            meinGen
+        )
+    }
+    // Jede Änderung (Ecken, Reihenfolge, Typ …) nach kurzer Ruhe sichern
+    LaunchedEffect(geladen) {
+        if (!geladen || !entwurfAn) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow {
+            seiten.joinToString("|") { (k, s) ->
+                k + "#" + System.identityHashCode(s.bild) + s.ecken.joinToString(",") { "${it.x.toInt()}:${it.y.toInt()}" } +
+                    s.kontrast + s.bloecke.size + s.weg + s.gruppe
+            } + typ + typGewaehlt + ziel + modus + manga + zielSprache + neuTitel + neuAutor + aktiv + ScanEntwurf.serie
+        }.collectLatest {
+            delay(800)
+            entwurfSichern()
+        }
+    }
 
     suspend fun auto(s: ScanSeite, ersteSeite: Boolean, autoDrehen: Boolean = true) {
         sucht = true
@@ -26722,7 +27812,8 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
     }
 
     // Neue Fotos übernehmen (vom Teilen, der Kamera oder der Galerie) und gleich den Artikel suchen
-    LaunchedEffect(ScanWerk.eingang) {
+    LaunchedEffect(ScanWerk.eingang, geladen) {
+        if (!geladen) return@LaunchedEffect
         val neu = ScanWerk.eingang.filter { p -> seiten.none { it.first == p || it.first.startsWith("$p#") } }
         for (p in neu) {
             // Schon in der Serie vorbereitet? Dann sofort übernehmen (gedreht, geteilt, Rahmen gesetzt)
@@ -26750,6 +27841,14 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
     androidx.compose.runtime.DisposableEffect(Unit) {
         ScanWerk.fehler = null
         onDispose {
+            // Verlassen (Zurück, Reiterwechsel …): Entwurf sofort sichern statt verwerfen
+            if (entwurfAn && geladen && !ScanWerk.laeuft && meinGen == ScanEntwurf.gen) {
+                entwurfSichern()
+                if (seiten.isNotEmpty()) {
+                    ScanEntwurf.leisteWeg = false
+                    Toast.makeText(ctx, "📄 Entwurf gesichert · ${seiten.size} ${if (seiten.size == 1) "Seite" else "Seiten"}", Toast.LENGTH_SHORT).show()
+                }
+            }
             if (!ScanWerk.laeuft) {
                 ScanWerk.eingang = emptyList()
                 ScanWerk.ziel = 0L
@@ -26797,7 +27896,26 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
+                    if (entwurfAn && seiten.isNotEmpty()) {
+                        IconButton(onClick = { verwerfenFrage = true }) { Text("🗑", fontSize = 18.sp) }
+                    }
                     VorleseChip()
+                }
+                if (verwerfenFrage) {
+                    AlertDialog(
+                        onDismissRequest = { verwerfenFrage = false },
+                        title = { Text("Scan verwerfen?") },
+                        text = { Text("Alle ${seiten.size} ${if (seiten.size == 1) "Seite" else "Seiten"} und Ausschnitte werden gelöscht. Danach kurz „↶ Rückgängig“ möglich.") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                verwerfenFrage = false
+                                ScanEntwurf.verwerfen(ctx)
+                                ScanEntwurf.leisteWeg = false
+                                onBack()
+                            }) { Text("🗑 Verwerfen", color = MaterialTheme.colorScheme.error) }
+                        },
+                        dismissButton = { TextButton(onClick = { verwerfenFrage = false }) { Text("Abbrechen") } }
+                    )
                 }
                 // Typ & Zuschnitt-Art in einer Zeile (wie „⚙ Artikel · Kurz · Gemischt ▾“) – antippen klappt auf
                 val typen = listOf(
@@ -27072,6 +28190,37 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                         ) { Text("🗑 ${aw.size} löschen") }
                     }
                 }
+                // 📄 Entwurf fortgesetzt (10 Sekunden) – kamen neue Fotos dazu: „Neu beginnen“ nimmt die alten heraus
+                LaunchedEffect(hinweisEntwurf) {
+                    if (hinweisEntwurf) {
+                        kotlinx.coroutines.delay(10_000)
+                        hinweisEntwurf = false
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(visible = hinweisEntwurf) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.tertiaryContainer)
+                            .padding(start = 16.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "📄 Entwurf fortgesetzt · ${fortgesetzt.size} ${if (fortgesetzt.size == 1) "Seite" else "Seiten"}",
+                            color = MaterialTheme.colorScheme.onTertiaryContainer, style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        if (seiten.any { it.first !in fortgesetzt }) {
+                            TextButton(onClick = {
+                                hinweisEntwurf = false
+                                entfernenAlle(seiten.indices.filter { seiten[it].first in fortgesetzt })
+                            }) { Text("Neu beginnen") }
+                        }
+                        TextButton(onClick = { hinweisEntwurf = false }) { Text("✕") }
+                    }
+                }
                 // Gelöscht · ↶ Rückgängig (4 Sekunden)
                 LaunchedEffect(loeschNr) {
                     if (geloescht.isNotEmpty()) {
@@ -27181,6 +28330,10 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                         }
                         Button(
                             onClick = {
+                                if (entwurfAn) {
+                                    entwurfSichern()
+                                    ScanEntwurf.uebernehmen()
+                                }
                                 ScanWerk.auswerten(
                                     ctx, seiten.map { it.second }, typ, if (typ == "buch" || typ == "magazin") ziel else 0L, manga, zielSprache,
                                     neuTitel = neuTitel.trim(), neuAutor = neuAutor.trim(),
@@ -27234,6 +28387,7 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                         modus = ScanWerk.modusFuer(if (typGewaehlt) typ else "artikel")
                         if (fotos.isNotEmpty()) ScanWerk.eingang = ScanWerk.eingang + fotos.filter { it !in ScanWerk.eingang }
                         else if (seiten.isEmpty()) onBack()
+                        ScanEntwurf.serie = emptyList()
                     }
                 )
             }
@@ -28183,13 +29337,7 @@ fun StartScreen(
     var weg by remember { mutableStateOf(setOf<String>()) }
     val hinweis = remember { SnackbarHostState() }
     val neuGesamt = Gelesen.anzahl(ctx, nachrichten)
-    // Kleine Belohnung, wenn gerade der letzte ungelesene Chat gelesen wurde
-    var belohnung by remember { mutableStateOf(0) }
-    var vorherNeu by remember { mutableStateOf(-1) }
-    LaunchedEffect(neuGesamt) {
-        if (vorherNeu > 0 && neuGesamt == 0) belohnung++
-        vorherNeu = neuGesamt
-    }
+    // 3.25: Belohnungs-Regen bei „Alles gelesen“ im Reiter Chats abgeschaltet (Wunsch)
     var auswahl by remember { mutableStateOf(false) }
     var letztes by remember { mutableStateOf<Profil?>(null) }
     val fmt = remember { SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY) }
@@ -28817,7 +29965,6 @@ fun StartScreen(
                 ChatKarte(k, aktivChat.second, fmt, teil = "leiste", einklappen = einklappen, naechster = naechster, leisteMax = leisteMax, knoepfe = leisteKnoepfe)
             }
         }
-        Belohnung(belohnung)
         }
         }
     }
