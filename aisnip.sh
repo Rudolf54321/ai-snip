@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.20.4 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.20.5 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,10 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.20.5 – Gleich große Knöpfe
+
+- ♡ **Merken-Knopf so groß wie die anderen** – auch nach dem Antippen (großes ❤ bleibt).
+
 ## Neu in AI Snip 3.20.4 – Bilder suchen sich selbst
 
 - 🖼 **Kein Titelbild?** Die Karte sucht jetzt von selbst gründlich nach einem Bild (wie früher „Bild suchen“) – dezent mit „Bild wird gesucht“. Der Knopf „🖼 Bild suchen“ erscheint nur noch, wenn auch das scheitert.
@@ -336,7 +340,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.20.4
+3.20.5
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -20845,7 +20849,8 @@ fun AktionsReihe(aktionen: List<Aktion>) {
                 val f = k.farbe?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
                 OutlinedButton(
                     onClick = k.tun,
-                    modifier = Modifier.weight(1f),
+                    // Alle Knöpfe gleich hoch – egal ob großes Herz oder Emoji
+                    modifier = Modifier.weight(1f).height(if (schmal) 70.dp else 46.dp),
                     shape = if (schmal) RoundedCornerShape(16.dp) else RoundedCornerShape(50),
                     colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
                         containerColor = f.copy(alpha = 0.16f),
@@ -20855,11 +20860,14 @@ fun AktionsReihe(aktionen: List<Aktion>) {
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (schmal) 6.dp else 8.dp)
                 ) {
                     if (schmal) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                k.symbol, fontSize = if (k.gross) 26.sp else 20.sp, lineHeight = if (k.gross) 28.sp else 24.sp,
-                                color = if (k.gross) f else Color.Unspecified
-                            )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            // Symbol in festem Feld – Herz groß, ohne den Knopf zu vergrößern
+                            Box(Modifier.height(30.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    k.symbol, fontSize = if (k.gross) 26.sp else 20.sp, lineHeight = if (k.gross) 26.sp else 20.sp,
+                                    color = if (k.gross) f else Color.Unspecified, maxLines = 1
+                                )
+                            }
                             Text(k.wort, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                         }
                     } else {
