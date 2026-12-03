@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.19.5 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.20.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,20 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.20.1 – Goldener Knopf
+
+- 🟡 **Goldener ⤒ verschwindet zuverlässig:** Ganz oben im Feed gilt alles als gesehen. Artikel, die gar nicht in der Liste stehen (z. B. übersprungene Bezahlartikel oder gebündelte), zählen nicht mehr mit.
+- 🟡 **20 % durchsichtiger** – verdeckt weniger (auch der goldene ⤓ im Chat).
+
+## Neu in AI Snip 3.20 – Hörliste, neuer Player & Verlauf
+
+- 🎧 **Hörliste:** Auf jeder Karte (Feed, Gemerkt, Verlauf, Artikel) neben ♡ ein 🎧 – antippen = in die Hörliste, lange drücken = als Nächstes hören. AI Snip liest die Artikel nacheinander vor, bereitet die nächsten zwei schon vor (keine Pausen, auch offline) und sagt kurz an, was als Nächstes kommt.
+- ⏭ **Nächster Artikel** im Mini-Player, in der Benachrichtigung und auf dem Sperrbildschirm („Hörliste 2/7“). Gehörtes wird als gelesen markiert und verschwindet aus der Liste.
+- ▶▶ **Danach weiter:** Ist die Hörliste durch, geht es auf Wunsch mit Gemerkt oder den neuesten Feed-Artikeln weiter.
+- 🎛 **Neuer Player:** startet immer als schmale Mini-Leiste. Aufgeklappt zwei Reiter: „▶ Jetzt“ mit 📑 Abschnitten zum Antippen, Tempo-Chips, 🌙 Schlaf-Timer, 🔈/🤖 Stimme umschalten, ♡ ⤴ ↗ – und „🎧 Hörliste“ (antippen = abspielen, ☰ ziehen = Reihenfolge, wischen = entfernen).
+- ♡ **Gemerkt:** oben „♡ Gemerkt | 🎧 Hörliste“ – mit „▶ Hörliste abspielen“.
+- 🕘 **Verlauf wie der Feed:** Karten mit Titelbild, Quellen-Logo, Datum und zwei Zeilen „Auf einen Blick“, nach Tagen sortiert, Filter (Artikel · Überblicke · Scans). Antippen öffnet die volle Artikelansicht (kostenlos aus dem Verlauf), wischen löscht mit „Rückgängig“, ▶ 🎧 ♡ direkt auf der Karte.
+
 ## Neu in AI Snip 3.19.5 – Reaktion auch in WhatsApp entfernen
 
 - ✖ **Reaktion zurücknehmen geht jetzt auch in WhatsApp:** Antippst du die kleine Reaktion unter der Blase (oder wählst dasselbe Emoji nochmal), entfernt der Sende-Helfer sie auch in WhatsApp.
@@ -305,7 +319,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.19.5
+3.20.1
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -6196,6 +6210,18 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         return out
     }
 
+    /** Bild zu einer Artikel-Adresse – aus dem Feed oder Gemerkt. */
+    fun bildZu(url: String): String {
+        val ausFeed = readableDatabase.rawQuery("SELECT bild FROM feed WHERE link = ? OR original = ? LIMIT 1", arrayOf(url, url)).use { c ->
+            if (c.moveToFirst()) c.getString(0) ?: "" else ""
+        }
+        if (ausFeed.startsWith("http")) return ausFeed
+        val ausMerk = readableDatabase.rawQuery("SELECT bild FROM merk WHERE url = ? LIMIT 1", arrayOf(url)).use { c ->
+            if (c.moveToFirst()) c.getString(0) ?: "" else ""
+        }
+        return if (ausMerk.startsWith("http")) ausMerk else ""
+    }
+
     fun verlaufLoeschen(id: Long) {
         writableDatabase.delete("verlauf", "id = ?", arrayOf(id.toString()))
         Live.rev++
@@ -7185,6 +7211,10 @@ object Einst {
     var anrufeZeigen by BoolP("anrufe_zeigen", true)
     var anrufLeiste by BoolP("anruf_leiste", true)
     var zitatEcht by BoolP("zitat_echt", true)
+    /** 3.20: Hörliste – Gehörtes entfernen, danach weiter mit (aus/gemerkt/feed); gemerkte KI-Stimme beim Umschalten */
+    var hoerWeg by BoolP("hoer_weg", true)
+    var hoerDanach by StrP("hoer_danach", "aus")
+    var kiStimmeGemerkt by StrP("ki_stimme_gemerkt", "")
     /** 3.12: automatisch als Messenger erkannte Apps (Chat-Format in der Benachrichtigung), | getrennt */
     var erkannteMessenger by StrP("erkannte_messenger", "")
 
@@ -9359,6 +9389,463 @@ object GoogleAufloeser {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Hoerliste.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Hoerliste.kt' <<'AISNIP_EOF'
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Ein Artikel in der Hörliste – [zf] ist die schon erstellte Zusammenfassung (auch offline hörbar). */
+data class HoerEintrag(val url: String, val titel: String, val quelle: String, val bild: String, val zf: String = "")
+
+/**
+ * 🎧 Hörliste: Artikel nacheinander vorlesen lassen. Die nächsten zwei werden im Hintergrund vorbereitet
+ * (Zusammenfassung, bei KI-Stimme auch der Ton), dazwischen eine kurze Ansage.
+ */
+object Hoerliste {
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private fun sp() = App.ctx.getSharedPreferences("hoerliste", Context.MODE_PRIVATE)
+
+    var liste by mutableStateOf(laden())
+        private set
+    /** Gerade gespielter Artikel der Liste (null = Liste nicht aktiv) */
+    var aktuell by mutableStateOf<String?>(null)
+    /** Wird gerade vorbereitet (Zusammenfassung lädt) */
+    var laedt by mutableStateOf<String?>(null)
+    /** In dieser Sitzung gehört – „Danach weiter“ nimmt sie nicht nochmal */
+    private val gehoert = mutableSetOf<String>()
+    private var vorbereiter: Job? = null
+
+    private fun laden(): List<HoerEintrag> = try {
+        val a = JSONArray(App.ctx.getSharedPreferences("hoerliste", Context.MODE_PRIVATE).getString("liste", "[]") ?: "[]")
+        (0 until a.length()).map { i ->
+            val o = a.getJSONObject(i)
+            HoerEintrag(o.optString("url"), o.optString("titel"), o.optString("quelle"), o.optString("bild"), o.optString("zf"))
+        }.filter { it.url.isNotBlank() }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    private fun speichern(l: List<HoerEintrag>) {
+        liste = l
+        val a = JSONArray()
+        l.forEach { e ->
+            a.put(JSONObject().put("url", e.url).put("titel", e.titel).put("quelle", e.quelle).put("bild", e.bild).put("zf", e.zf))
+        }
+        sp().edit().putString("liste", a.toString()).apply()
+    }
+
+    fun enthaelt(url: String) = liste.any { it.url == url }
+
+    /** Antippen: ans Ende; [alsNaechstes]: direkt hinter den laufenden Artikel. */
+    fun dazu(url: String, titel: String, quelle: String, bild: String, alsNaechstes: Boolean = false) {
+        if (url.isBlank()) return
+        val e = liste.firstOrNull { it.url == url } ?: HoerEintrag(url, titel, quelle, bild.removeSuffix(BildBesser.KLEIN))
+        val ohne = liste.filter { it.url != url }
+        val pos = if (alsNaechstes) (ohne.indexOfFirst { it.url == aktuell } + 1).coerceIn(0, ohne.size) else ohne.size
+        speichern(ohne.take(pos) + e + ohne.drop(pos))
+        // Läuft die Liste: neuen Artikel gleich mit vorbereiten
+        if (aktuell != null) vorbereiten(App.ctx)
+    }
+
+    fun entfernen(url: String) = speichern(liste.filter { it.url != url })
+
+    /** Schon vorhandene Zusammenfassung übernehmen (z. B. aus der Artikelansicht) – spart eine Anfrage. */
+    fun zfSetzen(url: String, zf: String) {
+        if (zf.isNotBlank() && enthaelt(url)) aendern(url) { it.copy(zf = zf) }
+    }
+    fun leeren() = speichern(if (aktuell != null) liste.filter { it.url == aktuell } else emptyList())
+    fun gehoerteEntfernen() = speichern(liste.filter { it.url !in gehoert || it.url == aktuell })
+
+    fun verschieben(von: Int, nach: Int) {
+        if (von !in liste.indices || nach !in liste.indices || von == nach) return
+        val l = liste.toMutableList()
+        val e = l.removeAt(von)
+        l.add(nach, e)
+        speichern(l)
+    }
+
+    private fun aendern(url: String, f: (HoerEintrag) -> HoerEintrag) = speichern(liste.map { if (it.url == url) f(it) else it })
+
+    /** „2/7“ für den Player – nur solange die Liste spielt */
+    fun position(): Pair<Int, Int>? {
+        val a = aktuell ?: return null
+        if (Sprecher.textId != a && laedt != a) return null
+        val i = liste.indexOfFirst { it.url == a }
+        return if (i < 0) null else (i + 1) to liste.size
+    }
+
+    fun aktiv() = aktuell != null
+
+    /** Ein anderer Text wird vorgelesen → Liste pausiert. */
+    fun verlassen() {
+        aktuell = null
+    }
+
+    private fun ansage(e: HoerEintrag) = "Nächster Artikel: ${e.titel.trim().trimEnd('.')}" +
+        (if (e.quelle.isNotBlank()) " – ${e.quelle}" else "") + ".\n\n"
+
+    private fun text(e: HoerEintrag, mitAnsage: Boolean) = (if (mitAnsage) ansage(e) else "") + e.zf
+
+    /** Eintrag abspielen (vorher ggf. zusammenfassen). */
+    fun abspielen(ctx: Context, url: String, mitAnsage: Boolean = false) {
+        val c = ctx.applicationContext
+        val e = liste.firstOrNull { it.url == url } ?: return
+        aktuell = url
+        if (e.zf.isNotBlank()) {
+            starten(c, e, mitAnsage)
+            vorbereiten(c)
+            return
+        }
+        laedt = url
+        if (!mitAnsage) Toast.makeText(c, "🎧 Wird vorbereitet …", Toast.LENGTH_SHORT).show()
+        bereich.launch {
+            try {
+                val zf = zusammenfassen(c, e)
+                aendern(url) { it.copy(zf = zf) }
+                if (aktuell == url) liste.firstOrNull { it.url == url }?.let { starten(c, it, mitAnsage) }
+            } catch (ex: Exception) {
+                Toast.makeText(c, "„${e.titel.take(40)}“ übersprungen: " + fehlerText(ex), Toast.LENGTH_LONG).show()
+                if (aktuell == url) {
+                    gehoert += url
+                    naechsterNach(url)?.let { abspielen(c, it.url, mitAnsage = true) } ?: run { aktuell = null }
+                }
+            } finally {
+                if (laedt == url) laedt = null
+            }
+            vorbereiten(c)
+        }
+    }
+
+    private fun starten(c: Context, e: HoerEintrag, mitAnsage: Boolean) {
+        Sprecher.ausListe = true
+        Sprecher.vorlesen(c, e.url, e.titel, text(e, mitAnsage), bildUrl = e.bild)
+    }
+
+    private suspend fun zusammenfassen(c: Context, e: HoerEintrag): String {
+        val a = ArtikelLeser.lade(e.url)
+        return Ai.artikel(c, a, Einst.artikelProfil(), Einst.laenge).text
+    }
+
+    /** Die nächsten zwei vorbereiten: Zusammenfassung und (bei KI-Stimme) der erste Ton-Abschnitt. */
+    fun vorbereiten(ctx: Context) {
+        val c = ctx.applicationContext
+        if (vorbereiter?.isActive == true) return
+        vorbereiter = bereich.launch {
+            val start = liste.indexOfFirst { it.url == aktuell }
+            val naechste = liste.drop(start + 1).filter { it.url !in gehoert }.take(2)
+            for (e in naechste) {
+                try {
+                    var x = e
+                    if (x.zf.isBlank()) {
+                        val zf = zusammenfassen(c, x)
+                        aendern(x.url) { it.copy(zf = zf) }
+                        x = x.copy(zf = zf)
+                    }
+                    Sprecher.tonVorbereiten(c, text(x, mitAnsage = true))
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun naechsterNach(url: String): HoerEintrag? {
+        val i = liste.indexOfFirst { it.url == url }
+        return liste.drop(i + 1).firstOrNull { it.url !in gehoert }
+    }
+
+    /** ⏭ im Player/der Benachrichtigung: nächster Artikel */
+    fun naechster(ctx: Context) {
+        val a = aktuell ?: return
+        gehoert += a
+        val n = naechsterNach(a)
+        if (n != null) abspielen(ctx, n.url, mitAnsage = true) else Toast.makeText(ctx, "Ende der Hörliste", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Ein Artikel ist zu Ende vorgelesen (vom Sprecher). */
+    fun ende(ctx: Context) {
+        val a = aktuell ?: return
+        if (Sprecher.textId != a) return
+        val c = ctx.applicationContext
+        gehoert += a
+        val weiter = naechsterNach(a)
+        try {
+            Db.get(c).gelesen(a)
+        } catch (_: Exception) {
+        }
+        if (Einst.hoerWeg) entfernen(a)
+        if (Schlaf.modus == "artikel") {
+            Schlaf.aus()
+            aktuell = null
+            return
+        }
+        if (weiter != null) {
+            abspielen(c, weiter.url, mitAnsage = true)
+            return
+        }
+        if (Schlaf.modus == "liste") {
+            Schlaf.aus()
+            aktuell = null
+            return
+        }
+        danach(c)
+    }
+
+    /** Liste leer: je nach Wahl mit Gemerkt oder dem Feed weitermachen. */
+    private fun danach(c: Context) {
+        val db = Db.get(c)
+        val neu: HoerEintrag? = when (Einst.hoerDanach) {
+            "gemerkt" -> db.merkliste().firstOrNull { it.url.startsWith("http") && it.url !in gehoert && !enthaelt(it.url) }
+                ?.let { HoerEintrag(it.url, it.titel, it.quelle, it.bild) }
+            "feed" -> try {
+                Feeds.liste(c).firstOrNull { !it.gelesen && !it.istGoogle && !it.video && it.link !in gehoert && !enthaelt(it.link) }
+                    ?.let { HoerEintrag(it.link, it.titel, it.anzeige, it.bild) }
+            } catch (_: Exception) {
+                null
+            }
+            else -> null
+        }
+        if (neu == null) {
+            aktuell = null
+            return
+        }
+        dazu(neu.url, neu.titel, neu.quelle, neu.bild)
+        abspielen(c, neu.url, mitAnsage = true)
+    }
+}
+
+/** 🌙 Schlaf-Timer: nach Minuten, am Ende des Artikels oder der Hörliste. */
+object Schlaf {
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    var modus by mutableStateOf("")
+    var bis by mutableLongStateOf(0L)
+    private var job: Job? = null
+
+    fun setzen(ctx: Context, m: String) {
+        job?.cancel()
+        modus = m
+        bis = 0L
+        val min = m.toIntOrNull() ?: return
+        bis = System.currentTimeMillis() + min * 60_000L
+        val c = ctx.applicationContext
+        job = bereich.launch {
+            delay(min * 60_000L)
+            Sprecher.ausklingen(c)
+            Hoerliste.verlassen()
+            modus = ""
+            bis = 0L
+        }
+    }
+
+    fun aus() {
+        job?.cancel()
+        modus = ""
+        bis = 0L
+    }
+
+    fun text(): String = when {
+        modus == "artikel" -> "🌙 Ende Artikel"
+        modus == "liste" -> "🌙 Ende Liste"
+        bis > 0 -> "🌙 " + ((bis - System.currentTimeMillis()) / 60_000L + 1).coerceAtLeast(1) + " Min"
+        else -> "🌙 Schlaf-Timer"
+    }
+}
+
+/** 🎧 auf Karten: antippen = in die Hörliste (nochmal = raus), lange drücken = als Nächstes hören. */
+@Composable
+fun HoerKnopf(url: String, titel: String, quelle: String, bild: String, farbe: Color = Color.Unspecified) {
+    val ctx = LocalContext.current
+    if (!url.startsWith("http") && !url.startsWith("scan:")) return
+    val drin = Hoerliste.enthaelt(url)
+    Box(
+        Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .combinedClickable(
+                onClick = {
+                    if (drin) {
+                        Hoerliste.entfernen(url)
+                        Toast.makeText(ctx, "Aus der Hörliste entfernt", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Hoerliste.dazu(url, titel, quelle, bild)
+                        Toast.makeText(ctx, "🎧 Zur Hörliste (${Hoerliste.liste.size}) – lange drücken = als Nächstes", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onLongClick = {
+                    Hoerliste.dazu(url, titel, quelle, bild, alsNaechstes = true)
+                    Toast.makeText(ctx, "🎧 Als Nächstes in der Hörliste", Toast.LENGTH_SHORT).show()
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(if (drin) "🎧✓" else "🎧", fontSize = if (drin) 13.sp else 17.sp, color = farbe)
+    }
+}
+
+/**
+ * Die Hörliste als Liste: antippen = abspielen, am Griff ☰ ziehen = Reihenfolge, wischen = entfernen.
+ * [dunkel] = im Player (weiße Schrift).
+ */
+@Composable
+fun HoerlisteListe(dunkel: Boolean, oeffneArtikel: ((String) -> Unit)? = null) {
+    val ctx = LocalContext.current
+    val l = Hoerliste.liste
+    val schrift = if (dunkel) Color.White else MaterialTheme.colorScheme.onSurface
+    val leise = schrift.copy(alpha = 0.65f)
+    val akzent = MaterialTheme.colorScheme.primary
+    if (l.isEmpty()) {
+        Text(
+            "Noch leer – tippe auf einer Karte auf 🎧, dann wird der Artikel hier nacheinander vorgelesen.",
+            style = MaterialTheme.typography.bodySmall, color = leise, modifier = Modifier.padding(8.dp)
+        )
+    }
+    var zieht by remember { mutableStateOf<String?>(null) }
+    var versatz by remember { mutableFloatStateOf(0f) }
+    var zeilenHoehe by remember { mutableIntStateOf(1) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        l.forEachIndexed { i, e ->
+            key(e.url) {
+                val laeuft = Hoerliste.aktuell == e.url
+                WischWeg(onWeg = { Hoerliste.entfernen(e.url) }, text = "Aus der Hörliste") {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { zeilenHoehe = it.height.coerceAtLeast(1) }
+                            .graphicsLayer { translationY = if (zieht == e.url) versatz else 0f }
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (laeuft) akzent.copy(alpha = 0.25f) else if (dunkel) Color.White.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                            .combinedClickable(
+                                onClick = { Hoerliste.abspielen(ctx, e.url) },
+                                onLongClick = { oeffneArtikel?.invoke(e.url) }
+                            )
+                            .padding(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("${i + 1}", style = MaterialTheme.typography.labelMedium, color = leise, modifier = Modifier.padding(horizontal = 4.dp))
+                        if (e.bild.startsWith("http")) {
+                            AsyncImage(
+                                model = e.bild, contentDescription = null,
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp))
+                            )
+                        }
+                        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                            Text(
+                                (if (laeuft) "▶ " else "") + e.titel, style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (laeuft) FontWeight.Bold else FontWeight.Normal,
+                                color = schrift, maxLines = 2, overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                e.quelle + when {
+                                    Hoerliste.laedt == e.url -> " · ⏳ wird vorbereitet"
+                                    e.zf.isNotBlank() -> " · ✓ bereit"
+                                    else -> ""
+                                },
+                                style = MaterialTheme.typography.labelSmall, color = leise, maxLines = 1
+                            )
+                        }
+                        // Griff: ziehen = verschieben
+                        Text(
+                            "☰", fontSize = 20.sp, color = leise,
+                            modifier = Modifier
+                                .padding(horizontal = 6.dp)
+                                .pointerInput(e.url) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = { zieht = e.url; versatz = 0f },
+                                        onDragEnd = { zieht = null; versatz = 0f },
+                                        onDragCancel = { zieht = null; versatz = 0f }
+                                    ) { c, d ->
+                                        c.consume()
+                                        versatz += d
+                                        val pos = Hoerliste.liste.indexOfFirst { it.url == e.url }
+                                        if (versatz > zeilenHoehe * 0.6f && pos < Hoerliste.liste.lastIndex) {
+                                            Hoerliste.verschieben(pos, pos + 1)
+                                            versatz -= zeilenHoehe
+                                        } else if (versatz < -zeilenHoehe * 0.6f && pos > 0) {
+                                            Hoerliste.verschieben(pos, pos - 1)
+                                            versatz += zeilenHoehe
+                                        }
+                                    }
+                                }
+                        )
+                    }
+                }
+            }
+        }
+        if (l.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { Hoerliste.gehoerteEntfernen() }) { Text("Gehörte entfernen", color = akzent) }
+                TextButton(onClick = { Hoerliste.leeren() }) { Text("Liste leeren", color = akzent) }
+            }
+        }
+        // Wenn die Liste leer ist: wie weiter?
+        Text("Danach weiter mit:", style = MaterialTheme.typography.labelMedium, color = leise)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("aus" to "Aus", "gemerkt" to "♡ Gemerkt", "feed" to "📰 Feed").forEach { (k, n) ->
+                val an = Einst.hoerDanach == k
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (an) akzent else if (dunkel) Color.White.copy(alpha = 0.1f) else MaterialTheme.colorScheme.surfaceVariant)
+                        .combinedClickable(onClick = { Einst.hoerDanach = k })
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(n, style = MaterialTheme.typography.labelMedium, color = if (an) MaterialTheme.colorScheme.onPrimary else schrift)
+                }
+            }
+        }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/KiStimme.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/KiStimme.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -10573,7 +11060,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                         when (tab) {
                             "news" -> NewsScreen(oeffne, zeigeArtikel, newsState)
                             "gemerkt" -> GemerktScreen(oeffne, zeigeArtikel, gemerktState)
-                            "verlauf" -> VerlaufScreen(oeffne, verlaufState)
+                            "verlauf" -> VerlaufScreen(oeffne, verlaufState, zeigeArtikel)
                             "scans" -> ScansScreen(oeffne, zeigeScan, scansState, zeigeSammlung)
                             else -> StartScreen(schnell, schnellErledigt, oeffne, chatsState)
                         }
@@ -10646,7 +11133,8 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
             } else {
                 VorleseLeiste(
                     Modifier,
-                    oeffneVideo = if (seite != "video" && Sprecher.modus == Modus.VIDEO) oeffneVideo else null
+                    oeffneVideo = if (seite != "video" && Sprecher.modus == Modus.VIDEO) oeffneVideo else null,
+                    oeffneArtikel = zeigeArtikel
                 )
             }
         }
@@ -14642,6 +15130,8 @@ object Sprecher {
                                 audioAus()
                                 sitzungAktualisieren()
                                 app?.let { VorleseService.aktualisieren(it) }
+                                // Hörliste: nächster Artikel
+                                app?.let { Hoerliste.ende(it) }
                             }
                             spaeterAufraeumen()
                         }
@@ -14698,9 +15188,16 @@ object Sprecher {
     private var naechsteSprache: String? = null
 
     /** Markdown vorlesen – lässt „Auf einen Blick“ auf Wunsch aus (Hervorhebung bleibt passend). */
+    /** Hörliste startet den nächsten Artikel (Player bleibt dann, wie er ist) */
+    var ausListe = false
+    /** 📑 Abschnitte des Textes: Überschrift → Satznummer */
+    var kapitel by mutableStateOf<List<Pair<String, Int>>>(emptyList())
+    private var naechsteKapitel: List<Pair<String, Int>> = emptyList()
+
     fun vorlesen(ctx: Context, id: String, titel: String, markdown: String, bildUrl: String = "", sprache: String? = null) {
         naechsteSprache = sprache
         val bl = Md.bloecke(markdown)
+        naechsteKapitel = bl.filter { it.typ == "h" }.map { it.text.text.trim() to it.start }.filter { it.first.isNotBlank() }
         val ab = if (Einst.blickUeberspringen) Md.nachBlick(bl) else 0
         start(ctx, id, titel, Md.klartext(bl), bildUrl, abOffset = ab)
     }
@@ -14709,6 +15206,12 @@ object Sprecher {
         ctx: Context, id: String, titel: String, klartext: String, bildUrl: String = "",
         abschnitte: List<Int> = emptyList(), abOffset: Int = 0
     ) {
+        // Neu angetippt (nicht aus der Hörliste): Player startet eingeklappt, Hörliste pausiert
+        if (!ausListe) {
+            Einst.spielerGross = false
+            Hoerliste.verlassen()
+        }
+        ausListe = false
         // ▶ Vorlesen beginnt immer von vorn – auch derselbe Text (fortsetzen geht über weiter())
         run {
             allesStoppen()
@@ -14719,6 +15222,8 @@ object Sprecher {
             this.titel = titel
             klar = klartext
             saetze = teile(klartext)
+            kapitel = naechsteKapitel.map { (t, off) -> t to saetze.indexOfFirst { off <= it.last }.coerceAtLeast(0) }.distinctBy { it.second }
+            naechsteKapitel = emptyList()
             abschnittSaetze = abschnitte.map { off -> saetze.indexOfFirst { off <= it.last }.let { if (it < 0) saetze.lastIndex else it } }
                 .filter { it >= 0 }.distinct().sorted()
             index = if (abOffset > 0) saetze.indexOfFirst { abOffset <= it.last }.coerceAtLeast(0) else 0
@@ -14907,6 +15412,7 @@ object Sprecher {
             sitzungAktualisieren()
             VorleseService.aktualisieren(c)
             spaeterAufraeumen()
+            Hoerliste.ende(c)
         }
     }
 
@@ -15245,6 +15751,46 @@ object Sprecher {
     }
 
     /** Zu einem Satz springen (Fortschrittsbalken in der Android-Leiste). */
+    /** 🔈/🤖 Handy-Stimme ↔ KI-Stimme umschalten – liest an derselben Stelle weiter. */
+    fun stimmeWechseln(ctx: Context) {
+        if (Einst.kiStimme.isNotEmpty()) {
+            Einst.kiStimmeGemerkt = Einst.kiStimme
+            Einst.kiStimme = ""
+        } else if (Einst.kiStimmeGemerkt.isNotEmpty()) {
+            Einst.kiStimme = Einst.kiStimmeGemerkt
+        }
+        if (saetze.isEmpty() || modus == Modus.VIDEO) return
+        val i = index
+        val war = spricht
+        allesStoppen()
+        modus = if (KiStimme.aktiv()) Modus.KI else Modus.GERAET
+        bloecke = if (modus == Modus.KI) KiStimme.bloecke(saetze) else emptyList()
+        ersatz = false
+        kiAusfall = false
+        hinweis = null
+        index = i
+        if (war) abspielen(ctx, i) else sitzungAktualisieren()
+    }
+
+    /** Hörliste: ersten Ton-Abschnitt des nächsten Artikels schon erzeugen (KI-Stimme) – kein Warten beim Wechsel. */
+    fun tonVorbereiten(ctx: Context, markdown: String) {
+        if (!KiStimme.aktiv()) return
+        val c = ctx.applicationContext
+        bereich.launch(Dispatchers.IO) {
+            try {
+                val bl = Md.bloecke(markdown)
+                val ab = if (Einst.blickUeberspringen) Md.nachBlick(bl) else 0
+                val kl = Md.klartext(bl)
+                val s = teile(kl)
+                if (s.isEmpty()) return@launch
+                val startSatz = if (ab > 0) s.indexOfFirst { ab <= it.last }.coerceAtLeast(0) else 0
+                val blk = KiStimme.bloecke(s).firstOrNull { startSatz in it } ?: return@launch
+                KiStimme.datei(c, kl.substring(s[blk.first].first, s[blk.last].last + 1))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun springeZuSatz(ctx: Context, i: Int) {
         if (saetze.isEmpty()) return
         val war = spricht
@@ -15429,7 +15975,9 @@ object Sprecher {
         s.setCallback(object : MediaSessionCompat.Callback() {
             override fun onPlay() = weiter(c)
             override fun onPause() = pause()
-            override fun onSkipToNext() = vor(c)
+            override fun onSkipToNext() {
+                if (Hoerliste.aktiv()) Hoerliste.naechster(c) else vor(c)
+            }
             override fun onSkipToPrevious() = zurueck(c)
             override fun onFastForward() = vor(c)
             override fun onRewind() = zurueck(c)
@@ -15498,7 +16046,7 @@ object Sprecher {
         val meta = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, titel.ifBlank { if (video) "Video" else "Zusammenfassung" })
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, untertitel)
-            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, "AI Snip")
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, Hoerliste.position()?.let { (nr, n) -> "AI Snip · Hörliste $nr/$n" } ?: "AI Snip")
         if (gesamtMs > 0) meta.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, gesamtMs)
         (bild?.let { abgedunkelt(it) } ?: ersatzBild())?.let { meta.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) }
         s.setMetadata(meta.build())
@@ -16649,6 +17197,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.layout.heightIn
 
 val AKZENTE = listOf(
     0xFF6750A4, 0xFF1E88E5, 0xFF00897B, 0xFF43A047, 0xFFF4511E, 0xFFE53935, 0xFFD81B60, 0xFF546E7A
@@ -17212,8 +17761,10 @@ fun Modifier.wischenErkennen(): Modifier = pointerInput(Unit) {
 
 /** Dunkle Steuerleiste, unten angeheftet: Satz zurück/vor, Pause/Weiter, Position, Tempo, Zur Stelle, Beenden. */
 @Composable
-fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = null) {
+fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = null, oeffneArtikel: ((String) -> Unit)? = null) {
     val ctx = LocalContext.current
+    var reiter by remember { mutableStateOf("jetzt") }
+    val liste = Hoerliste.position()
     val n = Sprecher.saetze.size
     val video = Sprecher.modus == Modus.VIDEO
     val akzent = MaterialTheme.colorScheme.primary
@@ -17271,6 +17822,7 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     (if (video) "🎬 " else if (Sprecher.modus == Modus.KI) "🎙 " else "🔊 ") +
+                        (liste?.let { (nr, n) -> "🎧 $nr/$n · " } ?: "") +
                         Sprecher.titel.ifBlank { if (video) "Video" else "Zusammenfassung" },
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -17291,6 +17843,13 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
                 }
                 if (video && oeffneVideo != null) {
                     TextButton(onClick = oeffneVideo) { Text("Bild", color = akzent) }
+                }
+                // Mini-Leiste: ⏭ nächster Artikel der Hörliste
+                if (!gross && liste != null) {
+                    Box(
+                        Modifier.size(32.dp).clip(CircleShape).clickable { Hoerliste.naechster(ctx) },
+                        contentAlignment = Alignment.Center
+                    ) { Text("⏭", color = Color.White, fontSize = 16.sp) }
                 }
                 // Mini-Leiste: kleiner Abspielknopf direkt in der Zeile
                 if (!gross) {
@@ -17328,6 +17887,17 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 2.dp)
                         )
                     }
+                    if (!video) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+                            SpielerChip("▶ Jetzt", reiter == "jetzt") { reiter = "jetzt" }
+                            SpielerChip("🎧 Hörliste (${Hoerliste.liste.size})", reiter == "liste") { reiter = "liste" }
+                        }
+                    }
+                    if (!video && reiter == "liste") {
+                        Box(Modifier.heightIn(max = 330.dp).verticalScroll(rememberScrollState()).padding(bottom = 6.dp)) {
+                            HoerlisteListe(dunkel = true, oeffneArtikel = oeffneArtikel)
+                        }
+                    } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { Sprecher.zurueck(ctx) }) {
                             Text(if (video) "⏪ 10" else "⏮", fontSize = if (video) 16.sp else 22.sp, color = Color.White)
@@ -17355,7 +17925,8 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
                             },
                             style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f)
                         )
-                        TextButton(onClick = { Sprecher.tempoSetzen(ctx, Sprecher.naechstesTempo()) }) {
+                        // Video: Tempo weiterschalten (Vorlesen: Tempo-Chips darunter)
+                        if (video) TextButton(onClick = { Sprecher.tempoSetzen(ctx, Sprecher.naechstesTempo()) }) {
                             Text(tempoText(Einst.tempo), color = Color.White)
                         }
                     }
@@ -17403,6 +17974,8 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
                             colors = farben,
                             modifier = Modifier.height(28.dp)
                         )
+                    }
+                    if (!video) SpielerExtras(oeffneArtikel)
                     }
                 }
             }
@@ -17678,7 +18251,8 @@ private fun GoldSprung(sichtbar: Boolean, zahl: Int, nachOben: Boolean, onKlick:
             puls.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.4f))
         }
         val goldFarbe = Color(0xFFFFC107)
-        Box(contentAlignment = Alignment.Center) {
+        // 20 % durchsichtiger – verdeckt weniger vom Inhalt darunter
+        Box(Modifier.graphicsLayer { alpha = 0.8f }, contentAlignment = Alignment.Center) {
             // weiches Leuchten dahinter
             Box(
                 Modifier
@@ -17931,6 +18505,109 @@ fun FortgeschrittenBereich(enthaelt: List<String> = emptyList(), inhalt: @Compos
         KlappPfeil(offen, MaterialTheme.colorScheme.primary)
     }
     Aufklappen(offen, abstand = 12.dp) { inhalt() }
+}
+
+/** Kleiner Chip im dunklen Player. */
+@Composable
+fun SpielerChip(text: String, an: Boolean, onClick: () -> Unit) {
+    val akzent = MaterialTheme.colorScheme.primary
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (an) akzent else Color.White.copy(alpha = 0.1f))
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = if (an) MaterialTheme.colorScheme.onPrimary else Color.White
+        )
+    }
+}
+
+/** Aufgeklappter Player, Reiter „Jetzt“: 📑 Inhalt, Tempo, Schlaf-Timer, Stimme, ♡ ⤴ ↗. */
+@Composable
+fun SpielerExtras(oeffneArtikel: ((String) -> Unit)?) {
+    val ctx = LocalContext.current
+    val id = Sprecher.textId ?: return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
+        // 📑 Inhalt: Abschnitte antippen = dorthin springen
+        val kap = Sprecher.kapitel
+        if (kap.size >= 2) {
+            val jetzt = kap.indexOfLast { it.second <= Sprecher.index }
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("📑", fontSize = 16.sp)
+                kap.forEachIndexed { i, (titel, satz) ->
+                    SpielerChip(titel.take(28), i == jetzt) { Sprecher.springeZuSatz(ctx, satz) }
+                }
+            }
+        }
+        // Tempo
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("⏱", fontSize = 15.sp)
+            listOf(0.75f, 1f, 1.25f, 1.5f, 2f).forEach { t ->
+                SpielerChip(tempoText(t), kotlin.math.abs(Einst.tempo - t) < 0.05f) { Sprecher.tempoSetzen(ctx, t) }
+            }
+        }
+        // Schlaf-Timer, Stimme, Hörliste ⏭
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box {
+                var menue by remember { mutableStateOf(false) }
+                var tick by remember { mutableStateOf(0) }
+                LaunchedEffect(Schlaf.bis) {
+                    while (Schlaf.bis > 0) {
+                        kotlinx.coroutines.delay(20_000)
+                        tick++
+                    }
+                }
+                SpielerChip(Schlaf.text() + if (tick < 0) "" else "", Schlaf.modus.isNotEmpty()) { menue = true }
+                androidx.compose.material3.DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+                    listOf("5" to "In 5 Minuten", "15" to "In 15 Minuten", "30" to "In 30 Minuten", "artikel" to "Am Ende des Artikels")
+                        .plus(if (Hoerliste.aktiv()) listOf("liste" to "Am Ende der Hörliste") else emptyList())
+                        .forEach { (k, n) ->
+                            androidx.compose.material3.DropdownMenuItem(text = { Text("🌙 $n") }, onClick = {
+                                menue = false
+                                Schlaf.setzen(ctx, k)
+                            })
+                        }
+                    if (Schlaf.modus.isNotEmpty()) androidx.compose.material3.DropdownMenuItem(text = { Text("Aus") }, onClick = {
+                        menue = false
+                        Schlaf.aus()
+                    })
+                }
+            }
+            if (Einst.kiStimme.isNotEmpty() || Einst.kiStimmeGemerkt.isNotEmpty()) {
+                SpielerChip(if (Einst.kiStimme.isNotEmpty()) "🤖 KI-Stimme" else "🔈 Handy-Stimme", false) { Sprecher.stimmeWechseln(ctx) }
+            }
+            if (Hoerliste.aktiv()) SpielerChip("⏭ Nächster Artikel", false) { Hoerliste.naechster(ctx) }
+        }
+        // Schnellaktionen für den laufenden Artikel
+        val artikel = id.startsWith("http") || id.startsWith("scan:")
+        if (artikel) {
+            var gemerkt by remember(id) { mutableStateOf(Db.get(ctx).istGemerkt(id)) }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SpielerChip(if (gemerkt) "❤ Gemerkt" else "♡ Merken", gemerkt) {
+                    val db = Db.get(ctx)
+                    if (gemerkt) db.entferneMerk(id) else db.merke(id, Sprecher.titel, ArtikelLeser.host(id), "")
+                    gemerkt = !gemerkt
+                }
+                SpielerChip("⤴ Teilen", false) { teilen(ctx, Sprecher.titel + if (id.startsWith("http")) "\n" + id else "") }
+                if (oeffneArtikel != null) SpielerChip("↗ Zum Artikel", false) {
+                    Einst.spielerGross = false
+                    oeffneArtikel(id)
+                }
+            }
+        }
+    }
 }
 AISNIP_EOF
 
@@ -19573,6 +20250,18 @@ fun ArtikelAnsicht(
                     val e = ergebnis
                     teilen(ctx, (e?.text?.let { Md.whatsapp(it) + "\n\n" } ?: "") + a.titel + (if (a.url.startsWith("http")) "\n" + a.url else ""))
                 }))
+                if (a.url.startsWith("http") || istScan) {
+                    val drin = Hoerliste.enthaelt(a.url)
+                    add(Aktion(if (drin) "🎧✓" else "🎧", "Hörliste", tun = {
+                        if (drin) Hoerliste.entfernen(a.url) else {
+                            Hoerliste.dazu(a.url, a.titel, a.quelle, a.bild)
+                            ergebnis?.let { Hoerliste.zfSetzen(a.url, it.text) }
+                        }
+                        android.widget.Toast.makeText(
+                            ctx, if (drin) "Aus der Hörliste entfernt" else "🎧 Zur Hörliste (${Hoerliste.liste.size})", android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }))
+                }
                 if (!imFenster && !istScan && a.url.startsWith("http")) add(Aktion("🌐", "Original", tun = { oeffneUrl(ctx, a.url) }))
             }
             AktionsReihe(aktionen)
@@ -21936,7 +22625,9 @@ val HILFE = listOf(
     ),
     "Vorlesen" to listOf(
         "„🔊 Vorlesen“ nutzt die Sprachausgabe deines Handys – kostenlos. Der gelesene Satz ist farbig markiert, der Text scrollt mit.",
-        "Die dunkle Vorlese-Leiste ist unten angeheftet – normal als schmale Mini-Leiste (Titel, ⏸, ✕, dünner Fortschrittsstrich). Nach oben wischen oder den Titel antippen klappt sie auf: ⏮ / ⏭ = Satz zurück/vor, ⏸ / ▶ = Pause/Weiter, Schieberegler = beliebige Stelle, Tempo 0,75× bis 2×. Nach unten wischen = wieder schmal. Die Wahl wird gemerkt.",
+        "Die dunkle Vorlese-Leiste ist unten angeheftet – normal als schmale Mini-Leiste (Titel, ⏸, ✕, dünner Fortschrittsstrich). Nach oben wischen oder den Titel antippen klappt sie auf: ⏮ / ⏭ = Satz zurück/vor, ⏸ / ▶ = Pause/Weiter, Schieberegler = beliebige Stelle, Tempo 0,75× bis 2×. Nach unten wischen = wieder schmal. Jedes neue Vorlesen startet als Mini-Leiste.",
+        "Aufgeklappt, Reiter „▶ Jetzt“: 📑 Abschnitte zum Antippen, Tempo-Chips, 🌙 Schlaf-Timer (5/15/30 Min, Ende des Artikels oder der Hörliste), 🔈/🤖 Stimme umschalten, ♡ Merken, ⤴ Teilen, ↗ Zum Artikel.",
+        "🎧 Hörliste: auf Karten (Feed, Gemerkt, Verlauf, Artikel) 🎧 antippen = in die Liste, lange drücken = als Nächstes. Abspielen im Player (Reiter „🎧 Hörliste“) oder unter Gemerkt → 🎧 Hörliste. Die nächsten zwei Artikel werden vorbereitet, dazwischen eine kurze Ansage; ⏭ = nächster Artikel. Ist die Liste leer, geht es auf Wunsch mit Gemerkt oder dem Feed weiter.",
         "Beim Scannen ist die Leiste ausgeblendet, das Vorlesen läuft weiter: oben „🔊 ⏸“ antippen = Pause/Weiter, lange drücken = Leiste zurückholen.",
         "Scrollst du selbst oder ziehst den Regler, pausiert das Mitscrollen. „↧ Zur Stelle“ springt zurück zum gelesenen Satz.",
         "Ein Tipp auf einen Satz im Text liest ab dort vor.",
@@ -22420,6 +23111,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.material3.FilterChip
 
 fun fehlerText(e: Exception): String =
     if (e is AiFehler) {
@@ -22590,6 +23282,8 @@ fun FeedKarte(
                     modifier = Modifier.weight(1f)
                 )
             }
+            // 🎧 Zur Hörliste (lange drücken = als Nächstes)
+            HoerKnopf(echt.ifBlank { if (a.istGoogle) "" else a.link }, a.titel, a.anzeige, bildUrl)
             IconButton(
                 onClick = {
                     if (gemerkt) {
@@ -22759,10 +23453,19 @@ fun NewsScreen(
         }
         NewsMerker.oben = artikel.firstOrNull()?.link
     }
-    // Selbst hochgescrollt: was sichtbar war, gilt als gesehen; „NEU“ blendet danach aus
+    // Selbst hochgescrollt: was sichtbar war, gilt als gesehen; „NEU“ blendet danach aus.
+    // Ganz oben = alles gesehen; Artikel, die gar nicht (mehr) in der Liste stehen (gefiltert, gebündelt), zählen nicht mit.
+    val vorhanden = androidx.compose.runtime.rememberUpdatedState(artikel.map { it.link }.toSet())
     LaunchedEffect(gridState) {
-        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet() }.collect { sichtbar ->
-            if (FeedNeu.ungesehen.isNotEmpty()) FeedNeu.ungesehen = FeedNeu.ungesehen - sichtbar
+        snapshotFlow {
+            Triple(
+                gridState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet(),
+                gridState.firstVisibleItemIndex == 0,
+                vorhanden.value
+            )
+        }.collect { (sichtbar, oben, da) ->
+            if (FeedNeu.ungesehen.isEmpty()) return@collect
+            FeedNeu.ungesehen = if (oben) emptySet() else FeedNeu.ungesehen.filter { it in da }.toSet() - sichtbar
         }
     }
     LaunchedEffect(FeedNeu.ungesehen.isEmpty(), FeedNeu.markiert) {
@@ -23238,6 +23941,7 @@ fun GemerktScreen(
     val liste = remember(rev) { db.merkliste() }
     val pakete = remember(rev) { db.pakete() }
     val offenePakete = remember { mutableStateMapOf<Long, Boolean>() }
+    var reiter by remember { mutableStateOf("gemerkt") }
 
     TabGeruest(
         titel = "Gemerkt", oeffneEinst = { oeffne("einstellungen") }, leisteZeigen = ganzOben(listState),
@@ -23249,6 +23953,27 @@ fun GemerktScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp + LocalLeisteFrei.current, bottom = untenFrei()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // ♡ Gemerkt | 🎧 Hörliste
+            item(key = "reiter") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = reiter == "gemerkt", onClick = { reiter = "gemerkt" }, label = { Text("♡ Gemerkt (${liste.size})") })
+                    FilterChip(selected = reiter == "hoer", onClick = { reiter = "hoer" }, label = { Text("🎧 Hörliste (${Hoerliste.liste.size})") })
+                }
+            }
+            if (reiter == "hoer") {
+                item(key = "hoerliste") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (Hoerliste.liste.isNotEmpty()) {
+                            androidx.compose.material3.Button(
+                                onClick = { Hoerliste.abspielen(ctx, Hoerliste.liste.first().url) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("▶ Hörliste abspielen") }
+                        }
+                        HoerlisteListe(dunkel = false, oeffneArtikel = zeigeArtikel)
+                        Text("Antippen = abspielen · lange drücken = Artikel öffnen · ☰ ziehen = Reihenfolge · wischen = entfernen", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            } else {
             item(key = "paketkopf") { PaketKopf(liste.size, pakete) { db.merklisteLeeren() } }
             val f = PaketBau.fehler
             if (f != null) item(key = "paketfehler") { FehlerKarte(f) { PaketBau.erstellen(ctx) } }
@@ -23275,6 +24000,7 @@ fun GemerktScreen(
                                         style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    HoerKnopf(m.url, m.titel, m.quelle, m.bild)
                                     // ❤ antippen = aus Gemerkt entfernen (wie im Feed)
                                     IconButton(onClick = { db.entferneMerk(m.url) }, modifier = Modifier.size(36.dp)) {
                                         Icon(Icons.Default.Favorite, contentDescription = "Aus Gemerkt entfernen", tint = Color(0xFFE53935), modifier = Modifier.size(20.dp))
@@ -23306,30 +24032,64 @@ fun GemerktScreen(
                     }
                 }
             }
+            }
         }
     }
 }
 // ======================= Verlauf =======================
 
 @Composable
-fun VerlaufScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberLazyListState()) {
+fun VerlaufScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberLazyListState(), zeigeArtikel: (String) -> Unit = {}) {
     ParallaxMelden(listState)
     val ctx = LocalContext.current
     val rev = Live.rev
     val db = Db.get(ctx)
-    val liste = remember(rev) { db.verlauf() }
+    val scope = rememberCoroutineScope()
+    val alle = remember(rev) { db.verlauf() }
     var offen by remember { mutableStateOf<VerlaufEintrag?>(null) }
     var karte by remember { mutableStateOf<VerlaufEintrag?>(null) }
     var leeren by remember { mutableStateOf(false) }
-    val fmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.GERMANY) }
+    var filter by remember { mutableStateOf("alle") }
+    /** Gewischte Einträge – 5 Sekunden „Rückgängig“, dann endgültig */
+    var weg by remember { mutableStateOf(setOf<Long>()) }
+    val hinweis = remember { androidx.compose.material3.SnackbarHostState() }
+
+    fun art(v: VerlaufEintrag) = when {
+        v.url.startsWith("scan:") -> "scan"
+        v.url.startsWith("http") && !v.titel.startsWith("Vergleich:") -> "artikel"
+        else -> "ueberblick"
+    }
+    val arten = remember(alle) { alle.map { art(it) }.distinct() }
+    val liste = alle.filter { it.id !in weg && (filter == "alle" || art(it) == filter) }
+
+    fun loeschen(v: VerlaufEintrag) {
+        weg = weg + v.id
+        scope.launch {
+            hinweis.currentSnackbarData?.dismiss()
+            val r = kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                hinweis.showSnackbar("„${v.titel.take(40)}“ gelöscht", actionLabel = "Rückgängig", duration = androidx.compose.material3.SnackbarDuration.Indefinite)
+            }
+            if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) weg = weg - v.id
+            else {
+                db.verlaufLoeschen(v.id)
+                weg = weg - v.id
+            }
+        }
+    }
+
+    val oeffnen: (VerlaufEintrag) -> Unit = { v ->
+        // Artikel und Scans: volle Artikelansicht (Zusammenfassung kommt kostenlos aus dem Verlauf), sonst die Übersicht
+        if (art(v) != "ueberblick") zeigeArtikel(v.url) else offen = v
+    }
 
     TabGeruest(
         titel = "Verlauf",
         leisteZeigen = ganzOben(listState),
         oeffneEinst = { oeffne("einstellungen") },
+        hinweis = hinweis,
         aktionen = {
             IconButton(onClick = { oeffne("suche") }) { Icon(Icons.Default.Search, contentDescription = "Suchen") }
-            if (liste.isNotEmpty()) {
+            if (alle.isNotEmpty()) {
                 IconButton(onClick = { leeren = true }) { Icon(Icons.Default.Delete, contentDescription = "Verlauf leeren") }
             }
         }
@@ -23340,21 +24100,22 @@ fun VerlaufScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberL
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp + LocalLeisteFrei.current, bottom = untenFrei()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (liste.isEmpty()) item {
-                Karte { Text("Hier erscheinen deine letzten 50 Artikel-Zusammenfassungen und Überblicke.") }
+            if (alle.isEmpty()) item(key = "leer") {
+                LeerHinweis("Noch kein Verlauf", "Hier erscheinen deine letzten Artikel-Zusammenfassungen und Überblicke.")
             }
-            items(liste, key = { it.id }) { v ->
-                Card(modifier = Modifier.fillMaxWidth().clickable { offen = v }) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(v.quelle, style = MaterialTheme.typography.labelSmall)
-                                DatumZeile(v.ts)
-                                Text(v.titel, style = titelStil())
-                            }
-                            VorleseKnopf(v.text, v.titel)
-                        }
-                        Text(v.text, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+            // Filter: nur Arten, die es gibt
+            if (arten.size > 1) item(key = "filter") {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    (listOf("alle" to "Alle") + listOf("artikel" to "📰 Artikel", "ueberblick" to "📋 Überblicke", "scan" to "📷 Scans").filter { it.first in arten })
+                        .forEach { (k, n) -> FilterChip(selected = filter == k, onClick = { filter = k }, label = { Text(n) }) }
+                }
+            }
+            liste.forEachIndexed { i, v ->
+                // Tagestrenner wie im Chat
+                if (i == 0 || !gleicherTag(liste[i - 1].ts, v.ts)) item(key = "tag_${v.id}") { TagChip(v.ts) }
+                item(key = v.id) {
+                    WischWeg(onWeg = { loeschen(v) }, text = "Aus dem Verlauf löschen", modifier = Modifier.animateItem()) {
+                        VerlaufKarte(v, art(v)) { oeffnen(v) }
                     }
                 }
             }
@@ -23474,6 +24235,54 @@ fun QuellenVergleich(a: FeedArtikel, zeigeArtikel: (String) -> Unit, schliessen:
         },
         dismissButton = { TextButton(onClick = schliessen) { Text("Schließen") } }
     )
+}
+
+/** Verlaufs-Karte wie im Feed: Bild, Quellen-Logo, Datum, Titel, 2 Zeilen „Auf einen Blick“, ▶ 🎧 ♡. */
+@Composable
+fun VerlaufKarte(v: VerlaufEintrag, art: String, oeffnen: () -> Unit) {
+    val ctx = LocalContext.current
+    val db = Db.get(ctx)
+    val http = v.url.startsWith("http")
+    val bild = remember(v.url) { if (http) db.bildZu(v.url) else "" }
+    val vorschau = remember(v.text) {
+        val b = Md.bloecke(v.text)
+        (b.firstOrNull { it.gruppe == "blick" && it.typ != "h" } ?: b.firstOrNull { it.typ != "h" })?.text?.text ?: ""
+    }
+    var gemerkt by remember(v.url) { mutableStateOf(http && db.istGemerkt(v.url)) }
+    Card(modifier = Modifier.fillMaxWidth().clickable { oeffnen() }) {
+        Column {
+            // Artikel: Titelbild (fehlt es, holt die Karte das Bild der Seite); Überblicke: schönes Ersatzbild
+            ArtikelBild(bild, if (http) v.url else "", v.titel, v.quelle, hoehe = 170.dp, nachladen = http, onKlick = oeffnen, ecken = 0.dp)
+            Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (http) QuellenLogo(v.url)
+                    Text(
+                        (if (art == "ueberblick") "📋 " else if (art == "scan") "📷 " else "  ") + v.quelle,
+                        style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    VorleseKnopf(v.text, v.titel, id = if (art != "ueberblick") v.url else textId(v.text), bildUrl = bild)
+                    if (art != "ueberblick") HoerKnopf(v.url, v.titel, v.quelle, bild)
+                    if (http) {
+                        IconButton(onClick = {
+                            if (gemerkt) db.entferneMerk(v.url) else db.merke(v.url, v.titel, v.quelle, bild.removeSuffix(BildBesser.KLEIN))
+                            gemerkt = !gemerkt
+                        }, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                if (gemerkt) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                contentDescription = if (gemerkt) "Gemerkt" else "Merken",
+                                tint = if (gemerkt) Color(0xFFE53935) else LocalContentColor.current,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+                DatumZeile(v.ts)
+                Text(v.titel, style = titelStil())
+                if (vorschau.isNotBlank()) Text(vorschau, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
 }
 AISNIP_EOF
 
