@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.14 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.15 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,14 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.15 – Schnell in WhatsApp & Co.
+
+- ↗ **Chat direkt öffnen:** Knopf im Chat-Kopf öffnet genau diesen Chat im Messenger – Einzelchats immer (über die Nummer), Gruppen solange die Benachrichtigung da ist.
+- 👈 **Nach links wischen = in WhatsApp öffnen** (nach rechts bleibt löschen).
+- ☰ **Lange drücken auf einen Chat:** In WhatsApp öffnen · Als gelesen · Chat ausschließen · Löschen.
+- 📱 **Echtes App-Symbol** im Messenger-Kopf – antippen öffnet die App.
+- 📣 **Andere Benachrichtigungen:** Meldung antippen öffnet genau sie (z. B. das Spiel in FotMob), ↗ öffnet die App.
+
 ## Neu in AI Snip 3.14 – Fotos, Videos & Sprachnachrichten im Chat
 
 - 📷 **Richtige Bilder am richtigen Platz:** Zuordnung über Uhrzeit und WhatsApp-Dateinummer, jede Datei nur einmal, gleiche Vorschauen werden nicht doppelt verwendet. Originale ersetzen die kleinen Vorschaubilder.
@@ -236,7 +244,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.14
+3.15
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -2308,16 +2316,22 @@ private fun AndereAppKarte(pkg: String, l: List<Msg>) {
                             style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
                     }
+                    // ↗ App öffnen
+                    IconButton(onClick = { appOeffnen(ctx, pkg) }) {
+                        Text("↗", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+                    }
                     KlappPfeil(offen, MaterialTheme.colorScheme.onSurface)
                 }
                 Aufklappen(offen, abstand = 8.dp, modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+                    Text("Meldung antippen = in $name öffnen", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     // Meldungen: neueste unten, einzeln nach rechts wischen = löschen
                     l.sortedBy { it.ts }.takeLast(40).forEach { m ->
                         androidx.compose.runtime.key(m.id) {
                             WischWeg(onWeg = { db.msgLoeschen(m.id) }, text = "Löschen") {
                                 Column(
                                     Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)).padding(10.dp)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                                        .clickable { meldungOeffnen(ctx, m) }.padding(10.dp)
                                 ) {
                                     Text("🕘 " + datumText(m.ts), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                                     if (m.chat.isNotBlank() && m.chat != m.app) Text(m.chat, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
@@ -4791,6 +4805,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 import java.io.File
+import androidx.compose.ui.graphics.asImageBitmap
 
 /** Gespeicherte Bildbeschreibungen („✨ Was ist drauf?“) und Abschriften von Sprachnachrichten – je Nachricht. */
 object MedienText {
@@ -5033,6 +5048,59 @@ fun teileBild(ctx: Context, pfad: String) {
     } catch (e: Exception) {
         DevLog.log("E492", "Foto nicht teilbar", e)
     }
+}
+
+/** App-Symbol (z. B. WhatsApp) als Bild – für Köpfe und Listen. */
+@Composable
+fun rememberAppSymbol(pkg: String): androidx.compose.ui.graphics.ImageBitmap? {
+    val ctx = LocalContext.current
+    return remember(pkg) {
+        try {
+            ctx.packageManager.getApplicationIcon(pkg).let { d ->
+                val b = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
+                d.setBounds(0, 0, 96, 96)
+                d.draw(android.graphics.Canvas(b))
+                b.asImageBitmap()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+/** App öffnen (Startseite der App). */
+fun appOeffnen(ctx: Context, pkg: String) {
+    val start = ctx.packageManager.getLaunchIntentForPackage(pkg)
+    if (start != null) ctx.startActivity(start.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    else android.widget.Toast.makeText(ctx, "App nicht gefunden", android.widget.Toast.LENGTH_SHORT).show()
+}
+
+/**
+ * Genau diesen Chat im Messenger öffnen: Einzelchats über die Nummer (auch später), sonst über die Benachrichtigung;
+ * ist die Verknüpfung weg, öffnet sich die App mit Hinweis.
+ */
+fun chatOeffnen(ctx: Context, schluessel: String, pkg: String, einzelName: String?) {
+    val meldung = Antworten.ueberMessenger(ctx, schluessel, "", pkg, einzelName)
+    val text = when {
+        meldung == "App geöffnet" -> "Chat ist nicht mehr verknüpft – bitte in der App auswählen"
+        meldung == "Chat geöffnet" || meldung.contains("geöffnet – Text steht") -> ""
+        else -> meldung
+    }
+    if (text.isNotBlank()) android.widget.Toast.makeText(ctx, text, android.widget.Toast.LENGTH_SHORT).show()
+}
+
+/** Eine einzelne Benachrichtigung öffnen (z. B. das Spiel in FotMob) – sonst die App. */
+fun meldungOeffnen(ctx: Context, m: Msg) {
+    val pi = Antworten.sprung["${m.app} · ${m.chat}"]
+    if (pi != null) {
+        try {
+            Antworten.ausloesen(ctx, pi)
+            return
+        } catch (_: Exception) {
+            Antworten.sprung.remove("${m.app} · ${m.chat}")
+        }
+    }
+    appOeffnen(ctx, m.pkg)
 }
 AISNIP_EOF
 
@@ -19848,6 +19916,7 @@ import kotlinx.coroutines.launch
 
 val HILFE = listOf(
     "Erste Schritte" to listOf(
+        "In WhatsApp & Co. wechseln: ↗ im Chat-Kopf öffnet genau diesen Chat (Einzelchats immer, Gruppen solange die Benachrichtigung da ist). Zugeklappten Chat nach links wischen = öffnen, lange drücken = Menü (öffnen, als gelesen, ausschließen, löschen). App-Symbol im Messenger-Kopf = App öffnen. Bei „📣 Andere Benachrichtigungen“: Meldung antippen öffnet genau sie (z. B. das Spiel in FotMob).",
         "Player in der Android-Leiste: zeigt Titel, Abschnitt und Fortschritt (Balken ziehen = springen). Eigene Knöpfe: Tempo (1× → 1,25× → 1,5× → 2×) und ✕ Beenden. Pausiert lässt er sich wegwischen; nach dem Ende verschwindet er nach einer Minute von selbst. Antippen öffnet den Artikel.",
         "Artikel öffnen: über dem Titel steht, von wann er ist; direkt darunter ▶ Vorlesen, ♡ Merken, ⤴ Teilen und 🌐 Original. Die Optionen (Länge, Stil) stehen kompakt in einer Zeile „⚙ … ▾“.",
         "🔈 Vorlesen ohne Pausen: Ist die KI-Stimme gerade nicht schnell genug (Limit, Störung, langsamer Dienst), liest sofort die Handy-Stimme weiter – die KI holt im Hintergrund auf und übernimmt am nächsten fertigen Abschnitt wieder.",
@@ -23641,6 +23710,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 
 @Composable
 fun StartScreen(
@@ -24134,10 +24206,17 @@ fun StartScreen(
                     "zu" -> {
                         val c = en.chat!!
                         item(key = en.key) {
+                            val m0 = c.second.first()
                             WischWeg(
-                                onWeg = { loeschen(listOf(c), "„${c.second.first().chat}“ gelöscht") },
+                                onWeg = { loeschen(listOf(c), "„${m0.chat}“ gelöscht") },
                                 text = "Chat & Fotos löschen",
-                                modifier = Modifier.animateItem().padding(start = 10.dp)
+                                modifier = Modifier.animateItem().padding(start = 10.dp),
+                                // Nach links = in WhatsApp & Co. öffnen
+                                onLinks = {
+                                    val einzel = c.second.map { it.sender }.filter { it != "Ich" }.distinct().size <= 1
+                                    chatOeffnen(ctx, c.first, m0.pkg, if (einzel) m0.chat else null)
+                                },
+                                linksText = "In ${m0.app} öffnen"
                             ) { ChatKarte(c.first, c.second, fmt) }
                         }
                     }
@@ -24330,10 +24409,17 @@ fun AppKopf(app: String, chats: List<Pair<String, List<Msg>>>, neu: Int) {
                 .clickable { ChatZustand.setzeAppOffen(app, !offen) }
                 .padding(12.dp)
         ) {
+            // App-Symbol antippen = App öffnen
+            val pkg = chats.firstOrNull()?.second?.firstOrNull()?.pkg ?: ""
+            val symbol = rememberAppSymbol(pkg)
             Box(
-                Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(quellFarbe(app)),
+                Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(if (symbol == null) quellFarbe(app) else Color.Transparent)
+                    .clickable(enabled = pkg.isNotBlank()) { appOeffnen(ctx, pkg) },
                 contentAlignment = Alignment.Center
-            ) { Text(app.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold) }
+            ) {
+                if (symbol != null) androidx.compose.foundation.Image(symbol, "$app öffnen", Modifier.fillMaxSize())
+                else Text(app.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
+            }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(app, style = MaterialTheme.typography.titleMedium, fontWeight = if (hell) FontWeight.ExtraBold else FontWeight.Bold)
@@ -24506,12 +24592,40 @@ fun ChatKarte(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (teil != "inhalt") {
+                var menue by remember { mutableStateOf(false) }
+                val einzel = liste.map { it.sender }.filter { it != "Ich" }.distinct().size <= 1
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { if (teil == "kopf") einklappen(schluessel) else oeffnen() }
+                        .combinedClickable(
+                            onClick = { if (teil == "kopf") einklappen(schluessel) else oeffnen() },
+                            onLongClick = { menue = true }
+                        )
                 ) {
+                    DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+                        DropdownMenuItem(text = { Text("↗  In ${neueste.app} öffnen") }, onClick = {
+                            menue = false
+                            chatOeffnen(ctx, schluessel, neueste.pkg, if (einzel) neueste.chat else null)
+                        })
+                        DropdownMenuItem(text = { Text("✓  Als gelesen") }, onClick = {
+                            menue = false
+                            Gelesen.markiere(ctx, liste)
+                            ChatPflege.gelesen(ctx, neueste.app, neueste.chat, neueste.pkg)
+                            Live.rev++
+                        })
+                        DropdownMenuItem(text = { Text("🔕  Chat ausschließen") }, onClick = {
+                            menue = false
+                            Einst.setAusgeschlossen("${neueste.pkg}|${neueste.chat}", true)
+                            Db.get(ctx).loescheChat(neueste.pkg, neueste.chat)
+                            Live.rev++
+                        })
+                        DropdownMenuItem(text = { Text("🗑  Löschen", color = MaterialTheme.colorScheme.error) }, onClick = {
+                            menue = false
+                            Db.get(ctx).loescheChat(neueste.pkg, neueste.chat)
+                            Live.rev++
+                        })
+                    }
                     Box(
                         Modifier
                             .size(42.dp)
@@ -24548,6 +24662,10 @@ fun ChatKarte(
                                 fontWeight = if (hell) FontWeight.SemiBold else FontWeight.Normal
                             )
                         }
+                    }
+                    // ↗ genau diesen Chat im Messenger öffnen
+                    IconButton(onClick = { chatOeffnen(ctx, schluessel, neueste.pkg, if (einzel) neueste.chat else null) }) {
+                        Text("↗", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
                     }
                     Klappknopf(teil == "kopf")
                 }
@@ -26016,6 +26134,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.MaterialTheme
 
 /**
  * Nach rechts wischen = entfernen – absichtlich schwer auszulösen:
@@ -26031,6 +26151,10 @@ fun WischWeg(
     deckkraft: Float = 1f,
     /** false = Wischen aus (z. B. aufgeklappte Karte mit eigenen Wisch-Reitern) */
     aktiv: Boolean = true,
+    /** Nach links wischen (z. B. „in WhatsApp öffnen“) – null = aus */
+    onLinks: (() -> Unit)? = null,
+    linksText: String = "",
+    linksFarbe: Color = Color(0xFF25D366),
     inhalt: @Composable () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -26054,6 +26178,22 @@ fun WischWeg(
                 Text(text, color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
+        // Links: grüner Hintergrund mit „↗ In WhatsApp“
+        if (versatz.value < -0.5f) {
+            Row(
+                Modifier
+                    .matchParentSize()
+                    .clip(form)
+                    .background(linksFarbe.copy(alpha = deckkraft))
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End
+            ) {
+                Text(linksText, color = Color.White, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(10.dp))
+                Text("↗", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+            }
+        }
         Box(
             Modifier
                 .offset { IntOffset(versatz.value.roundToInt(), 0) }
@@ -26075,22 +26215,31 @@ fun WischWeg(
                                 if (c.isConsumed) break // z. B. die Liste scrollt schon
                                 dx += d.x
                                 dy += d.y
-                                // Senkrecht oder nach links → Finger gehört dem Scrollen
+                                // Senkrecht → Finger gehört dem Scrollen; nach links nur, wenn es eine Links-Aktion gibt
                                 if (abs(dy) > viewConfiguration.touchSlop && abs(dy) * 1.5f > abs(dx)) break
-                                if (dx < -viewConfiguration.touchSlop) break
-                                // Nur deutlich waagerecht nach rechts startet das Wischen
-                                if (dx > schwelle && dx > abs(dy) * 2.5f) {
+                                if (dx < -viewConfiguration.touchSlop && onLinks == null) break
+                                // Nur deutlich waagerecht startet das Wischen
+                                if (abs(dx) > schwelle && abs(dx) > abs(dy) * 2.5f) {
                                     waagerecht = true
-                                    wischt = true
+                                    wischt = dx > 0
                                     c.consume()
                                 }
                             } else {
                                 c.consume()
-                                val neu = (versatz.value + d.x).coerceAtLeast(0f)
+                                val neu = (versatz.value + d.x).let { if (onLinks == null) it.coerceAtLeast(0f) else it }
+                                wischt = neu > 0
                                 scope.launch { versatz.snapTo(neu) }
                             }
                         }
-                        if (waagerecht) {
+                        if (waagerecht && versatz.value < 0f) {
+                            // Links: ab einem Drittel auslösen, Karte springt zurück
+                            val los = versatz.value < -breite * 0.33f
+                            scope.launch {
+                                versatz.animateTo(0f, spring())
+                                wischt = false
+                            }
+                            if (los) onLinks?.invoke()
+                        } else if (waagerecht) {
                             if (versatz.value > breite * 0.5f) {
                                 scope.launch {
                                     versatz.animateTo(breite.toFloat(), tween(180))
