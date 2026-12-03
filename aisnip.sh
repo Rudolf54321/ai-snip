@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.20.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.20.2 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,12 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.20.2 – Schönere Artikel-Knöpfe
+
+- ▶ **Abspiel-Dreieck sitzt genau mittig** (überall, z. B. beim aufgeklappten Originaltext).
+- 🖼 **„Karte teilen“** statt „Teilen“ oben im Artikel – teilt eine schöne Karte mit Bild, Titel und Zusammenfassung.
+- 🎨 **Knöpfe mit eigener Farbe:** ♡ Merken rot (mit größerem Herz), 🖼 Karte blau, 🎧 Hörliste lila, 🌐 Original türkis – sanft getönt.
+
 ## Neu in AI Snip 3.20.1 – Goldener Knopf
 
 - 🟡 **Goldener ⤒ verschwindet zuverlässig:** Ganz oben im Feed gilt alles als gesehen. Artikel, die gar nicht in der Liste stehen (z. B. übersprungene Bezahlartikel oder gebündelte), zählen nicht mehr mit.
@@ -319,7 +325,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.20.1
+3.20.2
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -12032,11 +12038,11 @@ fun NeuesAnsicht(alle: Boolean, onBack: () -> Unit, oeffne: (String) -> Unit, sc
         var gemerkt by remember(id) { mutableStateOf(Db.get(ctx).istGemerkt(id)) }
         AktionsReihe(
             listOf(
-                Aktion(if (gemerkt) "❤" else "♡", if (gemerkt) "Gemerkt" else "Merken", tun = {
+                Aktion(if (gemerkt) "❤" else "♡", if (gemerkt) "Gemerkt" else "Merken", farbe = 0xFFE53935, gross = true, tun = {
                     if (gemerkt) Db.get(ctx).entferneMerk(id) else Db.get(ctx).merke(id, titel, "AI Snip", "")
                     gemerkt = !gemerkt
                 }),
-                Aktion("⤴", "Teilen", tun = { teilen(ctx, Md.whatsapp("*$titel*\n\n$gesamt")) })
+                Aktion("⤴", "Teilen", farbe = 0xFF42A5F5, tun = { teilen(ctx, Md.whatsapp("*$titel*\n\n$gesamt")) })
             )
         )
 
@@ -18139,7 +18145,8 @@ fun VorleseKnopf(
         enabled = text.isNotBlank(),
         modifier = Modifier.size(40.dp)
     ) {
-        Text(if (laeuft) "⏸" else "▶", color = farbe, fontSize = 20.sp)
+        // Gezeichnetes Symbol statt Schriftzeichen – sitzt genau mittig
+        WiedergabeSymbol(laeuft, farbe, 18.dp)
     }
 }
 
@@ -20242,17 +20249,19 @@ fun ArtikelAnsicht(
             if (a.quelle.isNotEmpty()) Text(a.quelle, style = MaterialTheme.typography.bodySmall)
             // Knopfreihe unter dem Titel: gleich breit über die ganze Zeile – nichts wird abgeschnitten
             val aktionen = buildList {
-                if (a.url.isNotEmpty()) add(Aktion(if (gemerkt) "❤" else "♡", if (gemerkt) "Gemerkt" else "Merken", tun = {
+                if (a.url.isNotEmpty()) add(Aktion(if (gemerkt) "❤" else "♡", if (gemerkt) "Gemerkt" else "Merken", farbe = 0xFFE53935, gross = true, tun = {
                     if (gemerkt) Db.get(ctx).entferneMerk(a.url) else Db.get(ctx).merke(a.url, a.titel, a.quelle, a.bild)
                     gemerkt = !gemerkt
                 }))
-                add(Aktion("⤴", "Teilen", tun = {
+                // Als schöne Karte teilen (Bild, Titel, Zusammenfassung) – ohne Zusammenfassung als Text
+                add(Aktion("🖼", "Karte teilen", farbe = 0xFF42A5F5, tun = {
                     val e = ergebnis
-                    teilen(ctx, (e?.text?.let { Md.whatsapp(it) + "\n\n" } ?: "") + a.titel + (if (a.url.startsWith("http")) "\n" + a.url else ""))
+                    if (e != null && !fasst) karte = true
+                    else teilen(ctx, a.titel + (if (a.url.startsWith("http")) "\n" + a.url else ""))
                 }))
                 if (a.url.startsWith("http") || istScan) {
                     val drin = Hoerliste.enthaelt(a.url)
-                    add(Aktion(if (drin) "🎧✓" else "🎧", "Hörliste", tun = {
+                    add(Aktion(if (drin) "🎧✓" else "🎧", "Hörliste", farbe = 0xFFAB47BC, tun = {
                         if (drin) Hoerliste.entfernen(a.url) else {
                             Hoerliste.dazu(a.url, a.titel, a.quelle, a.bild)
                             ergebnis?.let { Hoerliste.zfSetzen(a.url, it.text) }
@@ -20262,7 +20271,7 @@ fun ArtikelAnsicht(
                         ).show()
                     }))
                 }
-                if (!imFenster && !istScan && a.url.startsWith("http")) add(Aktion("🌐", "Original", tun = { oeffneUrl(ctx, a.url) }))
+                if (!imFenster && !istScan && a.url.startsWith("http")) add(Aktion("🌐", "Original", farbe = 0xFF26A69A, tun = { oeffneUrl(ctx, a.url) }))
             }
             AktionsReihe(aktionen)
             if (a.offline) Text("📴 Offline-Kopie – die Seite ist gerade nicht erreichbar", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
@@ -20701,7 +20710,7 @@ fun Modifier.randlos(innen: Dp): Modifier = layout { messbar, grenzen ->
 }
 
 /** Ein Knopf der Aktionsreihe: Symbol, Wort, Aktion. */
-class Aktion(val symbol: String, val wort: String, val tun: () -> Unit)
+class Aktion(val symbol: String, val wort: String, val farbe: Long? = null, val gross: Boolean = false, val tun: () -> Unit)
 
 /** Gleich breite Knöpfe über die ganze Zeile. Zu schmal (große Schrift) → Symbol groß, Wort klein darunter. */
 @Composable
@@ -20713,19 +20722,30 @@ fun AktionsReihe(aktionen: List<Aktion>) {
         val schmal = proKnopf < 108.dp * LocalDensity.current.fontScale
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(abstand)) {
             aktionen.forEach { k ->
+                // Jeder Knopf mit eigener, sanft getönter Farbe (Merken rot, Karte blau, Hörliste lila, Original türkis)
+                val f = k.farbe?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
                 OutlinedButton(
                     onClick = k.tun,
                     modifier = Modifier.weight(1f),
                     shape = if (schmal) RoundedCornerShape(16.dp) else RoundedCornerShape(50),
+                    colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+                        containerColor = f.copy(alpha = 0.16f),
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, f.copy(alpha = 0.45f)),
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (schmal) 6.dp else 8.dp)
                 ) {
                     if (schmal) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(k.symbol, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                k.symbol, fontSize = if (k.gross) 26.sp else 20.sp, lineHeight = if (k.gross) 28.sp else 24.sp,
+                                color = if (k.gross) f else Color.Unspecified
+                            )
                             Text(k.wort, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                         }
                     } else {
-                        Text(k.symbol + " " + k.wort, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        Text(k.symbol, fontSize = if (k.gross) 22.sp else 16.sp, color = if (k.gross) f else Color.Unspecified)
+                        Text(" " + k.wort, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
