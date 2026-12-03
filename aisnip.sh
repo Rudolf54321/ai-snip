@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.19.2 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.19.5 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,18 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.19.5 – Reaktion auch in WhatsApp entfernen
+
+- ✖ **Reaktion zurücknehmen geht jetzt auch in WhatsApp:** Antippst du die kleine Reaktion unter der Blase (oder wählst dasselbe Emoji nochmal), entfernt der Sende-Helfer sie auch in WhatsApp.
+
+## Neu in AI Snip 3.19.4 – Reaktionen in WhatsApp
+
+- 👍 **Reaktionen kommen in WhatsApp an:** Der Sende-Helfer erkennt die Emojis in WhatsApps Reaktionsleiste jetzt auch über ihre Namen („Daumen hoch“, „Rotes Herz“ …) und notfalls über ihre Position in der Leiste. Klappt es trotzdem nicht, steht im Entwickler-Protokoll (E124), was WhatsApp angezeigt hat.
+
+## Neu in AI Snip 3.19.3 – Originaltext vorlesen
+
+- ▶ **Vorlesen beim Originaltext:** Aufgeklappt steht oben rechts – links vom Pfeil – ein runder ▶-Knopf (beim Lesen ⏸). Kein Runterscrollen mehr nötig.
+
 ## Neu in AI Snip 3.19.2 – Sende-Helfer findet den Chat selbst
 
 - 🔍 **„Chat ist nicht mehr verknüpft“ behoben:** Gibt es keinen direkten Weg in den Chat (z. B. Gruppe, deren Benachrichtigung schon weg ist, oder Kontakt ohne Nummer), sucht der Sende-Helfer den Chat jetzt selbst in WhatsApp – erst in der Chatliste, sonst über 🔍 Suchen – und macht dann mit Zitat, Reaktion oder Anruf weiter.
@@ -293,7 +305,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.19.2
+3.19.5
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -12027,23 +12039,40 @@ private fun istWhatsApp(pkg: String) = pkg == "com.whatsapp" || pkg == "com.what
  * (Chat öffnen → Nachricht lange drücken → Emoji tippen → zurück).
  */
 fun reagieren(ctx: Context, schluessel: String, m: Msg, emoji: String, einzelName: String?) {
-    val vorher = Reaktionen.von(m.id)
+    // Gleiche Reaktion nochmal = zurücknehmen (auch in WhatsApp)
+    if (Reaktionen.von(m.id) == emoji) {
+        reaktionEntfernen(ctx, schluessel, m, einzelName)
+        return
+    }
     Reaktionen.setzen(m.id, emoji)
-    if (vorher == emoji) return // Gleiche Reaktion nochmal = in AI Snip zurücknehmen
+    anWhatsApp(ctx, schluessel, m, emoji, einzelName, entfernen = false)
+}
+
+/** Reaktion zurücknehmen – in AI Snip sofort, mit Sende-Helfer auch in WhatsApp (gleiches Emoji nochmal antippen). */
+fun reaktionEntfernen(ctx: Context, schluessel: String, m: Msg, einzelName: String?) {
+    val vorher = Reaktionen.von(m.id) ?: return
+    Reaktionen.setzen(m.id, null)
+    anWhatsApp(ctx, schluessel, m, vorher, einzelName, entfernen = true)
+}
+
+private fun anWhatsApp(ctx: Context, schluessel: String, m: Msg, emoji: String, einzelName: String?, entfernen: Boolean) {
     if (!istWhatsApp(m.pkg) || !Einst.zitatEcht) {
-        Toast.makeText(ctx, "Reaktion in AI Snip gespeichert", Toast.LENGTH_SHORT).show()
+        Toast.makeText(ctx, if (entfernen) "Reaktion entfernt" else "Reaktion in AI Snip gespeichert", Toast.LENGTH_SHORT).show()
         return
     }
     if (!SendeHelfer.aktiv(ctx)) {
-        Toast.makeText(ctx, "Reaktion nur in AI Snip – für WhatsApp den Sende-Helfer einschalten (Einstellungen → Apps & Chats)", Toast.LENGTH_LONG).show()
+        Toast.makeText(
+            ctx, (if (entfernen) "Nur in AI Snip entfernt" else "Reaktion nur in AI Snip") +
+                " – für WhatsApp den Sende-Helfer einschalten (Einstellungen → Apps & Chats)", Toast.LENGTH_LONG
+        ).show()
         return
     }
     SendeHelfer.aktion = HelferAktion(
         "reaktion", m.pkg, zielText = suchText(m), zeiten = HelferAktion.zeiten(m.ts), emoji = emoji,
         bis = System.currentTimeMillis() + 20_000
-    )
+    ).also { it.entfernen = entfernen }
     if (HelferAktion.chatOeffnen(ctx, schluessel, m.pkg, einzelName)) {
-        Toast.makeText(ctx, "Reaktion $emoji wird in WhatsApp gesetzt …", Toast.LENGTH_SHORT).show()
+        Toast.makeText(ctx, if (entfernen) "Reaktion $emoji wird in WhatsApp entfernt …" else "Reaktion $emoji wird in WhatsApp gesetzt …", Toast.LENGTH_SHORT).show()
     } else {
         SendeHelfer.aktion = null
     }
@@ -13357,14 +13386,13 @@ class SendeHelfer : AccessibilityService() {
             }
             1 -> {
                 if (a.art == "reaktion") {
-                    val ziel = a.emoji.replace("\uFE0F", "")
-                    val e = suche(w) { n -> n.isVisibleToUser && beschriftung(n).replace("\uFE0F", "").let { it == ziel || it.startsWith("$ziel ") || it.endsWith(" $ziel") } }
-                        .firstOrNull()
-                    if (e != null && klicken(e)) {
-                        fertig(a, true, "Reaktion ${a.emoji} gesetzt ✓")
-                    } else if (jetzt - a.seit > 2_500) {
+                    if (jetzt - a.seit < 350) return // Reaktionsleiste erst aufbauen lassen
+                    if (reaktionTippen(a, w)) {
+                        fertig(a, true, if (a.entfernen) "Reaktion ${a.emoji} entfernt ✓" else "Reaktion ${a.emoji} gesetzt ✓")
+                    } else if (jetzt - a.seit > 3_000) {
+                        protokollieren(w)
                         performGlobalAction(GLOBAL_ACTION_BACK)
-                        fertig(a, false, "Dieses Emoji bietet WhatsApp hier nicht an – Reaktion nur in AI Snip")
+                        fertig(a, false, if (a.entfernen) "Reaktion in WhatsApp nicht gefunden – bitte dort selbst entfernen" else "Reaktion in WhatsApp nicht gefunden – nur in AI Snip gespeichert")
                     }
                 } else {
                     val antworten = suche(w) { n ->
@@ -13395,6 +13423,72 @@ class SendeHelfer : AccessibilityService() {
                     fertig(a, true, if (a.ohneZitat) "Gesendet – die Nachricht war in WhatsApp nicht zu finden, daher ohne Zitat" else "↩ Mit Zitat gesendet ✓")
                 }
             }
+        }
+    }
+
+    /** Namen der Schnell-Reaktionen, wie Android/WhatsApp sie vorlesen (de/en). */
+    private val EMOJI_NAMEN = mapOf(
+        "👍" to listOf("daumen hoch", "daumen nach oben", "gefällt mir", "thumbs up", "like"),
+        "❤" to listOf("rotes herz", "herz", "red heart", "heart", "love"),
+        "😂" to listOf("freudentränen", "tränen lachen", "lachend", "tears of joy", "laugh", "haha"),
+        "😮" to listOf("offenem mund", "erstaunt", "überrascht", "open mouth", "wow", "surprised"),
+        "😢" to listOf("weinendes gesicht", "weinend", "traurig", "crying", "sad"),
+        "🙏" to listOf("gefaltete hände", "danke", "bitte", "folded hands", "thank", "pray")
+    )
+
+    private fun ohneVarianten(t: String) = t.replace("\uFE0F", "").replace(Regex("[\uD83C][\uDFFB-\uDFFF]"), "")
+
+    /**
+     * Emoji in der WhatsApp-Reaktionsleiste antippen: über Text, Beschreibung oder Namen („Daumen hoch“);
+     * hat die Leiste keine Beschriftungen, nach Position (👍 ❤️ 😂 😮 😢 🙏 ist WhatsApps Reihenfolge).
+     */
+    private fun reaktionTippen(a: HelferAktion, w: List<AccessibilityNodeInfo>): Boolean {
+        val ziel = ohneVarianten(a.emoji).trim()
+        val namen = EMOJI_NAMEN[ziel] ?: emptyList()
+        val passend = suche(w) { n ->
+            if (!n.isVisibleToUser || n.isEditable) return@suche false
+            val t = ohneVarianten(n.text?.toString() ?: "").trim()
+            val d = ohneVarianten(n.contentDescription?.toString() ?: "").trim().lowercase()
+            // Das Reaktions-Abzeichen unter einer Nachricht („Reaktionen: 👍 1“) ist nicht gemeint
+            if (d.contains("reaktion") || d.contains("reaction")) return@suche false
+            (t == ziel) || d == ziel || d.contains(ziel) || namen.any { d.contains(it) }
+        }
+        // Kleinste Fläche zuerst (ein Emoji-Knopf, nicht eine Nachricht mit 👍)
+        val e = passend.minByOrNull { android.graphics.Rect().also { r -> it.getBoundsInScreen(r) }.let { r -> r.width() * r.height() } }
+        if (e != null && klicken(e)) return true
+        // Leiste ohne Beschriftung: nach Position tippen
+        val pos = Reaktionen.SCHNELL.map { ohneVarianten(it) }.indexOf(ziel)
+        if (pos < 0) return false
+        val leiste = suche(w) { n ->
+            n.isVisibleToUser && ((n.viewIdResourceName ?: "").contains("reaction", true) ||
+                (n.contentDescription ?: "").toString().lowercase().let { it.contains("reaktion") || it.contains("reaction") })
+        }.maxByOrNull { android.graphics.Rect().also { r -> it.getBoundsInScreen(r) }.width() } ?: return false
+        val kinder = (0 until leiste.childCount).mapNotNull { leiste.getChild(it) }.filter { it.isVisibleToUser }
+        if (kinder.size >= 6) return klicken(kinder[pos])
+        // Gar keine Unterteilung: auf die Stelle tippen (7 gleich breite Felder inkl. ➕)
+        val r = android.graphics.Rect().also { leiste.getBoundsInScreen(it) }
+        if (r.width() <= 0) return false
+        val x = r.left + r.width() * (pos + 0.5f) / 7f
+        val y = r.exactCenterY()
+        val weg = android.graphics.Path().apply { moveTo(x, y) }
+        return dispatchGesture(
+            android.accessibilityservice.GestureDescription.Builder()
+                .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(weg, 0, 60)).build(),
+            null, null
+        )
+    }
+
+    /** Für die Fehlersuche: was WhatsApp gerade an Knöpfen zeigt (ins Entwickler-Protokoll). */
+    private fun protokollieren(w: List<AccessibilityNodeInfo>) {
+        try {
+            val l = suche(w) { it.isVisibleToUser && (it.isClickable || it.contentDescription != null) }.take(60).joinToString(" | ") { n ->
+                listOfNotNull(
+                    n.viewIdResourceName?.substringAfter(":id/"), n.contentDescription?.toString()?.take(30),
+                    n.text?.toString()?.take(20), n.className?.toString()?.substringAfterLast('.')
+                ).joinToString("/")
+            }
+            DevLog.log("E124", "Sende-Helfer Reaktion: $l")
+        } catch (_: Exception) {
         }
     }
 
@@ -13518,6 +13612,8 @@ class HelferAktion(
     var zuletzt = 0L
     var seit = System.currentTimeMillis()
     var ohneZitat = false
+    /** Reaktion zurücknehmen (in WhatsApp: dasselbe Emoji nochmal antippen) */
+    var entfernen = false
     /** Kein direkter Link: der Helfer sucht den Chat in WhatsApp über [chatName] */
     var suchen = false
     var chatName = ""
@@ -19690,6 +19786,7 @@ fun ArtikelAnsicht(
 /** Einklappbarer Bereich mit dem Originaltext des Artikels (standardmäßig eingeklappt). */
 @Composable
 fun OriginalBereich(a: ArtikelText, offen: Boolean, titel: String = "📄 Originaltext", umschalten: () -> Unit) {
+    val original = remember(a.text) { Md.ausOriginal(a.text) }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -19705,6 +19802,23 @@ fun OriginalBereich(a: ArtikelText, offen: Boolean, titel: String = "📄 Origin
                         style = MaterialTheme.typography.labelSmall
                     )
                 }
+                // Aufgeklappt: ▶ Vorlesen oben rechts, links vom Pfeil
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = offen,
+                    enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.6f),
+                    exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.6f)
+                ) {
+                    Box(
+                        Modifier
+                            .padding(end = 8.dp)
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        VorleseKnopf(original, "Original: " + a.titel, bildUrl = a.bild, farbe = MaterialTheme.colorScheme.onPrimary)
+                    }
+                }
                 Box(
                     Modifier
                         .size(40.dp)
@@ -19717,7 +19831,6 @@ fun OriginalBereich(a: ArtikelText, offen: Boolean, titel: String = "📄 Origin
             }
             Aufklappen(offen) {
                 val ctx = LocalContext.current
-                val original = remember(a.text) { Md.ausOriginal(a.text) }
                 Text(
                     (if (a.quelle.isNotEmpty()) a.quelle + " · " else "") + Md.lesezeit(a.text),
                     style = MaterialTheme.typography.labelMedium,
@@ -26797,7 +26910,7 @@ fun ChatKarte(
                         }
                         // Eigene Reaktion klein unter der Blase (antippen = zurücknehmen)
                         Reaktionen.von(m.id)?.let { e ->
-                            ReaktionsPlakette(e) { Reaktionen.setzen(m.id, null) }
+                            ReaktionsPlakette(e) { reaktionEntfernen(ctx, schluessel, m, if (einzelChat) m.chat else null) }
                         }
                     }
                 }
@@ -28646,6 +28759,7 @@ cat > 'app/src/main/res/xml/sendehelfer.xml' <<'AISNIP_EOF'
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
     android:description="@string/sendehelfer_beschreibung"
     android:notificationTimeout="100"
     android:packageNames="com.whatsapp,com.whatsapp.w4b,com.discord,org.telegram.messenger,org.thoughtcrime.securesms,com.google.android.apps.messaging,com.samsung.android.messaging" />
