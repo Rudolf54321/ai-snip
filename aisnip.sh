@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.16 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.17 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,12 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.17 – Live im offenen Chat
+
+- ⬇ **Schreibt jemand, während der Chat offen ist,** scrollt er weich nach unten – aber nur, wenn du unten warst. Die neue Nachricht leuchtet ca. 1 Sekunde sanft auf.
+- 🟡 **Weiter oben am Lesen?** Dann springt nichts weg: ⤓ wird zum großen goldenen Knopf mit Zahl. Antippen springt zur ersten neuen Nachricht. Scrollst du selbst runter, verschwindet er.
+- ✓ **Kein „neu“ beim Zuklappen:** Was im offenen Chat ankommt, gilt sofort als gelesen – auch im Messenger (wenn „Auch im Messenger als gelesen“ an ist).
+
 ## Neu in AI Snip 3.16 – Aufgeräumte Artikelansicht
 
 - ▶ **Vorlesen sitzt jetzt rechts neben „⚙ Artikel · Kurz · Gemischt“** – direkt über dem Text, der vorgelesen wird. Beim Lesen zeigt er ⏸ und wie weit (z. B. 40 %), nach der Pause „▶ Weiter“. Länge/Stil ändern liest gleich die neue Fassung.
@@ -252,7 +258,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.16
+3.17
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -9994,7 +10000,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                             "gemerkt" -> SprungKnoepfe(gemerktState, rand)
                             "verlauf" -> SprungKnoepfe(verlaufState, rand)
                             "scans" -> SprungKnoepfe(scansState, rand)
-                            else -> SprungKnoepfe(chatsState, rand)
+                            else -> SprungKnoepfe(chatsState, rand, neuUnten = ChatNeu.unten, onNeuUnten = { ChatNeu.runter?.invoke() })
                         }
                     }
                 }
@@ -16033,11 +16039,15 @@ fun SprungKnoepfe(
     modifier: Modifier = Modifier,
     /** Feed: Anzahl neuer Artikel oberhalb → ⤒ wird zum großen goldenen Knopf mit Zahl (bleibt stehen) */
     neu: Int = 0,
-    onNeu: (() -> Unit)? = null
+    onNeu: (() -> Unit)? = null,
+    /** Chats: neue Nachrichten unterhalb → ⤓ wird zum großen goldenen Knopf mit Zahl */
+    neuUnten: Int = 0,
+    onNeuUnten: (() -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     var zeigen by remember { mutableStateOf(false) }
     val gold = neu > 0 && kannHoch
+    val goldUnten = neuUnten > 0
     LaunchedEffect(scrollt) {
         if (scrollt) zeigen = true else {
             kotlinx.coroutines.delay(2_000)
@@ -16046,53 +16056,8 @@ fun SprungKnoepfe(
     }
     Column(modifier.padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.End) {
         // Goldener „neue Artikel“-Knopf: größer, mit Zahl, pulsiert beim Erscheinen einmal sanft
-        androidx.compose.animation.AnimatedVisibility(
-            visible = gold,
-            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(300)) +
-                androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(300), initialScale = 0.5f),
-            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300)) +
-                androidx.compose.animation.scaleOut(androidx.compose.animation.core.tween(300), targetScale = 0.6f)
-        ) {
-            val puls = remember { androidx.compose.animation.core.Animatable(1f) }
-            val leuchten = remember { androidx.compose.animation.core.Animatable(0f) }
-            LaunchedEffect(neu) {
-                launch { leuchten.animateTo(1f, androidx.compose.animation.core.tween(250)); leuchten.animateTo(0f, androidx.compose.animation.core.tween(900)) }
-                puls.animateTo(1.18f, androidx.compose.animation.core.tween(220))
-                puls.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.4f))
-            }
-            val goldFarbe = Color(0xFFFFC107)
-            Box(contentAlignment = Alignment.Center) {
-                // weiches Leuchten dahinter
-                Box(
-                    Modifier
-                        .size(76.dp)
-                        .graphicsLayer { alpha = leuchten.value * 0.6f; scaleX = 1f + leuchten.value * 0.25f; scaleY = scaleX }
-                        .clip(CircleShape)
-                        .background(goldFarbe.copy(alpha = 0.45f))
-                )
-                Surface(
-                    shape = CircleShape,
-                    color = goldFarbe,
-                    contentColor = Color(0xFF3E2C00),
-                    shadowElevation = 10.dp,
-                    modifier = Modifier
-                        .graphicsLayer { scaleX = puls.value; scaleY = puls.value }
-                        .size(62.dp)
-                        .clip(CircleShape)
-                        .clickable { onNeu?.invoke() ?: scope.launch { hoch() } }
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "$neu neue Artikel – nach oben", modifier = Modifier.size(24.dp))
-                        Text(
-                            if (neu > 99) "99+" else "$neu",
-                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold,
-                            modifier = Modifier.offset(y = (-4).dp)
-                        )
-                    }
-                }
-            }
-        }
-        listOf(true to (!gold && zeigen && lang && kannHoch), false to (zeigen && lang && kannRunter)).forEach { (nachOben, sichtbar) ->
+        GoldSprung(gold, neu, nachOben = true) { if (onNeu != null) onNeu() else scope.launch { hoch() } }
+        listOf(true to (!gold && zeigen && lang && kannHoch), false to (!goldUnten && zeigen && lang && kannRunter)).forEach { (nachOben, sichtbar) ->
             androidx.compose.animation.AnimatedVisibility(
                 visible = sichtbar,
                 enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) +
@@ -16126,6 +16091,60 @@ fun SprungKnoepfe(
                 }
             }
         }
+        GoldSprung(goldUnten, neuUnten, nachOben = false) { if (onNeuUnten != null) onNeuUnten() else scope.launch { runter() } }
+    }
+}
+
+/** Großer runder goldener Sprungknopf mit Zahl – pulsiert beim Erscheinen und bei jeder neuen Zahl einmal sanft. */
+@Composable
+private fun GoldSprung(sichtbar: Boolean, zahl: Int, nachOben: Boolean, onKlick: () -> Unit) {
+    androidx.compose.animation.AnimatedVisibility(
+        visible = sichtbar,
+        enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(300)) +
+            androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(300), initialScale = 0.5f),
+        exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300)) +
+            androidx.compose.animation.scaleOut(androidx.compose.animation.core.tween(300), targetScale = 0.6f)
+    ) {
+        val puls = remember { androidx.compose.animation.core.Animatable(1f) }
+        val leuchten = remember { androidx.compose.animation.core.Animatable(0f) }
+        LaunchedEffect(zahl) {
+            launch { leuchten.animateTo(1f, androidx.compose.animation.core.tween(250)); leuchten.animateTo(0f, androidx.compose.animation.core.tween(900)) }
+            puls.animateTo(1.18f, androidx.compose.animation.core.tween(220))
+            puls.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.4f))
+        }
+        val goldFarbe = Color(0xFFFFC107)
+        Box(contentAlignment = Alignment.Center) {
+            // weiches Leuchten dahinter
+            Box(
+                Modifier
+                    .size(76.dp)
+                    .graphicsLayer { alpha = leuchten.value * 0.6f; scaleX = 1f + leuchten.value * 0.25f; scaleY = scaleX }
+                    .clip(CircleShape)
+                    .background(goldFarbe.copy(alpha = 0.45f))
+            )
+            Surface(
+                shape = CircleShape,
+                color = goldFarbe,
+                contentColor = Color(0xFF3E2C00),
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .graphicsLayer { scaleX = puls.value; scaleY = puls.value }
+                    .size(62.dp)
+                    .clip(CircleShape)
+                    .clickable { onKlick() }
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    val zahlText = if (zahl > 99) "99+" else "$zahl"
+                    if (nachOben) {
+                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "$zahl neue – nach oben", modifier = Modifier.size(24.dp))
+                        Text(zahlText, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, modifier = Modifier.offset(y = (-4).dp))
+                    } else {
+                        Text(zahlText, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, modifier = Modifier.offset(y = 4.dp))
+                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "$zahl neue – nach unten", modifier = Modifier.size(24.dp))
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -16142,7 +16161,10 @@ fun SprungKnoepfe(s: ScrollState, modifier: Modifier = Modifier, ab: Int = 0) = 
 )
 
 @Composable
-fun SprungKnoepfe(s: androidx.compose.foundation.lazy.LazyListState, modifier: Modifier = Modifier) {
+fun SprungKnoepfe(
+    s: androidx.compose.foundation.lazy.LazyListState, modifier: Modifier = Modifier,
+    neuUnten: Int = 0, onNeuUnten: (() -> Unit)? = null
+) {
     val info = s.layoutInfo
     SprungKnoepfe(
         kannHoch = s.canScrollBackward,
@@ -16155,7 +16177,9 @@ fun SprungKnoepfe(s: androidx.compose.foundation.lazy.LazyListState, modifier: M
             if (letzte - s.firstVisibleItemIndex > 15) s.scrollToItem(letzte) else s.animateScrollToItem(letzte)
             s.animateScrollBy(100_000f)
         },
-        modifier = modifier
+        modifier = modifier,
+        neuUnten = neuUnten,
+        onNeuUnten = onNeuUnten
     )
 }
 
@@ -20098,6 +20122,7 @@ val HILFE = listOf(
         "Auch im Messenger als gelesen markieren (blaue Haken): Einstellungen → Apps & Chats, pro App. Standard: an.",
         "Beim Tippen einer Antwort rückt das Feld über die Tastatur, die Reiter unten machen solange Platz.",
         "Aufklappen springt direkt zur Linie „x ungelesene Nachrichten“ – darunter sofort weiterlesen.",
+        "Schreibt jemand, während der Chat offen ist: Bist du unten, scrollt er weich mit und die Nachricht leuchtet kurz auf. Liest du weiter oben, wird ⤓ zum goldenen Knopf mit Zahl – antippen springt zur ersten neuen. Was im offenen Chat ankommt, gilt als gelesen (auch im Messenger).",
         "Offener Chat: Antwortfeld und Knöpfe (Zusammenfassen, ▲ Zu, Nächster ▶) liegen fest unten – egal wie lang der Chat ist. Beim Scrollen springen ⤒/⤓ am rechten Rand ganz nach oben bzw. unten.",
         "Lange Chats zeigen die letzten 20 Nachrichten – „⤒ ältere anzeigen“ holt mehr.",
         "Fotos/Videos, die WhatsApp nicht mitliefert, erscheinen als Kachel „im Messenger ansehen“ – antippen öffnet den Chat.",
@@ -23848,6 +23873,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.gestures.animateScrollBy
 
 @Composable
 fun StartScreen(
@@ -24022,6 +24048,8 @@ fun StartScreen(
                 val danach = eintraege.getOrNull(i + 1)?.key
                 ChatZustand.offen[k] = false
                 ChatZustand.vorher.remove(k)
+                ChatZustand.geoeffnet.remove(k)
+                ChatNeu.vergessen(k)
                 if (ChatZustand.aktiv == k) ChatZustand.aktiv = null
                 ChatZustand.springen = danach ?: "zu:$k"
             }
@@ -24033,6 +24061,8 @@ fun StartScreen(
                     .firstOrNull { it.second.first != k && Gelesen.anzahl(ctx, it.second.second) > 0 }
                 ChatZustand.offen[k] = false
                 ChatZustand.vorher.remove(k)
+                ChatZustand.geoeffnet.remove(k)
+                ChatNeu.vergessen(k)
                 if (ziel == null) {
                     if (ChatZustand.aktiv == k) ChatZustand.aktiv = null
                     ChatZustand.springen = "zu:$k"
@@ -24041,6 +24071,7 @@ fun StartScreen(
                     val (zApp, zChat) = ziel
                     ChatZustand.setzeAppOffen(zApp, true)
                     ChatZustand.vorher[zChat.first] = Gelesen.bis(ctx, zChat.first)
+                    ChatZustand.geoeffnet[zChat.first] = System.currentTimeMillis()
                     Gelesen.markiere(ctx, zChat.second)
                     ChatPflege.gelesen(ctx, zChat.second)
                     ChatZustand.offen[zChat.first] = true
@@ -24142,6 +24173,79 @@ fun StartScreen(
             }
             // Erst fertig, wenn die eigene Nachricht wirklich im Chat steht
             if (ac.second.maxByOrNull { it.ts }?.sender == "Ich") Eigene.scrollZu = null
+        }
+        // ---- Neue Nachricht in einem offenen Chat ----
+        // Unten im Chat → weich mitscrollen; weiter oben am Lesen → goldener ⤓ mit Zahl, nichts springt weg
+        val offeneInhalte = eintraege.mapIndexedNotNull { i, e -> if (e.art == "inhalt") Triple(e.chat!!.first, oben + i, e.chat.second) else null }
+        val offeneAktuell = androidx.compose.runtime.rememberUpdatedState(offeneInhalte)
+        val toleranz = with(dichteL) { 56.dp.toPx() }
+        /** Chat → (Anzahl Nachrichten, war unten). Wächst der Chat, gilt der alte Stand weiter. */
+        val untenStand = remember { mutableMapOf<String, Pair<Int, Boolean>>() }
+        /** Chat → zuletzt verarbeitete eingehende Nachricht. */
+        val gesehen = remember { mutableMapOf<String, Long>() }
+        fun chatEnde(index: Int): Float? {
+            val info = listState.layoutInfo
+            val it = info.visibleItemsInfo.firstOrNull { v -> v.index == index } ?: return null
+            return (it.offset + it.size - (info.viewportEndOffset - info.afterContentPadding)).toFloat()
+        }
+        LaunchedEffect(listState) {
+            androidx.compose.runtime.snapshotFlow {
+                offeneAktuell.value.map { (k, i, l) ->
+                    val rest = chatEnde(i)
+                    Triple(k, l.size, rest != null && rest <= toleranz)
+                }
+            }.collect { stand ->
+                stand.forEach { (k, n, unten) ->
+                    val alt = untenStand[k]
+                    untenStand[k] = if (alt != null && alt.first != n) n to alt.second else n to unten
+                    // Selbst nach unten gescrollt → Wartende gesehen: kurz aufleuchten, Knopf weg
+                    if (alt != null && alt.first == n && unten) ChatNeu.gesehen(k)
+                }
+            }
+        }
+        val neuSignatur = offeneInhalte.joinToString { (k, _, l) -> k + "=" + (l.firstOrNull { it.sender != "Ich" }?.id ?: 0L) }
+        LaunchedEffect(neuSignatur) {
+            gesehen.keys.retainAll(offeneInhalte.map { it.first }.toSet())
+            offeneInhalte.forEach { (k, i, l) ->
+                val juengste = l.firstOrNull { it.sender != "Ich" }?.id ?: 0L
+                val alt = gesehen[k]
+                gesehen[k] = juengste
+                if (alt == null || juengste == alt) return@forEach
+                val neue = l.filter { it.sender != "Ich" && it.id > alt }.map { it.id }
+                if (neue.isEmpty()) return@forEach
+                if (untenStand[k]?.second == true) {
+                    neue.forEach { ChatNeu.glanz[it] = System.currentTimeMillis() }
+                    kotlinx.coroutines.delay(120)
+                    chatEnde(i)?.let { rest -> if (rest > 0f) listState.animateScrollBy(rest) }
+                } else {
+                    ChatNeu.dazu(k, neue)
+                }
+            }
+        }
+        // Goldener ⤓: zur ersten wartenden Nachricht springen
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            onDispose { ChatNeu.runter = null }
+        }
+        ChatNeu.runter = {
+            scope.launch {
+                val k = ChatNeu.ersterChat()
+                val e = offeneInhalte.firstOrNull { it.first == k }
+                if (k == null || e == null) {
+                    ChatNeu.alleVergessen()
+                } else {
+                    val erste = ChatNeu.wartendIn(k).minOrNull()
+                    val my = erste?.let { ChatNeu.y[it] }
+                    val oy = ChatZustand.inhaltY[k]
+                    if (my != null && oy != null) {
+                        val abstand = (my - oy - ChatZustand.kopfHoehe - 8 * dichteL.density).toInt().coerceAtLeast(0)
+                        listState.animateScrollToItem(e.second, abstand)
+                    } else {
+                        listState.animateScrollToItem(e.second)
+                        chatEnde(e.second)?.let { rest -> if (rest > 0f) listState.animateScrollBy(rest) }
+                    }
+                    ChatNeu.gesehen(k)
+                }
+            }
         }
         // Knöpfe der Antwortleiste: beim Hochscrollen (ältere Nachrichten lesen) weg, beim Runterscrollen zurück
         var leisteKnoepfe by remember { mutableStateOf(true) }
@@ -24473,6 +24577,41 @@ fun SperrScreen(onZurueck: () -> Unit = {}, onEntsperren: () -> Unit) {
     }
 }
 
+/** Live-Nachrichten in offenen Chats: wartende (unterhalb der Leseposition) und kurzes Aufleuchten. */
+object ChatNeu {
+    /** Chat → wartende Nachrichten-IDs (noch nicht gesehen, weil weiter oben gelesen wird) */
+    private val warten = androidx.compose.runtime.mutableStateMapOf<String, List<Long>>()
+    /** alle wartenden IDs (für die Lage-Messung) */
+    val wartend: Set<Long> get() = warten.values.flatten().toSet()
+    /** Zahl im goldenen ⤓ */
+    val unten: Int get() = warten.values.sumOf { it.size }
+    /** Nachricht → Auftrag zum Aufleuchten */
+    val glanz = androidx.compose.runtime.mutableStateMapOf<Long, Long>()
+    /** Lage der wartenden Nachrichten (Pixel, wie ChatZustand.inhaltY) */
+    val y = mutableMapOf<Long, Float>()
+    /** springt zur ersten wartenden Nachricht */
+    var runter: (() -> Unit)? = null
+
+    fun dazu(chat: String, ids: List<Long>) {
+        warten[chat] = ((warten[chat] ?: emptyList()) + ids).distinct()
+    }
+    fun wartendIn(chat: String): List<Long> = warten[chat] ?: emptyList()
+    fun ersterChat(): String? = warten.entries.filter { it.value.isNotEmpty() }.minByOrNull { it.value.min() }?.key
+    /** Gesehen: kurz aufleuchten lassen, Zähler weg */
+    fun gesehen(chat: String) {
+        val ids = warten.remove(chat) ?: return
+        val jetzt = System.currentTimeMillis()
+        ids.forEach { glanz[it] = jetzt; y.remove(it) }
+    }
+    fun vergessen(chat: String) {
+        warten.remove(chat)?.forEach { y.remove(it) }
+    }
+    fun alleVergessen() {
+        warten.clear()
+        y.clear()
+    }
+}
+
 /** Merkt sich offene Chats/Messenger-Gruppen und was beim Öffnen noch ungelesen war. */
 object ChatZustand {
     val offen = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
@@ -24484,6 +24623,8 @@ object ChatZustand {
     var kopfHoehe = 0
     /** Gelesen-Marke vor dem Aufklappen – zeigt im offenen Chat, was neu war, und fasst nur das zusammen. */
     val vorher = mutableMapOf<String, Long>()
+    /** Wann der Chat aufgeklappt wurde – was danach kommt, ist live (leuchtet nur kurz auf, zählt nicht als ungelesen). */
+    val geoeffnet = mutableMapOf<String, Long>()
     /** Nach Einklappen / „Nächster ungelesener“: Ziel, zu dem die Liste springt. */
     var springen by androidx.compose.runtime.mutableStateOf<String?>(null)
     /** Chat, dessen Antwort-Leiste unten angezeigt wird. */
@@ -24600,7 +24741,9 @@ fun ChatKarte(
     val neu = Gelesen.anzahl(ctx, liste)
     // Was beim Aufklappen neu war (bleibt im offenen Chat markiert)
     val marke = ChatZustand.vorher[schluessel] ?: Gelesen.bis(ctx, schluessel)
-    val neuSeit = liste.filter { it.ts > marke && it.sender != "Ich" }
+    // Was nach dem Aufklappen kommt, ist live: leuchtet kurz auf, gehört aber nicht zu „ungelesen“
+    val offenSeit = if (ChatZustand.offen[schluessel] == true) ChatZustand.geoeffnet.getOrPut(schluessel) { System.currentTimeMillis() } else Long.MAX_VALUE
+    val neuSeit = liste.filter { it.ts > marke && it.ts <= offenSeit && it.sender != "Ich" }
     val fotos = liste.flatMap { it.fotos() }
     var ergebnis by remember(schluessel) { mutableStateOf<Ergebnis?>(null) }
     var laeuft by remember(schluessel) { mutableStateOf(false) }
@@ -24611,6 +24754,7 @@ fun ChatKarte(
     fun oeffnen() {
         // Aufklappen = gelesen; die alte Marke zeigt im Chat weiter, was neu war
         ChatZustand.vorher[schluessel] = Gelesen.bis(ctx, schluessel)
+        ChatZustand.geoeffnet[schluessel] = System.currentTimeMillis()
         Gelesen.markiere(ctx, liste)
         ChatPflege.gelesen(ctx, liste)
         ChatZustand.offen[schluessel] = true
@@ -24821,6 +24965,13 @@ fun ChatKarte(
                 }
             }
             if (teil == "inhalt") {
+                // Chat ist offen → was ankommt, ist gelesen (kein Leuchten beim Zuklappen), auch im Messenger
+                LaunchedEffect(neueste.id) {
+                    if (Gelesen.anzahl(ctx, liste) > 0) {
+                        Gelesen.markiere(ctx, liste)
+                        ChatPflege.gelesen(ctx, liste)
+                    }
+                }
                 val gruppe = liste.map { it.sender }.distinct().size > 1
                 val ersteNeue = neuSeit.minByOrNull { it.ts }?.id
                 // Nur die letzten 20 (mindestens alle neuen) – ältere auf Wunsch
@@ -24854,8 +25005,20 @@ fun ChatKarte(
                     }
                     val ich = m.sender == "Ich"
                     val istNeu = neuSeit.any { it.id == m.id }
+                    // Live angekommen: ca. 1 Sekunde sanft aufleuchten (auch nach dem Sprung per goldenem ⤓)
+                    val glanzAuftrag = ChatNeu.glanz[m.id]
+                    val glanz = remember(m.id) { androidx.compose.animation.core.Animatable(0f) }
+                    LaunchedEffect(glanzAuftrag) {
+                        if (glanzAuftrag != null) {
+                            glanz.snapTo(1f)
+                            glanz.animateTo(0f, androidx.compose.animation.core.tween(1400))
+                            ChatNeu.glanz.remove(m.id)
+                        }
+                    }
                     Column(
-                        Modifier.fillMaxWidth(),
+                        Modifier.fillMaxWidth().then(
+                            if (m.id in ChatNeu.wartend) Modifier.onGloballyPositioned { c -> ChatNeu.y[m.id] = c.positionInRoot().y } else Modifier
+                        ),
                         horizontalAlignment = if (ich) Alignment.End else Alignment.Start
                     ) {
                         Column(
@@ -24869,6 +25032,7 @@ fun ChatKarte(
                                         else -> MaterialTheme.colorScheme.surfaceVariant
                                     }
                                 )
+                                .drawBehind { if (glanz.value > 0f) drawRect(akzent.copy(alpha = 0.45f * glanz.value)) }
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
