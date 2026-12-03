@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.20.2 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.20.4 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,17 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.20.4 – Bilder suchen sich selbst
+
+- 🖼 **Kein Titelbild?** Die Karte sucht jetzt von selbst gründlich nach einem Bild (wie früher „Bild suchen“) – dezent mit „Bild wird gesucht“. Der Knopf „🖼 Bild suchen“ erscheint nur noch, wenn auch das scheitert.
+
+## Neu in AI Snip 3.20.3 – Schönerer Player
+
+- 🎛 **Player neu gestaltet:** fester dunkler Hintergrund (nichts scheint mehr durch), Vorschaubild des Artikels, Titel in zwei Zeilen mit Quelle, große Steuerung ⏮ ▶ ⏭ in der Mitte, Fortschritt mit „Satz 3/12“.
+- 🔀 **„▶ Jetzt | 🎧 Hörliste“** als durchgehender Umschalter; Hinweise (z. B. „Handy-Stimme · KI-Limit“) als kleine Pille; „Zur Stelle“ als ↧.
+- 🛠 **Behoben:** In der leeren Hörliste lagen Text und „Danach weiter mit“ übereinander. Jetzt: großes 🎧, darunter „Danach weiter mit“ als eigener Umschalter.
+- 📏 Aufgeklappt höchstens etwa 60 % des Bildschirms – der Rest scrollt im Player.
+
 ## Neu in AI Snip 3.20.2 – Schönere Artikel-Knöpfe
 
 - ▶ **Abspiel-Dreieck sitzt genau mittig** (überall, z. B. beim aufgeklappten Originaltext).
@@ -325,7 +336,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.20.2
+3.20.4
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -4099,6 +4110,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlinx.coroutines.sync.withPermit
 
 /** Dürfen gerade Bilder geladen werden? (Einstellung Immer / Nur WLAN / Aus) */
 fun bilderErlaubt(ctx: Context): Boolean = when (Einst.bilder) {
@@ -4175,16 +4187,27 @@ fun ArtikelBild(
             sucht = true
             val neu = try {
                 // Google-News-Link: erst die echte Seite herausfinden (bei der Suche per Hand notfalls über den Browser)
-                val ziel = if (link.contains("news.google.")) {
-                    GoogleAufloeser.original(link) ?: if (versuch > 0) GoogleAufloeser.aufloesen(link) else null
-                } else link
-                if (ziel != null) Feeds.ogBild(ziel) else null
+                // Gründliche Suche (auch über den unsichtbaren Browser) – höchstens zwei gleichzeitig
+                BildSuche.sperre.withPermit {
+                    val ziel = if (link.contains("news.google.")) {
+                        GoogleAufloeser.original(link) ?: if (versuch > 0) GoogleAufloeser.aufloesen(link) else null
+                    } else link
+                    if (ziel != null) Feeds.ogBild(ziel) else null
+                }
             } catch (_: Exception) {
                 null
             }
             bild = neu?.takeUnless { Standardbild.bekannt(it) } ?: "-"
             Db.get(ctx).setBild(link, bild)
             sucht = false
+        }
+    }
+
+    // Kein Bild gefunden: einmal von selbst gründlich suchen (wie „Bild suchen“) – der Knopf erscheint nur, wenn auch das scheitert
+    LaunchedEffect(link, erlaubt, bild) {
+        if (erlaubt && nachladen && bild == "-" && !sucht && link.startsWith("http") && BildSuche.versuchen(link)) {
+            bild = ""
+            versuch++
         }
     }
 
@@ -4214,8 +4237,23 @@ fun ArtikelBild(
             .then(if (onKlick != null) Modifier.clickable { onKlick() } else Modifier)
     ) {
         Themenkarte(titel, quelle, Modifier.fillMaxSize())
-        // Früher kein Bild gefunden: per Hand noch einmal suchen
-        if (!zeigen && erlaubt && link.startsWith("http") && (bild == "-" || sucht || (bild.isEmpty() && !nachladen))) {
+        // Sucht gerade von selbst: nur ein dezenter Hinweis
+        if (!zeigen && sucht) {
+            Row(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp)
+                    .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(50))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                androidx.compose.material3.CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = Color.White)
+                Text("  Bild wird gesucht", color = Color.White, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        // Knopf nur, wenn die automatische Suche gescheitert ist (bzw. bei Karten ohne Nachladen)
+        val gescheitert = bild == "-" && !sucht && (!nachladen || BildSuche.schonVersucht(link))
+        if (!zeigen && erlaubt && link.startsWith("http") && (gescheitert || (bild.isEmpty() && !nachladen && !sucht))) {
             androidx.compose.material3.TextButton(
                 onClick = { if (!sucht) { bild = ""; versuch++ } },
                 modifier = Modifier
@@ -4431,6 +4469,14 @@ object BildBesser {
 
     /** Je Artikel nur ein Versuch pro Sitzung */
     fun versuchen(link: String): Boolean = versucht.add(link)
+}
+
+/** Automatische gründliche Bildsuche: je Artikel einmal pro Sitzung, höchstens zwei gleichzeitig. */
+object BildSuche {
+    val sperre = kotlinx.coroutines.sync.Semaphore(2)
+    private val versucht = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    fun versuchen(link: String): Boolean = versucht.add(link)
+    fun schonVersucht(link: String): Boolean = link in versucht
 }
 AISNIP_EOF
 
@@ -9747,16 +9793,24 @@ fun HoerlisteListe(dunkel: Boolean, oeffneArtikel: ((String) -> Unit)? = null) {
     val schrift = if (dunkel) Color.White else MaterialTheme.colorScheme.onSurface
     val leise = schrift.copy(alpha = 0.65f)
     val akzent = MaterialTheme.colorScheme.primary
-    if (l.isEmpty()) {
-        Text(
-            "Noch leer – tippe auf einer Karte auf 🎧, dann wird der Artikel hier nacheinander vorgelesen.",
-            style = MaterialTheme.typography.bodySmall, color = leise, modifier = Modifier.padding(8.dp)
-        )
-    }
     var zieht by remember { mutableStateOf<String?>(null) }
     var versatz by remember { mutableFloatStateOf(0f) }
     var zeilenHoehe by remember { mutableIntStateOf(1) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (l.isEmpty()) {
+            // Leere Liste: großes 🎧 mit kurzem Satz
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("🎧", fontSize = 40.sp)
+                Text(
+                    "Noch leer – tippe auf einer Karte auf 🎧.\nDie Artikel werden dann nacheinander vorgelesen.",
+                    style = MaterialTheme.typography.bodySmall, color = leise,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+            }
+        }
         l.forEachIndexed { i, e ->
             key(e.url) {
                 val laeuft = Hoerliste.aktuell == e.url
@@ -9832,17 +9886,25 @@ fun HoerlisteListe(dunkel: Boolean, oeffneArtikel: ((String) -> Unit)? = null) {
                 TextButton(onClick = { Hoerliste.leeren() }) { Text("Liste leeren", color = akzent) }
             }
         }
-        // Wenn die Liste leer ist: wie weiter?
-        Text("Danach weiter mit:", style = MaterialTheme.typography.labelMedium, color = leise)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Wenn die Liste durch ist: wie weiter? (eigener Umschalter)
+        Text("Danach weiter mit", style = MaterialTheme.typography.labelMedium, color = leise, modifier = Modifier.padding(top = 10.dp, start = 4.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(50))
+                .background(if (dunkel) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant)
+                .padding(3.dp)
+        ) {
             listOf("aus" to "Aus", "gemerkt" to "♡ Gemerkt", "feed" to "📰 Feed").forEach { (k, n) ->
                 val an = Einst.hoerDanach == k
                 Box(
                     Modifier
+                        .weight(1f)
                         .clip(RoundedCornerShape(50))
-                        .background(if (an) akzent else if (dunkel) Color.White.copy(alpha = 0.1f) else MaterialTheme.colorScheme.surfaceVariant)
+                        .background(if (an) akzent else Color.Transparent)
                         .combinedClickable(onClick = { Einst.hoerDanach = k })
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(n, style = MaterialTheme.typography.labelMedium, color = if (an) MaterialTheme.colorScheme.onPrimary else schrift)
                 }
@@ -14987,6 +15049,8 @@ object Sprecher {
     /** Text scrollt mit, bis der Nutzer selbst scrollt. */
     var folgen by mutableStateOf(true)
     var bild: Bitmap? = null
+    /** Zählt hoch, wenn das Vorschaubild geladen ist (Player zeigt es dann) */
+    var bildStand by mutableIntStateOf(0)
     var modus by mutableStateOf(Modus.GERAET)
     /** Leiser Hinweis in der Vorleseleiste (z. B. „Handy-Stimme · KI-Limit bis 09:00“) statt eines Toasts. */
     var hinweis by mutableStateOf<String?>(null)
@@ -15251,6 +15315,7 @@ object Sprecher {
         val app = ctx.applicationContext
         bereich.launch {
             bild = ladeBitmap(app, bildUrl)
+            bildStand++
             sitzungAktualisieren()
             VorleseService.aktualisieren(app)
         }
@@ -17204,6 +17269,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.platform.LocalConfiguration
 
 val AKZENTE = listOf(
     0xFF6750A4, 0xFF1E88E5, 0xFF00897B, 0xFF43A047, 0xFFF4511E, 0xFFE53935, 0xFFD81B60, 0xFF546E7A
@@ -17765,7 +17831,10 @@ fun Modifier.wischenErkennen(): Modifier = pointerInput(Unit) {
     }
 }
 
-/** Dunkle Steuerleiste, unten angeheftet: Satz zurück/vor, Pause/Weiter, Position, Tempo, Zur Stelle, Beenden. */
+/**
+ * Vorlese-Player unten: Mini-Leiste (Standard) oder aufgeklappt mit Vorschaubild, Titel, großer Steuerung,
+ * Fortschritt und den Reitern „▶ Jetzt“ / „🎧 Hörliste“. Fester, undurchsichtiger Hintergrund.
+ */
 @Composable
 fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = null, oeffneArtikel: ((String) -> Unit)? = null) {
     val ctx = LocalContext.current
@@ -17782,11 +17851,20 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
     val weich = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntSize>(
         dampingRatio = 0.85f, stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
     )
+    val id = Sprecher.textId ?: ""
+    val quelle = when {
+        video -> "Video"
+        id.startsWith("http") -> ArtikelLeser.host(id).removePrefix("www.")
+        id.startsWith("scan:") -> "Scan"
+        else -> "AI Snip"
+    }
+    val maxHoehe = (LocalConfiguration.current.screenHeightDp * 0.6f).dp
+    val hintergrund = Brush.verticalGradient(listOf(Color(0xFF23262F), Color(0xFF15171D)))
     Surface(
-        color = Color(0xF214161C),
+        color = Color.Transparent,
         contentColor = Color.White,
-        shape = RoundedCornerShape(if (gross) 20.dp else 16.dp),
-        shadowElevation = 8.dp,
+        shape = RoundedCornerShape(if (gross) 22.dp else 16.dp),
+        shadowElevation = 12.dp,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = if (gross) 6.dp else 4.dp)
@@ -17806,8 +17884,9 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
     ) {
         Column(
             Modifier
+                .background(hintergrund)
                 .animateContentSize(weich)
-                .padding(horizontal = if (gross) 10.dp else 6.dp, vertical = if (gross) 4.dp else 0.dp)
+                .padding(horizontal = if (gross) 12.dp else 6.dp, vertical = if (gross) 4.dp else 0.dp)
         ) {
             // Griff: antippen klappt auf/zu
             if (!video) {
@@ -17815,50 +17894,27 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
                     Modifier
                         .align(Alignment.CenterHorizontally)
                         .clickable { Einst.spielerGross = !Einst.spielerGross }
-                        .padding(horizontal = 16.dp, vertical = 3.dp)
+                        .padding(horizontal = 20.dp, vertical = 4.dp)
                 ) {
-                    Box(
-                        Modifier
-                            .size(width = 28.dp, height = 3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White.copy(alpha = 0.28f))
-                    )
+                    Box(Modifier.size(width = 32.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.3f)))
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    (if (video) "🎬 " else if (Sprecher.modus == Modus.KI) "🎙 " else "🔊 ") +
-                        (liste?.let { (nr, n) -> "🎧 $nr/$n · " } ?: "") +
-                        Sprecher.titel.ifBlank { if (video) "Video" else "Zusammenfassung" },
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = if (gross) 0.dp else 6.dp)
-                        .then(
-                            when {
-                                video && oeffneVideo != null -> Modifier.clickable { oeffneVideo() }
-                                !gross -> Modifier.clickable { Einst.spielerGross = true }
-                                else -> Modifier
-                            }
-                        ),
-                    color = Color.White.copy(alpha = 0.85f)
-                )
-                if (gross && !video && !Sprecher.folgen) {
-                    TextButton(onClick = { Sprecher.folgen = true }) { Text("↧ Zur Stelle", color = akzent) }
-                }
-                if (video && oeffneVideo != null) {
-                    TextButton(onClick = oeffneVideo) { Text("Bild", color = akzent) }
-                }
-                // Mini-Leiste: ⏭ nächster Artikel der Hörliste
-                if (!gross && liste != null) {
-                    Box(
-                        Modifier.size(32.dp).clip(CircleShape).clickable { Hoerliste.naechster(ctx) },
-                        contentAlignment = Alignment.Center
-                    ) { Text("⏭", color = Color.White, fontSize = 16.sp) }
-                }
-                // Mini-Leiste: kleiner Abspielknopf direkt in der Zeile
-                if (!gross) {
+            if (!gross) {
+                // ---------- Mini-Leiste ----------
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        (if (Sprecher.modus == Modus.KI) "🎙 " else "🔊 ") +
+                            (liste?.let { (nr, m) -> "🎧 $nr/$m · " } ?: "") +
+                            Sprecher.titel.ifBlank { "Zusammenfassung" },
+                        style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier.weight(1f).padding(start = 6.dp).clickable { Einst.spielerGross = true }
+                    )
+                    if (liste != null) {
+                        Box(Modifier.size(32.dp).clip(CircleShape).clickable { Hoerliste.naechster(ctx) }, contentAlignment = Alignment.Center) {
+                            Text("⏭", color = Color.White, fontSize = 16.sp)
+                        }
+                    }
                     Box(
                         Modifier
                             .padding(horizontal = 4.dp)
@@ -17870,123 +17926,11 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
                     ) {
                         WiedergabeSymbol(Sprecher.spricht, MaterialTheme.colorScheme.onPrimary, 15.dp)
                     }
-                }
-                IconButton(onClick = { Sprecher.ausklingen(ctx) }, modifier = Modifier.size(if (gross) 44.dp else 36.dp)) {
-                    Icon(
-                        Icons.Default.Close, contentDescription = "Beenden", tint = Color.White,
-                        modifier = Modifier.size(if (gross) 22.dp else 18.dp)
-                    )
-                }
-            }
-            androidx.compose.animation.AnimatedVisibility(
-                visible = gross,
-                enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(280)) +
-                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(280, delayMillis = 60)),
-                exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(240)) +
-                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160))
-            ) {
-                Column {
-                    val hw = Sprecher.hinweis
-                    if (hw != null && Sprecher.modus == Modus.GERAET) {
-                        Text(
-                            hw, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 2.dp)
-                        )
-                    }
-                    if (!video) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 4.dp)) {
-                            SpielerChip("▶ Jetzt", reiter == "jetzt") { reiter = "jetzt" }
-                            SpielerChip("🎧 Hörliste (${Hoerliste.liste.size})", reiter == "liste") { reiter = "liste" }
-                        }
-                    }
-                    if (!video && reiter == "liste") {
-                        Box(Modifier.heightIn(max = 330.dp).verticalScroll(rememberScrollState()).padding(bottom = 6.dp)) {
-                            HoerlisteListe(dunkel = true, oeffneArtikel = oeffneArtikel)
-                        }
-                    } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { Sprecher.zurueck(ctx) }) {
-                            Text(if (video) "⏪ 10" else "⏮", fontSize = if (video) 16.sp else 22.sp, color = Color.White)
-                        }
-                        Box(
-                            Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(akzent)
-                                .clickable { if (Sprecher.spricht) Sprecher.pause() else Sprecher.weiter(ctx) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            WiedergabeSymbol(Sprecher.spricht, MaterialTheme.colorScheme.onPrimary)
-                        }
-                        TextButton(onClick = { Sprecher.vor(ctx) }) {
-                            Text(if (video) "10 ⏩" else "⏭", fontSize = if (video) 16.sp else 22.sp, color = Color.White)
-                        }
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            when {
-                                Sprecher.laedt && video -> "Lädt …"
-                                Sprecher.laedt -> "Stimme wird erzeugt …"
-                                video -> Sprecher.zeit(ziehMs?.toLong() ?: Sprecher.posMs) + " / " + Sprecher.zeit(Sprecher.dauerMs)
-                                else -> "${Sprecher.index + 1}/$n"
-                            },
-                            style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f)
-                        )
-                        // Video: Tempo weiterschalten (Vorlesen: Tempo-Chips darunter)
-                        if (video) TextButton(onClick = { Sprecher.tempoSetzen(ctx, Sprecher.naechstesTempo()) }) {
-                            Text(tempoText(Einst.tempo), color = Color.White)
-                        }
-                    }
-                    val farben = SliderDefaults.colors(
-                        thumbColor = akzent,
-                        activeTrackColor = akzent,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-                        activeTickColor = Color.Transparent,
-                        inactiveTickColor = Color.Transparent
-                    )
-                    if (video) {
-                        val dauer = Sprecher.dauerMs.toFloat()
-                        if (dauer > 0f) {
-                            Slider(
-                                value = (ziehMs ?: Sprecher.posMs.toFloat()).coerceIn(0f, dauer),
-                                onValueChange = { ziehMs = it },
-                                onValueChangeFinished = {
-                                    ziehMs?.let { Sprecher.suche(it.toLong()) }
-                                    ziehMs = null
-                                },
-                                valueRange = 0f..dauer,
-                                colors = farben,
-                                modifier = Modifier.height(28.dp)
-                            )
-                        }
-                    } else if (n > 1) {
-                        Slider(
-                            value = Sprecher.index.toFloat().coerceIn(0f, (n - 1).toFloat()),
-                            onValueChange = {
-                                Sprecher.folgen = false
-                                if (Sprecher.spricht) {
-                                    warAktiv = true
-                                    Sprecher.pause()
-                                }
-                                Sprecher.index = it.roundToInt()
-                            },
-                            onValueChangeFinished = {
-                                if (warAktiv) {
-                                    warAktiv = false
-                                    Sprecher.weiter(ctx)
-                                }
-                            },
-                            valueRange = 0f..(n - 1).toFloat(),
-                            steps = (n - 2).coerceIn(0, 200),
-                            colors = farben,
-                            modifier = Modifier.height(28.dp)
-                        )
-                    }
-                    if (!video) SpielerExtras(oeffneArtikel)
+                    IconButton(onClick = { Sprecher.ausklingen(ctx) }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Beenden", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
-            }
-            // Mini-Leiste: hauchdünner Fortschrittsstrich
-            if (!gross) {
+                // hauchdünner Fortschrittsstrich
                 val anteil by androidx.compose.animation.core.animateFloatAsState(
                     if (n > 0) (Sprecher.index + 1f) / n else 0f, androidx.compose.animation.core.tween(400), label = "fortschritt"
                 )
@@ -17999,6 +17943,181 @@ fun VorleseLeiste(modifier: Modifier = Modifier, oeffneVideo: (() -> Unit)? = nu
                         .background(Color.White.copy(alpha = 0.18f))
                 ) {
                     Box(Modifier.fillMaxWidth(anteil).height(2.dp).background(akzent))
+                }
+            } else {
+                // ---------- Aufgeklappt: Kopf ----------
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                    val stand = Sprecher.bildStand
+                    val vorschau = remember(id, stand) { Sprecher.bild?.asImageBitmap() }
+                    Box(
+                        Modifier
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Brush.linearGradient(listOf(akzent, MaterialTheme.colorScheme.tertiary)))
+                            .clickable(enabled = video && oeffneVideo != null) { oeffneVideo?.invoke() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (vorschau != null) {
+                            androidx.compose.foundation.Image(
+                                vorschau, contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(if (video) "🎬" else "🎧", fontSize = 24.sp)
+                        }
+                    }
+                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                        Text(
+                            Sprecher.titel.ifBlank { if (video) "Video" else "Zusammenfassung" },
+                            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis, color = Color.White
+                        )
+                        Text(
+                            quelle + (liste?.let { (nr, m) -> " · 🎧 $nr/$m" } ?: "") + if (Sprecher.modus == Modus.KI) " · 🎙 KI-Stimme" else "",
+                            style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f), maxLines = 1
+                        )
+                    }
+                    if (!video && !Sprecher.folgen) {
+                        IconButton(onClick = { Sprecher.folgen = true }, modifier = Modifier.size(40.dp)) {
+                            Text("↧", color = akzent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    IconButton(onClick = { Sprecher.ausklingen(ctx) }, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Beenden", tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                }
+                // Hinweis als kleine Pille („Handy-Stimme · KI-Limit bis 09:00“)
+                val hw = Sprecher.hinweis
+                if (hw != null && Sprecher.modus == Modus.GERAET) {
+                    Box(
+                        Modifier
+                            .padding(top = 6.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    ) {
+                        Text(hw, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                // ---------- Steuerung mittig ----------
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.size(48.dp).clip(CircleShape).clickable { Sprecher.zurueck(ctx) }, contentAlignment = Alignment.Center) {
+                        Text(if (video) "⏪10" else "⏮", fontSize = if (video) 15.sp else 24.sp, color = Color.White)
+                    }
+                    Box(
+                        Modifier
+                            .padding(horizontal = 18.dp)
+                            .size(60.dp)
+                            .clip(CircleShape)
+                            .background(akzent)
+                            .clickable { if (Sprecher.spricht) Sprecher.pause() else Sprecher.weiter(ctx) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        WiedergabeSymbol(Sprecher.spricht, MaterialTheme.colorScheme.onPrimary, 26.dp)
+                    }
+                    Box(Modifier.size(48.dp).clip(CircleShape).clickable { Sprecher.vor(ctx) }, contentAlignment = Alignment.Center) {
+                        Text(if (video) "10⏩" else "⏭", fontSize = if (video) 15.sp else 24.sp, color = Color.White)
+                    }
+                }
+                // ---------- Fortschritt ----------
+                val farben = SliderDefaults.colors(
+                    thumbColor = akzent,
+                    activeTrackColor = akzent,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+                    activeTickColor = Color.Transparent,
+                    inactiveTickColor = Color.Transparent
+                )
+                if (video) {
+                    val dauer = Sprecher.dauerMs.toFloat()
+                    if (dauer > 0f) {
+                        Slider(
+                            value = (ziehMs ?: Sprecher.posMs.toFloat()).coerceIn(0f, dauer),
+                            onValueChange = { ziehMs = it },
+                            onValueChangeFinished = {
+                                ziehMs?.let { Sprecher.suche(it.toLong()) }
+                                ziehMs = null
+                            },
+                            valueRange = 0f..dauer,
+                            colors = farben,
+                            modifier = Modifier.height(28.dp)
+                        )
+                    }
+                } else if (n > 1) {
+                    Slider(
+                        value = Sprecher.index.toFloat().coerceIn(0f, (n - 1).toFloat()),
+                        onValueChange = {
+                            Sprecher.folgen = false
+                            if (Sprecher.spricht) {
+                                warAktiv = true
+                                Sprecher.pause()
+                            }
+                            Sprecher.index = it.roundToInt()
+                        },
+                        onValueChangeFinished = {
+                            if (warAktiv) {
+                                warAktiv = false
+                                Sprecher.weiter(ctx)
+                            }
+                        },
+                        valueRange = 0f..(n - 1).toFloat(),
+                        steps = (n - 2).coerceIn(0, 200),
+                        colors = farben,
+                        modifier = Modifier.height(28.dp)
+                    )
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        when {
+                            Sprecher.laedt && video -> "Lädt …"
+                            Sprecher.laedt -> "Stimme wird erzeugt …"
+                            video -> Sprecher.zeit(ziehMs?.toLong() ?: Sprecher.posMs) + " / " + Sprecher.zeit(Sprecher.dauerMs)
+                            n > 0 -> "Satz ${Sprecher.index + 1}/$n"
+                            else -> ""
+                        },
+                        style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f), modifier = Modifier.weight(1f)
+                    )
+                    if (video) {
+                        if (oeffneVideo != null) TextButton(onClick = oeffneVideo) { Text("Bild", color = akzent) }
+                        TextButton(onClick = { Sprecher.tempoSetzen(ctx, Sprecher.naechstesTempo()) }) { Text(tempoText(Einst.tempo), color = Color.White) }
+                    }
+                }
+                if (!video) {
+                    // ---------- Reiter als Umschalter ----------
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .padding(3.dp)
+                    ) {
+                        listOf("jetzt" to "▶ Jetzt", "liste" to "🎧 Hörliste (${Hoerliste.liste.size})").forEach { (k, t) ->
+                            val an = reiter == k
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (an) akzent else Color.Transparent)
+                                    .clickable { reiter = k }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    t, style = MaterialTheme.typography.labelLarge,
+                                    color = if (an) MaterialTheme.colorScheme.onPrimary else Color.White.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                    }
+                    // Inhalt der Reiter – höchstens ca. 60 % des Bildschirms, darin scrollbar
+                    Column(Modifier.heightIn(max = maxHoehe * 0.55f).verticalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
+                        if (reiter == "liste") HoerlisteListe(dunkel = true, oeffneArtikel = oeffneArtikel)
+                        else SpielerExtras(oeffneArtikel)
+                    }
                 }
             }
         }
