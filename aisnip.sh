@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.19.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.19.2 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,10 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.19.2 – Sende-Helfer findet den Chat selbst
+
+- 🔍 **„Chat ist nicht mehr verknüpft“ behoben:** Gibt es keinen direkten Weg in den Chat (z. B. Gruppe, deren Benachrichtigung schon weg ist, oder Kontakt ohne Nummer), sucht der Sende-Helfer den Chat jetzt selbst in WhatsApp – erst in der Chatliste, sonst über 🔍 Suchen – und macht dann mit Zitat, Reaktion oder Anruf weiter.
+
 ## Neu in AI Snip 3.19.1 – Feed: nichts rutscht weg, schärfere Bilder
 
 - 📌 **Angeschaute Artikel bleiben an ihrem Platz** im Feed – sie werden nur etwas blasser. Vorher rutschten gelesene Favoriten- und Eil-Artikel weit nach unten. Auch mit „Ungelesen“ bleiben sie sichtbar, bis du neu lädst.
@@ -289,7 +293,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.19.1
+3.19.2
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -13250,7 +13254,54 @@ class SendeHelfer : AccessibilityService() {
         return fotos.maxByOrNull { oben(it) }
     }
 
-    private fun chatOffen(w: List<AccessibilityNodeInfo>) = suche(w) { it.isEditable && it.isVisibleToUser }.isNotEmpty()
+    /** Ist ein Chat offen? (Nachrichtenfeld unten – nicht das Suchfeld der Chatliste) */
+    private fun chatOffen(w: List<AccessibilityNodeInfo>): Boolean {
+        val hoehe = resources.displayMetrics.heightPixels
+        return suche(w) { n ->
+            n.isEditable && n.isVisibleToUser && (
+                (n.viewIdResourceName ?: "").endsWith(":id/entry") ||
+                    (n.hintText ?: "").toString().lowercase().let { it.contains("nachricht") || it.contains("message") } ||
+                    // Nachrichtenfeld sitzt unten, das Suchfeld der Chatliste oben
+                    oben(n) > hoehe * 0.35
+                )
+        }.isNotEmpty()
+    }
+
+    private fun gleicherName(a: String, b: String): Boolean = ChatName.normal(a).equals(ChatName.normal(b), ignoreCase = true)
+
+    /**
+     * Kein direkter Link zum Chat (z. B. Gruppe ohne Benachrichtigung): in WhatsApp selbst suchen –
+     * erst in der Chatliste, sonst über 🔍 Suchen. Danach geht es normal weiter.
+     */
+    private fun chatSuchen(a: HelferAktion, w: List<AccessibilityNodeInfo>, jetzt: Long) {
+        a.suchVersuche++
+        if (a.suchVersuche > 25) {
+            fertig(a, false, "Chat „${a.chatName}“ in WhatsApp nicht gefunden – bitte selbst öffnen")
+            return
+        }
+        a.zuletzt = jetzt
+        // 1) Name sichtbar (Chatliste oder Suchergebnis) → antippen
+        val treffer = suche(w) { n ->
+            n.isVisibleToUser && !n.isEditable && n.text?.toString()?.trim()?.let { gleicherName(it, a.chatName) } == true
+        }.firstOrNull()
+        if (treffer != null && klicken(treffer)) {
+            a.seit = jetzt
+            return
+        }
+        // 2) Suchfeld offen → Namen eintippen
+        val feld = suche(w) { it.isEditable && it.isVisibleToUser }.firstOrNull()
+        if (feld != null) {
+            if (feld.text?.toString()?.trim() != a.chatName) {
+                val daten = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, a.chatName) }
+                feld.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, daten)
+            }
+            return
+        }
+        // 3) 🔍 Suchen öffnen (vorher ggf. zum Reiter „Chats“)
+        val lupe = suche(w) { n -> n.isVisibleToUser && beschriftung(n).let { it == "suchen" || it == "search" || it == "suche" || it == "chats durchsuchen" } }.firstOrNull()
+        if (lupe != null && klicken(lupe)) return
+        suche(w) { n -> n.isVisibleToUser && beschriftung(n) == "chats" }.firstOrNull()?.let { klicken(it) }
+    }
 
     private fun ausfuehren(a: HelferAktion) {
         val jetzt = System.currentTimeMillis()
@@ -13268,6 +13319,11 @@ class SendeHelfer : AccessibilityService() {
         if (jetzt - a.zuletzt < 250) return
         val w = wurzeln()
         if (w.isEmpty()) return
+        // Nur die App ging auf: den Chat selbst suchen
+        if (a.suchen && !chatOffen(w)) {
+            chatSuchen(a, w, jetzt)
+            return
+        }
         if (a.art == "anruf") {
             anruf(a, w, jetzt)
             return
@@ -13462,11 +13518,24 @@ class HelferAktion(
     var zuletzt = 0L
     var seit = System.currentTimeMillis()
     var ohneZitat = false
+    /** Kein direkter Link: der Helfer sucht den Chat in WhatsApp über [chatName] */
+    var suchen = false
+    var chatName = ""
+    var suchVersuche = 0
 
     companion object {
         /** Chat im Messenger öffnen; false = Chat nicht sicher (nur die App) → nichts automatisch tun. */
         fun chatOeffnen(ctx: Context, key: String, pkg: String, einzelName: String?): Boolean {
             val m = Antworten.ueberMessenger(ctx, key, "", pkg, einzelName)
+            // Nur die App ging auf: der Helfer sucht den Chat selbst (Chatliste bzw. 🔍)
+            val a = SendeHelfer.aktion
+            if (m == "App geöffnet" && a != null && a.pkg == pkg) {
+                a.suchen = true
+                a.chatName = key.substringAfter(" · ")
+                a.bis += 15_000
+                android.widget.Toast.makeText(ctx, "WhatsApp geöffnet – AI Snip sucht den Chat „${a.chatName}“ …", android.widget.Toast.LENGTH_SHORT).show()
+                return true
+            }
             if (m == "App geöffnet" || m.startsWith("Text kopiert")) {
                 android.widget.Toast.makeText(
                     ctx, if (m == "App geöffnet") "Chat ist nicht mehr verknüpft – bitte in der App auswählen" else m,
