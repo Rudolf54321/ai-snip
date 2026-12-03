@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.20.5 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.21 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,15 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.21 – Serien-Kamera mit Filmstreifen & Cover aus dem Netz
+
+- 🎞 **Filmstreifen in der Serien-Kamera:** Bilderstapel unten links antippen – alle Aufnahmen nummeriert nebeneinander, die Kamera bleibt offen.
+- ✕ **Löschen mit Rückgängig:** ✕ am Bild löscht sofort, 4 Sekunden lang „↶ Rückgängig“. Bei geteilten Doppelseiten lässt sich jede Hälfte einzeln löschen. „🗑 Alle“ verwirft die ganze Serie (mit Rückfrage).
+- ↶ **Neu aufnehmen:** Bild antippen → große Kontrolle mit Zuschnitt, 🗑 Löschen und „↶ Neu aufnehmen“ – das nächste Foto ersetzt genau diese Seite an derselben Stelle.
+- ↔ **Reihenfolge ändern:** Bild im Filmstreifen lange drücken und ziehen.
+- 🌐 **Titelbild aus dem Netz:** Nach einem Scan in ein Buch oder eine Magazin-Ausgabe sucht AI Snip das passende Cover – Bücher über die ISBN (Open Library, Google Books), Magazine per KI-Websuche. Bis zu 3 Vorschläge zum Antippen, „📷 Eigenes Foto behalten“ geht immer. Ist Seite 1 schon die Titelseite, bleibt dein Foto. Cover aus dem Netz tragen ein kleines 🌐.
+- ⚙ Einstellungen → „📚 Titelbilder für Scans“: an (Standard) / aus, auf Wunsch nur im WLAN.
+
 ## Neu in AI Snip 3.20.5 – Gleich große Knöpfe
 
 - ♡ **Merken-Knopf so groß wie die anderen** – auch nach dem Antippen (großes ❤ bleibt).
@@ -340,7 +349,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.20.5
+3.21
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1337,7 +1346,12 @@ object Ai {
         val beitraege: List<Pair<String, String>> = emptyList(),
         /** Magazin: Seitennummern (ab 1) je Beitrag – leer = unbekannt */
         val beitragSeiten: List<List<Int>> = emptyList(),
-        val anbieter: String = ""
+        val anbieter: String = "",
+        /** Für die Cover-Suche: ISBN, Verlag, Ausgabe; ist Seite 1 die Titelseite? */
+        val isbn: String = "",
+        val verlag: String = "",
+        val ausgabe: String = "",
+        val titelseite: Boolean = false
     )
 
     /**
@@ -1358,7 +1372,8 @@ object Ai {
                     "'## Details' (nur Wichtiges, kurz). Kein Fazit."
             "buch" ->
                 "Es handelt sich um Seiten aus einem Buch. TYP: buch. Ignoriere Kopfzeilen, Fußzeilen und Seitenzahlen. " +
-                    "Zusätzliche Kopfzeilen: BUCH: Buchtitel und AUTOR: Name (nur wenn erkennbar, z. B. Cover oder Kopfzeile, sonst leer). " +
+                    "Zusätzliche Kopfzeilen: BUCH: Buchtitel und AUTOR: Name (nur wenn erkennbar, z. B. Cover oder Kopfzeile, sonst leer), " +
+                    "ISBN: Nummer und VERLAG: Name (nur wenn auf den Seiten zu lesen), TITELSEITE: ja, wenn die erste Seite das Buchcover ist, sonst nein. " +
                     "TITEL ist ein kurzer Titel für diesen Abschnitt (Kapitelname oder worum es geht). " +
                     "Erzählendes Buch (Roman): je vorkommender Person eine Zeile 'FIGUR: Name | wer sie ist (kurz)'. " +
                     "Sachbuch: je wichtigem Begriff eine Zeile 'BEGRIFF: Begriff | kurze Erklärung'. " +
@@ -1368,7 +1383,8 @@ object Ai {
                     "'## Merksätze' (2–4). Nimm nichts vorweg, was nicht in diesem Text steht." + KEINE_WDH
             "magazin" ->
                 "Es handelt sich um eine Magazinseite, die mehrere Beiträge enthalten kann. TYP: magazin. Zusätzliche Kopfzeilen: " +
-                    "MAGAZIN: Name des Magazins und AUSGABE: Heftnummer oder Datum (nur wenn erkennbar). TITEL: Thema der Seite. " +
+                    "MAGAZIN: Name des Magazins und AUSGABE: Heftnummer oder Datum (nur wenn erkennbar), VERLAG: Name (wenn erkennbar), " +
+                    "TITELSEITE: ja, wenn die erste Seite die Titelseite (Cover) des Hefts ist, sonst nein. TITEL: Thema der Seite. " +
                     "Der Text enthält Seitenmarken [[Seite n]]. " +
                     "Nach dem --- folgt für JEDEN Beitrag eine eigene Zeile '=== Titel des Beitrags | Seiten: n' (bzw. 'n-m' oder 'n, m' – " +
                     "die Seitenmarken, auf denen dieser Beitrag steht) und darunter seine Zusammenfassung " +
@@ -1447,8 +1463,23 @@ object Ai {
             figuren = figuren.filter { it.split("|").getOrNull(1)?.isNotBlank() == true },
             beitraege = beitraegeSauber,
             beitragSeiten = beitragSeiten,
-            anbieter = r.anbieter
+            anbieter = r.anbieter,
+            isbn = feld("ISBN"),
+            verlag = feld("VERLAG"),
+            ausgabe = feld("AUSGABE"),
+            titelseite = feld("TITELSEITE").lowercase().startsWith("j")
         )
+    }
+
+    /** 🌐 Cover-Suche: KI sucht im Web Seiten bzw. Bilder genau dieser Ausgabe / dieses Buchs. */
+    suspend fun coverSuchen(beschreibung: String): List<String> = withContext(Dispatchers.IO) {
+        val system = "Suche im Web das Titelbild (Cover) genau dieser Ausgabe bzw. dieses Buchs. " +
+            "Antworte NUR mit bis zu 4 URLs, je Zeile eine – bevorzugt direkte Bildadressen des Covers (.jpg, .png, .webp), " +
+            "sonst Seiten (Verlag, Shop, Kiosk, Bibliothek), auf denen genau diese Ausgabe mit ihrem Cover zu sehen ist. Keine Erklärungen."
+        val r = mitAusweich(true) { id -> rufe(id, system, listOf("user" to beschreibung), emptyList(), true) }
+        (Regex("https?://[^\\s)\\]>\"']+").findAll(r.text).map { it.value.trimEnd('.', ',', ';') }.toList() +
+            r.links.flatMap { listOf(it.first, it.second) }.filter { it.startsWith("http") })
+            .distinct().take(6)
     }
 
     /** Übersetzung mit erkannter Ausgangssprache. */
@@ -5765,6 +5796,289 @@ object ChatPflege {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Cover.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Cover.kt' <<'AISNIP_EOF'
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 🌐 Titelbilder für Bücher und Magazin-Ausgaben aus dem Netz:
+ * Bücher über ISBN bzw. Titel/Autor (Open Library, Google Books), Magazine/Comics per KI-Websuche.
+ * Erst als Vorschläge – übernommen wird nur, was du antippst.
+ */
+object Cover {
+    /** status: "" = offen, "netz" = Cover aus dem Netz gewählt, "eigen" = eigenes Foto */
+    data class Info(val bild: String = "", val quelle: String = "", val vorschlaege: List<String> = emptyList(), val status: String = "")
+
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private fun sp() = App.ctx.getSharedPreferences("cover", Context.MODE_PRIVATE)
+    var rev by mutableIntStateOf(0)
+    val sucht = mutableStateMapOf<Long, Boolean>()
+
+    fun info(id: Long): Info {
+        @Suppress("UNUSED_VARIABLE") val r = rev
+        return try {
+            val j = JSONObject(sp().getString("c_$id", null) ?: return Info())
+            val v = j.optJSONArray("v") ?: JSONArray()
+            Info(j.optString("bild"), j.optString("quelle"), (0 until v.length()).map { v.getString(it) }, j.optString("status"))
+        } catch (_: Exception) {
+            Info()
+        }
+    }
+
+    fun setzen(id: Long, i: Info) {
+        val j = JSONObject().put("bild", i.bild).put("quelle", i.quelle).put("v", JSONArray(i.vorschlaege)).put("status", i.status)
+        sp().edit().putString("c_$id", j.toString()).apply()
+        rev++
+    }
+
+    /** Gewähltes Cover aus dem Netz (sonst null → eigenes Foto) */
+    fun bild(id: Long): String? = info(id).takeIf { it.status == "netz" && it.bild.startsWith("http") }?.bild
+
+    fun waehlen(id: Long, url: String) = setzen(id, info(id).copy(bild = url, quelle = ArtikelLeser.host(url).removePrefix("www."), status = "netz"))
+    fun eigenes(id: Long) = setzen(id, info(id).copy(status = "eigen"))
+    fun neuWaehlen(id: Long) = setzen(id, info(id).copy(status = ""))
+
+    // ---------- Erkannte Angaben (ISBN, Verlag, Ausgabe) je Sammlung ----------
+    private fun meta(id: Long): JSONObject = try {
+        JSONObject(sp().getString("m_$id", "{}") ?: "{}")
+    } catch (_: Exception) {
+        JSONObject()
+    }
+
+    private fun metaMerken(id: Long, isbn: String, verlag: String, ausgabe: String) {
+        val m = meta(id)
+        if (isbn.isNotBlank()) m.put("isbn", isbn)
+        if (verlag.isNotBlank()) m.put("verlag", verlag)
+        if (ausgabe.isNotBlank()) m.put("ausgabe", ausgabe)
+        sp().edit().putString("m_$id", m.toString()).apply()
+    }
+
+    /** Nach einem Scan in ein Buch / eine Ausgabe: Angaben merken und (wenn erlaubt) Vorschläge suchen. */
+    fun nachScan(ctx: Context, id: Long, a: Ai.ScanAuswertung, neu: Boolean) {
+        metaMerken(id, a.isbn, a.verlag, a.ausgabe)
+        val i = info(id)
+        if (i.status.isNotEmpty() || i.vorschlaege.isNotEmpty()) return
+        // Seite 1 ist schon die Titelseite: dein eigenes Foto ist das Cover (Suche nur auf Wunsch)
+        if (neu && a.titelseite) {
+            eigenes(id)
+            return
+        }
+        if (!Einst.coverSuche) return
+        if (Einst.coverNurWlan && !imWlan(ctx)) return
+        suchen(ctx, id, auto = true)
+    }
+
+    fun suchen(ctx: Context, id: Long, auto: Boolean) {
+        if (sucht[id] == true) return
+        val c = ctx.applicationContext
+        sucht[id] = true
+        bereich.launch {
+            try {
+                val s = Db.get(c).sammlung(id) ?: return@launch
+                val m = meta(id)
+                val l = withContext(Dispatchers.IO) {
+                    kandidaten(s.typ, s.titel, s.autor, m.optString("ausgabe"), m.optString("verlag"), m.optString("isbn"))
+                }
+                val alt = info(id)
+                setzen(id, alt.copy(vorschlaege = l, status = if (alt.status == "netz" && !auto) "" else alt.status))
+                if (l.isEmpty() && !auto) Toast.makeText(c, "Kein passendes Cover gefunden", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                if (!auto) Toast.makeText(c, "Cover-Suche: " + fehlerText(e), Toast.LENGTH_LONG).show()
+                DevLog.log("E741", "Cover-Suche fehlgeschlagen", e)
+            } finally {
+                sucht.remove(id)
+            }
+        }
+    }
+
+    private fun json(url: String): JSONObject? = try {
+        JSONObject(Net.get(url, "E740", geduldig = false).second)
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Gibt es das Bild? (Open Library liefert bei ?default=false sonst 404) */
+    private fun vorhanden(url: String): Boolean = try {
+        val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        c.requestMethod = "HEAD"
+        c.connectTimeout = 6_000
+        c.readTimeout = 6_000
+        c.instanceFollowRedirects = true
+        val ok = c.responseCode in 200..299 && (c.contentType ?: "image").startsWith("image")
+        c.disconnect()
+        ok
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun googleBooks(q: String): List<String> {
+        val j = json("https://www.googleapis.com/books/v1/volumes?maxResults=3&q=" + android.net.Uri.encode(q)) ?: return emptyList()
+        val items = j.optJSONArray("items") ?: return emptyList()
+        return (0 until items.length()).mapNotNull { i ->
+            val links = items.optJSONObject(i)?.optJSONObject("volumeInfo")?.optJSONObject("imageLinks") ?: return@mapNotNull null
+            val u = links.optString("large").ifBlank { links.optString("medium") }.ifBlank { links.optString("thumbnail") }
+            u.takeIf { it.isNotBlank() }?.replace("http://", "https://")?.replace("&edge=curl", "")?.let { if (it.contains("books/content")) "$it&fife=w800" else it }
+        }
+    }
+
+    private fun openLibrary(titel: String, autor: String): List<String> {
+        val q = "https://openlibrary.org/search.json?limit=3&title=" + android.net.Uri.encode(titel) +
+            (if (autor.isNotBlank()) "&author=" + android.net.Uri.encode(autor) else "")
+        val docs = json(q)?.optJSONArray("docs") ?: return emptyList()
+        return (0 until docs.length()).mapNotNull { i ->
+            docs.optJSONObject(i)?.optInt("cover_i", 0)?.takeIf { it > 0 }?.let { "https://covers.openlibrary.org/b/id/$it-L.jpg" }
+        }
+    }
+
+    private val BILD = Regex("\\.(jpe?g|png|webp)(\\?|$)", RegexOption.IGNORE_CASE)
+
+    /** Bis zu 3 Vorschläge – Bücher zuerst über ISBN, Magazine/Comics per KI-Websuche. */
+    suspend fun kandidaten(typ: String, titel: String, autor: String, ausgabe: String, verlag: String, isbn: String): List<String> {
+        val out = mutableListOf<String>()
+        val nummer = isbn.filter { it.isDigit() || it == 'X' || it == 'x' }
+        if (typ == "buch") {
+            if (nummer.length == 10 || nummer.length == 13) {
+                val ol = "https://covers.openlibrary.org/b/isbn/$nummer-L.jpg?default=false"
+                if (vorhanden(ol)) out += ol
+                out += googleBooks("isbn:$nummer")
+            }
+            if (out.size < 3 && titel.isNotBlank() && !titel.startsWith("Buch vom")) {
+                out += googleBooks("intitle:\"$titel\"" + if (autor.isNotBlank()) " inauthor:\"$autor\"" else "")
+                if (out.size < 3) out += openLibrary(titel, autor)
+            }
+        }
+        if (out.size < 3 && titel.isNotBlank() && !titel.startsWith("Magazin vom") && !titel.startsWith("Buch vom")) {
+            // Magazin/Comic (oder Buch ohne Treffer): KI sucht im Web die Seite dieser Ausgabe → deren Titelbild
+            val beschreibung = listOf(
+                (if (typ == "buch") "Buch: " else "Magazin/Heft: ") + titel,
+                autor.takeIf { it.isNotBlank() }?.let { "Autor: $it" },
+                ausgabe.takeIf { it.isNotBlank() }?.let { "Ausgabe: $it" },
+                verlag.takeIf { it.isNotBlank() }?.let { "Verlag: $it" }
+            ).filterNotNull().joinToString("\n")
+            val urls = try {
+                Ai.coverSuchen(beschreibung)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            for (u in urls) {
+                if (out.size >= 3) break
+                val b = if (BILD.containsMatchIn(u)) u else try {
+                    Feeds.ogBild(u)
+                } catch (_: Exception) {
+                    null
+                }
+                if (b != null && b.startsWith("http") && !Standardbild.bekannt(b)) out += b.removeSuffix(BildBesser.KLEIN)
+            }
+        }
+        return out.distinctBy { ArtikelLeser.fotoSchluessel(it) }.take(3)
+    }
+}
+
+/** Unter dem Cover in der Buch-/Ausgaben-Ansicht: Vorschläge wählen, Quelle, anderes Bild, eigenes Foto. */
+@Composable
+fun CoverWahl(b: Sammlung) {
+    val ctx = LocalContext.current
+    val i = Cover.info(b.id)
+    val akzent = MaterialTheme.colorScheme.primary
+    when {
+        Cover.sucht[b.id] == true -> Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            Text("  🌐 Cover wird im Netz gesucht …", style = MaterialTheme.typography.bodySmall)
+        }
+        i.status.isEmpty() && i.vorschlaege.isNotEmpty() -> Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("🌐 Titelbild wählen", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    i.vorschlaege.forEach { u ->
+                        AsyncImage(
+                            model = u, contentDescription = "Cover-Vorschlag", contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(92.dp).height(130.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(2.dp, akzent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                .clickable { Cover.waehlen(b.id, u) }
+                        )
+                    }
+                }
+                Row {
+                    TextButton(onClick = { Cover.eigenes(b.id) }) { Text("📷 Eigenes Foto behalten") }
+                }
+            }
+        }
+        i.status == "netz" -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("🌐 Cover aus dem Netz · ${i.quelle}", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+            TextButton(onClick = { Cover.neuWaehlen(b.id); if (i.vorschlaege.size < 2) Cover.suchen(ctx, b.id, auto = false) }) { Text("Anderes") }
+            TextButton(onClick = { Cover.eigenes(b.id) }) { Text("📷 Eigenes") }
+        }
+        else -> TextButton(onClick = {
+            if (i.vorschlaege.isNotEmpty()) Cover.neuWaehlen(b.id) else Cover.suchen(ctx, b.id, auto = false)
+        }) { Text("🌐 Cover aus dem Netz") }
+    }
+}
+
+/** Kleines 🌐-Zeichen auf Covern aus dem Netz. */
+@Composable
+fun NetzMarke(modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .padding(4.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color.Black.copy(alpha = 0.5f))
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+    ) { Text("🌐", style = MaterialTheme.typography.labelSmall) }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Db.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Db.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -7269,6 +7583,9 @@ object Einst {
     var zitatEcht by BoolP("zitat_echt", true)
     /** 3.20: Hörliste – Gehörtes entfernen, danach weiter mit (aus/gemerkt/feed); gemerkte KI-Stimme beim Umschalten */
     var hoerWeg by BoolP("hoer_weg", true)
+    /** 3.21: Titelbilder für Bücher/Ausgaben aus dem Netz suchen (Standard an), auf Wunsch nur im WLAN */
+    var coverSuche by BoolP("cover_suche", true)
+    var coverNurWlan by BoolP("cover_nur_wlan", false)
     var hoerDanach by StrP("hoer_danach", "aus")
     var kiStimmeGemerkt by StrP("ki_stimme_gemerkt", "")
     /** 3.12: automatisch als Messenger erkannte Apps (Chat-Format in der Benachrichtigung), | getrennt */
@@ -13607,11 +13924,14 @@ object ScanWerk {
                         if (vorhanden != null && vorhanden.titel.startsWith("Buch vom") && a.buch.isNotBlank()) db.sammlungSetzen(sid, a.buch, a.autor.ifBlank { null })
                         else db.sammlungSetzen(sid)
                         if (a.figuren.isNotEmpty()) db.figurenMischen(sid, a.figuren)
+                        // 🌐 Titelbild aus dem Netz (Vorschläge zum Antippen)
+                        Cover.nachScan(c, sid, a, neu = vorhanden == null)
                         fertig = db.scanSpeichern(Scan(0, ts, "buch", a.titel, a.buch.ifBlank { vorhanden?.titel ?: "" }, a.datum, text, a.zf, pfade, emptyList(), emptyList(), sid))
                     }
                     "magazin" -> {
                         val sid = vorhanden?.id ?: db.sammlungNeu("magazin", neuTitel.ifBlank { a.buch.ifBlank { "Magazin vom $datumHeute" } }, "")
                         db.sammlungSetzen(sid)
+                        Cover.nachScan(c, sid, a, neu = vorhanden == null)
                         val teile = a.beitraege.ifEmpty { listOf(a.titel to a.zf) }
                         val ids = teile.mapIndexed { i, (titel, zf) ->
                             // Jeder Beitrag bekommt nur seine Seiten (Fotos + erkannter Text) – sonst alle
@@ -14301,6 +14621,11 @@ import java.io.File
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.graphicsLayer
 
 /** Ein Foto der Serie: erst das eingefrorene Bild, dann der gefundene Zuschnitt. */
 private class SerienFoto(val pfad: String) {
@@ -14337,8 +14662,56 @@ fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
     var kamera by remember { mutableStateOf<Camera?>(null) }
     var blitz by remember { mutableStateOf(false) }
     val teilbar = typ.isBlank() || typ == "buch" || typ == "magazin"
+    // Filmstreifen mit allen Aufnahmen, Kontrollansicht von Hand geöffnet, nächste Aufnahme ersetzt Seite …
+    var streifen by remember { mutableStateOf(false) }
+    var manuell by remember { mutableStateOf(false) }
+    var ersetzen by remember { mutableStateOf<SerienFoto?>(null) }
+    var alleFrage by remember { mutableStateOf(false) }
+    // Gelöscht mit „Rückgängig“ (4 Sekunden), danach endgültig
+    var meldung by remember { mutableStateOf<String?>(null) }
+    var meldungNr by remember { mutableStateOf(0) }
+    var rueckgaengig by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var endgueltig by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun abschliessen() {
+        endgueltig?.invoke()
+        endgueltig = null
+        rueckgaengig = null
+        meldung = null
+    }
+
+    /** Ganze Aufnahme löschen oder – bei geteilter Doppelseite – nur eine Hälfte ([haelfte] 0 = links, 1 = rechts). */
+    fun loeschen(f: SerienFoto, haelfte: Int? = null) {
+        abschliessen()
+        val pos = fotos.indexOf(f)
+        if (pos < 0) return
+        val t = f.teile
+        if (haelfte != null && t != null && t.size > 1) {
+            val rest = t.filterIndexed { i, _ -> i != haelfte }
+            f.teile = rest
+            ScanWerk.vorarbeit[f.pfad] = rest
+            meldung = "Seite ${pos + 1} " + (if (haelfte == 0) "links" else "rechts") + " gelöscht"
+            rueckgaengig = {
+                f.teile = t
+                ScanWerk.vorarbeit[f.pfad] = t
+            }
+            endgueltig = {}
+        } else {
+            fotos.remove(f)
+            if (zeige === f) zeige = null
+            if (ersetzen === f) ersetzen = null
+            meldung = "Seite ${pos + 1} gelöscht"
+            rueckgaengig = { fotos.add(pos.coerceAtMost(fotos.size), f) }
+            endgueltig = {
+                ScanWerk.vorarbeit.remove(f.pfad)
+                File(f.pfad).delete()
+            }
+        }
+        meldungNr++
+    }
 
     fun beenden() {
+        abschliessen()
         ScanWerk.serienTyp = ""
         fertig(fotos.map { it.pfad })
     }
@@ -14397,7 +14770,18 @@ fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
                     ausloesend = false
                     blitz = true
                     val foto = SerienFoto(f.absolutePath)
-                    fotos.add(foto)
+                    // „↶ Neu aufnehmen“: die neue Aufnahme ersetzt genau diese Seite
+                    val alt = ersetzen
+                    val pos = alt?.let { fotos.indexOf(it) } ?: -1
+                    if (alt != null && pos >= 0) {
+                        fotos[pos] = foto
+                        ScanWerk.vorarbeit.remove(alt.pfad)
+                        File(alt.pfad).delete()
+                    } else {
+                        fotos.add(foto)
+                    }
+                    ersetzen = null
+                    manuell = false
                     zeige = foto
                     letzte = foto
                     scope.launch {
@@ -14432,10 +14816,16 @@ fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
         File(f.pfad).delete()
     }
 
-    // Kontrolle: sobald der Zuschnitt da ist, 2 Sekunden zeigen, dann weich ausblenden
+    // Kontrolle: sobald der Zuschnitt da ist, 2 Sekunden zeigen, dann weich ausblenden (von Hand geöffnet: bleibt)
     val aktuell = zeige
-    LaunchedEffect(aktuell, aktuell?.teile) {
-        if (aktuell?.teile != null) {
+    LaunchedEffect(meldungNr) {
+        if (meldung != null) {
+            delay(4_000)
+            abschliessen()
+        }
+    }
+    LaunchedEffect(aktuell, aktuell?.teile, manuell) {
+        if (aktuell?.teile != null && !manuell) {
             delay(2_000)
             if (zeige === aktuell) zeige = null
         }
@@ -14507,15 +14897,99 @@ fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
                     Modifier
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.72f))
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { zeige = null },
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            zeige = null
+                            manuell = false
+                        },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (f != null) KontrollBild(f, fotos.indexOf(f) + 1, onNochmal = { nochmal() })
+                    if (f != null) KontrollBild(
+                        f, fotos.indexOf(f) + 1, manuell,
+                        onNochmal = { nochmal() },
+                        onLoeschen = { h ->
+                            loeschen(f, h)
+                            if (h == null) {
+                                zeige = null
+                                manuell = false
+                            }
+                        },
+                        onNeu = {
+                            ersetzen = f
+                            zeige = null
+                            manuell = false
+                        },
+                        onSchliessen = {
+                            zeige = null
+                            manuell = false
+                        }
+                    )
+                }
+            }
+
+            // „↶ Neu aufnehmen“ aktiv: Hinweis oben
+            val ers = ersetzen
+            if (ers != null && fotos.indexOf(ers) >= 0) {
+                Row(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 64.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xFFFFC107).copy(alpha = 0.9f))
+                        .padding(start = 14.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("↶ Nächstes Foto ersetzt Seite ${fotos.indexOf(ers) + 1}", color = Color.Black, style = MaterialTheme.typography.labelLarge)
+                    TextButton(onClick = { ersetzen = null }) { Text("✕", color = Color.Black) }
+                }
+            }
+
+            // 🎞 Filmstreifen: alle Aufnahmen – ✕ löschen, antippen = Kontrolle, lange drücken + ziehen = Reihenfolge
+            AnimatedVisibility(
+                visible = streifen && fotos.isNotEmpty(),
+                enter = fadeIn(tween(200)) + androidx.compose.animation.expandVertically(tween(250)),
+                exit = fadeOut(tween(200)) + androidx.compose.animation.shrinkVertically(tween(200)),
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 118.dp)
+            ) {
+                Filmstreifen(
+                    fotos,
+                    onAntippen = { f ->
+                        zeige = f
+                        manuell = true
+                    },
+                    onLoeschen = { f, h -> loeschen(f, h) },
+                    onAlle = { alleFrage = true },
+                    onVerschieben = { von, nach ->
+                        if (von in fotos.indices && nach in fotos.indices) fotos.add(nach, fotos.removeAt(von))
+                    }
+                )
+            }
+
+            // Gelöscht · Rückgängig
+            val m = meldung
+            if (m != null) {
+                Row(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = if (streifen) 220.dp else 118.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xEE2A2D36))
+                        .padding(start = 16.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("🗑 $m", style = MaterialTheme.typography.labelLarge)
+                    TextButton(onClick = {
+                        rueckgaengig?.invoke()
+                        rueckgaengig = null
+                        endgueltig = null
+                        meldung = null
+                    }) { Text("↶ Rückgängig", color = MaterialTheme.colorScheme.primary) }
                 }
             }
 
             // 1× / 2× über dem Auslöser
-            Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 122.dp)) {
+            Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (streifen && fotos.isNotEmpty()) 222.dp else 122.dp)) {
                     // 1× / 2× schnell wechseln (zeigt auch den Finger-Zoom an)
                     Box(
                         Modifier
@@ -14544,7 +15018,8 @@ fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     val v = fotos.lastOrNull()?.vorschau
                     if (v != null) {
-                        Box {
+                        // Antippen: Filmstreifen mit allen Aufnahmen auf/zu
+                        Box(Modifier.clickable { streifen = !streifen }) {
                             androidx.compose.foundation.Image(
                                 remember(v) { v.asImageBitmap() }, null, contentScale = ContentScale.Crop,
                                 modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)).border(2.dp, Color.White, RoundedCornerShape(10.dp))
@@ -14588,6 +15063,117 @@ fun SerienKamera(typ: String, fertig: (List<String>) -> Unit) {
             }
         }
     }
+    if (alleFrage) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { alleFrage = false },
+            title = { Text("Alle ${fotos.size} Aufnahmen verwerfen?") },
+            text = { Text("Die Fotos dieser Serie werden gelöscht. Die Kamera bleibt offen.") },
+            confirmButton = {
+                Button(onClick = {
+                    alleFrage = false
+                    abschliessen()
+                    fotos.forEach {
+                        ScanWerk.vorarbeit.remove(it.pfad)
+                        File(it.pfad).delete()
+                    }
+                    fotos.clear()
+                    zeige = null
+                    ersetzen = null
+                    streifen = false
+                }) { Text("🗑 Alle verwerfen") }
+            },
+            dismissButton = { TextButton(onClick = { alleFrage = false }) { Text("Abbrechen") } }
+        )
+    }
+}
+
+/** 🎞 Alle Aufnahmen der Serie nebeneinander. */
+@Composable
+private fun Filmstreifen(
+    fotos: List<SerienFoto>,
+    onAntippen: (SerienFoto) -> Unit,
+    onLoeschen: (SerienFoto, Int?) -> Unit,
+    onAlle: () -> Unit,
+    onVerschieben: (Int, Int) -> Unit
+) {
+    val breitePx = with(androidx.compose.ui.platform.LocalDensity.current) { 66.dp.toPx() }
+    var zieht by remember { mutableStateOf<SerienFoto?>(null) }
+    var dx by remember { mutableStateOf(0f) }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = 0.55f))
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // 🗑 Alle verwerfen
+        Box(
+            Modifier.size(width = 52.dp, height = 74.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFFE53935).copy(alpha = 0.35f)).clickable { onAlle() },
+            contentAlignment = Alignment.Center
+        ) { Text("🗑\nAlle", style = MaterialTheme.typography.labelSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
+        fotos.forEachIndexed { i, f ->
+            val teile = f.teile
+            val haelften = teile != null && teile.size > 1
+            val bilder: List<Bitmap?> = if (haelften) teile!!.map { it.bild } else listOf(teile?.firstOrNull()?.bild ?: f.vorschau)
+            Row(
+                Modifier
+                    .graphicsLayer { translationX = if (zieht === f) dx else 0f; alpha = if (zieht === f) 0.85f else 1f }
+                    .pointerInput(f) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { zieht = f; dx = 0f },
+                            onDragEnd = { zieht = null; dx = 0f },
+                            onDragCancel = { zieht = null; dx = 0f }
+                        ) { c, d ->
+                            c.consume()
+                            dx += d.x
+                            val pos = fotos.indexOf(f)
+                            if (dx > breitePx * 0.6f && pos < fotos.lastIndex) {
+                                onVerschieben(pos, pos + 1)
+                                dx -= breitePx
+                            } else if (dx < -breitePx * 0.6f && pos > 0) {
+                                onVerschieben(pos, pos - 1)
+                                dx += breitePx
+                            }
+                        }
+                    },
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                bilder.forEachIndexed { h, b ->
+                    Box(
+                        Modifier
+                            .size(width = 56.dp, height = 74.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.DarkGray)
+                            .clickable { onAntippen(f) }
+                    ) {
+                        if (b != null) {
+                            androidx.compose.foundation.Image(
+                                remember(b) { b.asImageBitmap() }, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Text(
+                            "${i + 1}" + if (haelften) (if (h == 0) "L" else "R") else "",
+                            style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.align(Alignment.BottomStart).padding(3.dp).clip(RoundedCornerShape(4.dp))
+                                .background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 4.dp)
+                        )
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(2.dp)
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.65f))
+                                .clickable { onLoeschen(f, if (haelften) h else null) },
+                            contentAlignment = Alignment.Center
+                        ) { Text("✕", style = MaterialTheme.typography.labelSmall, color = Color.White) }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** Runder, halbtransparenter Knopf auf dem Kamerabild. */
@@ -14605,7 +15191,10 @@ private fun RundKnopf(text: String, hervor: Boolean = false, onClick: () -> Unit
 
 /** Das gerade aufgenommene Foto (bzw. beide Hälften einer Doppelseite) mit dem gefundenen Rahmen. */
 @Composable
-private fun KontrollBild(f: SerienFoto, nr: Int, onNochmal: () -> Unit) {
+private fun KontrollBild(
+    f: SerienFoto, nr: Int, manuell: Boolean,
+    onNochmal: () -> Unit, onLoeschen: (Int?) -> Unit, onNeu: () -> Unit, onSchliessen: () -> Unit
+) {
     val akzent = MaterialTheme.colorScheme.primary
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 20.dp),
@@ -14663,7 +15252,21 @@ private fun KontrollBild(f: SerienFoto, nr: Int, onNochmal: () -> Unit) {
                 style = MaterialTheme.typography.titleSmall
             )
             Spacer(Modifier.weight(1f, fill = false))
-            Button(onClick = onNochmal) { Text("↶ Nochmal") }
+            if (!manuell) Button(onClick = onNochmal) { Text("↶ Nochmal") }
+        }
+        // Von Hand geöffnet (Filmstreifen): Löschen, Neu aufnehmen, Schließen
+        if (manuell) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = { onLoeschen(null) }) { Text("🗑 Löschen") }
+                Button(onClick = onNeu) { Text("↶ Neu aufnehmen") }
+                TextButton(onClick = onSchliessen) { Text("Schließen", color = Color.White) }
+            }
+            if ((teile?.size ?: 0) > 1) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { onLoeschen(0) }) { Text("🗑 Nur linke Hälfte", color = Color.White) }
+                    TextButton(onClick = { onLoeschen(1) }) { Text("🗑 Nur rechte Hälfte", color = Color.White) }
+                }
+            }
         }
     }
 }
@@ -21086,6 +21689,15 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: Sc
             )
         }
 
+        KlappKarte("📚 Titelbilder für Scans", zusammenfassung = if (Einst.coverSuche) "An" + (if (Einst.coverNurWlan) " · nur im WLAN" else "") else "Aus") {
+            Schalter("Titelbilder für Bücher & Ausgaben aus dem Netz suchen", Einst.coverSuche) { Einst.coverSuche = it }
+            if (Einst.coverSuche) Schalter("Nur im WLAN", Einst.coverNurWlan) { Einst.coverNurWlan = it }
+            Text(
+                "Nach einem Serien-Scan sucht AI Snip das passende Cover (Bücher über die ISBN, Magazine per Websuche) und zeigt bis zu 3 Vorschläge – übernommen wird nur, was du antippst.",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
         BriefingKarte(oeffne)
 
         VideoPlayerKarte()
@@ -22737,6 +23349,8 @@ val HILFE = listOf(
         "✂ Zuschneiden: AI Snip sucht den Artikel im Foto automatisch (Überschrift + zugehörige Spalte, ohne Menüs und Werbung). Ecken ziehen – eine Lupe hilft beim genauen Setzen; schräg gezogene Ecken werden gerade entzerrt. ✨ Auto · ⟳ Drehen · ⬚ Ganzes Bild · ☀ Lesbar (mehr Kontrast für Papierfotos – sofort in der Vorschau sichtbar). Bei Magazin, Buch und Dokument schneidet Auto eng am Text zu; ein Typwechsel setzt den Zuschnitt neu.",
         "Mehrere Seiten: „📷 ➕ Seite“ unten neben „Übernehmen“ (Kamera, Serie oder Galerie). Die Seitenleiste springt zur aktuellen Seite; ein Vorschaubild lange drücken = nach vorne, nach hinten oder entfernen.",
         "📚 Serie (Scans → 📷 → Serie, oder ➕ Seite → Serie): Die Kamera bleibt offen. Nach jedem Foto zeigt AI Snip 2 Sekunden den automatischen Zuschnitt, dann geht es gleich weiter. ↶ Nochmal verwirft das Foto, 🔦 Licht, „⫿ Doppelseiten teilen“ bei Buch und Magazin. Die Vorschau zeigt genau das spätere Foto; zoomen mit zwei Fingern oder „1× / 2×“. Drehen, Teilen und Rahmen laufen schon beim Fotografieren – „✓ Fertig“ ist sofort im Zuschnitt.",
+        "🎞 In der Serie den Bilderstapel unten links antippen: Filmstreifen mit allen Aufnahmen. ✕ löscht (4 Sekunden ↶ Rückgängig), antippen öffnet die Kontrolle mit 🗑 Löschen und ↶ Neu aufnehmen (das nächste Foto ersetzt genau diese Seite), lange drücken und ziehen ändert die Reihenfolge, „🗑 Alle“ verwirft die Serie. Bei Doppelseiten lässt sich jede Hälfte einzeln löschen.",
+        "🌐 Titelbild aus dem Netz: Nach einem Scan in ein Buch oder eine Ausgabe sucht AI Snip das passende Cover (Bücher über die ISBN, Magazine per Websuche) und zeigt bis zu 3 Vorschläge unter dem Cover – antippen übernimmt, „📷 Eigenes Foto behalten“ bleibt beim eigenen. Ist Seite 1 schon die Titelseite, bleibt dein Foto. Einstellungen → „📚 Titelbilder für Scans“.",
         "Typ oben wählen: 📰 Artikel oder 📄 Dokument (Brief, Rechnung, Bescheid) – AI Snip schlägt ihn selbst vor. Mehrere Seiten: ➕ Seite, ◀ ▶ zum Umsortieren, 🗑 zum Entfernen.",
         "Die Texterkennung läuft auf dem Handy (Google ML Kit) – das Foto verlässt das Handy nicht, nur der erkannte Text geht an die KI.",
         "Artikel: Zusammenfassung wie im Feed. „🔎 Artikel im Netz suchen“ sucht über Google News (kostenlos) und zeigt bis zu 3 Funde als aufklappbare Unterkarten – aufgeklappt wie ein Artikel aus dem Feed, mit „⚖ Vergleichen“ (Foto gegen Online-Fassung). Findet Google News nichts, sucht die KI im Web.",
@@ -26137,11 +26751,13 @@ fun BuchKachel(b: Sammlung, onClick: () -> Unit) {
                 .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 12.dp, bottomEnd = 12.dp))
                 .background(MaterialTheme.colorScheme.secondaryContainer)
         ) {
-            if (cover != null) {
+            val netz = Cover.bild(b.id)
+            if (cover != null || netz != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(ctx).data(File(cover)).size(400).crossfade(true).build(),
+                    model = ImageRequest.Builder(ctx).data(netz ?: File(cover!!)).size(400).crossfade(true).build(),
                     contentDescription = b.titel, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
                 )
+                if (netz != null) NetzMarke(Modifier.align(Alignment.TopEnd))
             } else {
                 Text("📖", modifier = Modifier.align(Alignment.Center), style = MaterialTheme.typography.headlineMedium)
             }
@@ -26166,10 +26782,12 @@ fun SammlungKarte(b: Sammlung, modifier: Modifier = Modifier, onClick: () -> Uni
                     .clip(RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp, topEnd = 10.dp, bottomEnd = 10.dp))
                     .background(MaterialTheme.colorScheme.secondaryContainer)
             ) {
-                if (cover != null) AsyncImage(
-                    model = ImageRequest.Builder(ctx).data(File(cover)).size(300).build(),
+                val netz = Cover.bild(b.id)
+                if (cover != null || netz != null) AsyncImage(
+                    model = ImageRequest.Builder(ctx).data(netz ?: File(cover!!)).size(300).build(),
                     contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
                 ) else Text(if (b.typ == "buch") "📖" else "📘", modifier = Modifier.align(Alignment.Center))
+                if (netz != null) NetzMarke(Modifier.align(Alignment.TopEnd))
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -26260,11 +26878,13 @@ fun SammlungAnsicht(
                     .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 14.dp, bottomEnd = 14.dp))
                     .background(MaterialTheme.colorScheme.secondaryContainer)
             ) {
-                if (cover != null) AsyncImage(
-                    model = ImageRequest.Builder(ctx).data(File(cover)).size(500).crossfade(true).build(),
+                val netz = Cover.bild(b.id)
+                if (cover != null || netz != null) AsyncImage(
+                    model = ImageRequest.Builder(ctx).data(netz ?: File(cover!!)).size(500).crossfade(true).build(),
                     contentDescription = b.titel, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
                 ) else Text(if (buch) "📖" else "📘", modifier = Modifier.align(Alignment.Center), style = MaterialTheme.typography.headlineMedium)
                 Box(Modifier.width(7.dp).fillMaxSize().background(Color.Black.copy(alpha = 0.18f)))
+                if (netz != null) NetzMarke(Modifier.align(Alignment.TopEnd))
             }
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -26277,6 +26897,8 @@ fun SammlungAnsicht(
                 TextButton(onClick = { umbenennen = true }, contentPadding = PaddingValues(0.dp)) { Text("✎ Titel ändern") }
             }
         }
+        // 🌐 Titelbild aus dem Netz: Vorschläge wählen, Quelle, anderes Bild, eigenes Foto
+        CoverWahl(b)
         Box {
             Button(onClick = { menue = true }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                 Text(if (buch) "➕ Weiterlesen – Seiten scannen" else "➕ Weitere Seite dieser Ausgabe")
