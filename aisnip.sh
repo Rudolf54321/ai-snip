@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.18.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.19.1 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,20 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.19.1 – Feed: nichts rutscht weg, schärfere Bilder
+
+- 📌 **Angeschaute Artikel bleiben an ihrem Platz** im Feed – sie werden nur etwas blasser. Vorher rutschten gelesene Favoriten- und Eil-Artikel weit nach unten. Auch mit „Ungelesen“ bleiben sie sichtbar, bis du neu lädst.
+- 🖼 **Schärfere Titelbilder im Feed:** Liefert eine Seite (z. B. Ruhr Nachrichten) im Feed nur ein kleines Vorschaubild, holt sich die Karte einmal das große Titelbild der Seite. Beim Öffnen eines Artikels wird sein großes Bild auch für die Karte übernommen.
+
+## Neu in AI Snip 3.19 – Antworten, Reaktionen & Anrufe
+
+- ↩ **Auf eine Nachricht antworten:** Blase nach rechts wischen oder lange drücken → Antworten. Über dem Feld steht das Zitat (bei Fotos mit Vorschaubild), in deiner Antwort-Blase auch – antippen springt zur Originalnachricht.
+- 👍 **Reaktionen:** Blase lange drücken → 👍 ❤️ 😂 😮 😢 🙏 oder ➕ für alle Emojis. Die Reaktion steht klein unter der Blase. Dazu im Menü: 📋 Kopieren, ⤴ Teilen, 🌍 Übersetzen.
+- 🔁 **Echt in WhatsApp:** Mit eingeschaltetem Sende-Helfer öffnet AI Snip kurz WhatsApp, hält die Nachricht gedrückt, tippt „Antworten“ bzw. das Emoji und kommt zurück. Findet er die Nachricht nicht, geht die Antwort ohne Zitat raus.
+- 📞 **Verpasste Anrufe** aus WhatsApp & Co. als rote Blase im richtigen Chat – zählen als neu, stehen in der Zusammenfassung („Mama hat 2× angerufen“). „📞 Zurückrufen“ öffnet den Chat und tippt mit Sende-Helfer gleich auf Anrufen.
+- 🟢 **Jemand ruft an,** während du in AI Snip bist: schmale grüne Leiste oben – antippen führt zum Anruf.
+- ⚙ **Einstellungen:** Anrufe anzeigen und Anruf-Leiste (Chats → Speicher), „Antworten mit Zitat: Echt / Schnell“ beim Sende-Helfer.
+
 ## Neu in AI Snip 3.18.1 – Vorlesen von vorn
 
 - ▶ **Vorlesen beginnt immer am Anfang** – auch wenn der Text schon einmal (teilweise) vorgelesen wurde. „▶ Weiter“ gibt es nur, wenn du mitten im Text pausiert hast.
@@ -275,7 +289,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.18.1
+3.19.1
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -816,6 +830,7 @@ object Ai {
         val bilder = bildMsgs.mapNotNull { ChatBilder.fuerKi(it.fotos().first()) }
         val system = profil.anweisung + "\n\n" + stilZeile() + (if (kurz) "\n" + LAENGEN["kurz"] else "") +
             "\nAntworte ausschließlich auf ${Einst.sprache}." +
+            (if (msgs.any { Anrufe.istAnruf(it.text) }) "\nVerpasste Anrufe (📞/🎥) erwähne knapp mit Uhrzeit, z. B. „Mama hat 2× angerufen (14:32, 15:10)“." else "") +
             (if (bilder.isNotEmpty()) "\nDie angehängten Bilder gehören zu den mit [Foto n] markierten Nachrichten – erwähne sie jeweils in einem kurzen Satz (was darauf zu sehen ist)." else "")
         val fmt = SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY)
         val user = "Fasse diese Nachrichten zusammen:\n\n" + msgs.joinToString("\n") { m ->
@@ -2451,6 +2466,175 @@ private fun AndereAppKarte(pkg: String, l: List<Msg>) {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Anrufe.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Anrufe.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.app.Notification
+import android.app.PendingIntent
+import android.content.Context
+import android.service.notification.StatusBarNotification
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/** Ein Anruf, der gerade klingelt oder läuft (WhatsApp & Co.). */
+class AnrufLaufend(val key: String, val pkg: String, val app: String, val name: String, val video: Boolean, val pi: PendingIntent?)
+
+/**
+ * Anrufe aus Messengern: verpasste Anrufe als Blase im richtigen Chat, laufende Anrufe als schmale Leiste.
+ * Telefon-Anrufe (Wähl-App) bleiben außen vor.
+ */
+object Anrufe {
+    private val I = RegexOption.IGNORE_CASE
+    val VERPASST = Regex("(verpasste[rns]?|entgangene[rns]?|missed)\\s+(\\p{L}+\\s+)?(sprach|video|gruppen|audio|voice|group)?\\s*-?\\s*(anrufe?|calls?|videoanrufe?|sprachanrufe?|gruppenanrufe?)", I)
+    private val VIDEO = Regex("video", I)
+    /** Text der gespeicherten Anruf-Blase */
+    val BLASE = Regex("^(📞|🎥) Verpasster (Sprach|Video)anruf")
+
+    /** Der gerade klingelnde/laufende Anruf (für die Leiste oben) */
+    var laufend by mutableStateOf<AnrufLaufend?>(null)
+
+    fun istAnruf(text: String) = BLASE.containsMatchIn(text)
+    fun istVideo(text: String) = text.startsWith("🎥")
+
+    private fun telefon(pkg: String) =
+        pkg.contains("dialer", true) || pkg.contains("incallui", true) || pkg.contains("telecom", true) || pkg.endsWith(".phone")
+
+    /**
+     * Anruf-Benachrichtigung? true = erledigt (nicht weiter als Chat-Nachricht verarbeiten).
+     * Laufend → Leiste; verpasst → Anruf-Blase im Chat der Person.
+     */
+    fun pruefen(ctx: Context, sbn: StatusBarNotification, label: String): Boolean {
+        val pkg = sbn.packageName
+        if (telefon(pkg) || !Messenger.ist(pkg)) return false
+        val n = sbn.notification
+        val ex = n.extras
+        val titel = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: ""
+        val text = (ex.getCharSequence(Notification.EXTRA_TEXT) ?: "").toString().trim()
+
+        // Klingelt / läuft
+        if (n.category == Notification.CATEGORY_CALL) {
+            if (Einst.anrufLeiste) {
+                laufend = AnrufLaufend(
+                    sbn.key, pkg, label, titel.ifBlank { label }, VIDEO.containsMatchIn("$titel $text"),
+                    n.fullScreenIntent ?: n.contentIntent
+                )
+            }
+            return true
+        }
+
+        val verpasst = n.category == Notification.CATEGORY_MISSED_CALL || VERPASST.containsMatchIn(titel) || VERPASST.containsMatchIn(text)
+        if (!verpasst) return false
+        if (!Einst.anrufeZeigen) return true
+        val db = Db.get(ctx)
+        db.appGesehen(pkg, label, true)
+        if (!db.appEnabled(pkg)) return true
+
+        // Wer hat angerufen? Meist steht die Person im Titel, sonst im Text („Verpasster Anruf von Mama“)
+        var name = if (VERPASST.containsMatchIn(titel) || titel.equals(label, true) || titel.isBlank()) text else titel
+        Regex("(?:von|from)\\s+(.+)$", I).find(name)?.let { name = it.groupValues[1].trim() }
+        // Sammelmeldung („3 verpasste Anrufe“) ist keiner Person zuzuordnen
+        if (name.isBlank() || VERPASST.containsMatchIn(name) || name.equals(label, true)) return true
+        val chat = ChatName.normal(name)
+        if ("$pkg|$chat" in Einst.ausgeschlossen()) return true
+
+        val video = VIDEO.containsMatchIn("$titel $text")
+        val anzahl = Regex("(\\d+)\\s+(verpasste|entgangene|missed)", I).find("$titel $text")?.groupValues?.get(1)?.toIntOrNull() ?: 1
+        val zeit = if (n.`when` > 0) n.`when` else sbn.postTime
+        val blase = (if (video) "🎥 Verpasster Videoanruf" else "📞 Verpasster Sprachanruf") + if (anzahl > 1) " ($anzahl×)" else ""
+        val avatar = ChatBilder.avatarAusIcon(ctx, n.getLargeIcon(), "$pkg|$chat")
+        val msg = Msg(pkg = pkg, app = label, chat = chat, sender = chat, text = blase, ts = zeit, avatar = avatar)
+        if (db.insertMsg(msg, "$pkg|anruf|$chat|${zeit / 60_000}|$anzahl")) {
+            Live.rev++
+            SnipWidget.auffrischen(ctx)
+        }
+        return true
+    }
+
+    fun entfernt(sbn: StatusBarNotification) {
+        if (laufend?.key == sbn.key) laufend = null
+    }
+
+    /**
+     * 📞 Zurückrufen: Chat im Messenger öffnen; mit Sende-Helfer tippt AI Snip dort gleich auf Anrufen.
+     */
+    fun zurueckrufen(ctx: Context, schluessel: String, pkg: String, einzelName: String?, video: Boolean) {
+        val helfer = SendeHelfer.aktiv(ctx) && (pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b")
+        if (helfer) SendeHelfer.aktion = HelferAktion("anruf", pkg, video = video, bis = System.currentTimeMillis() + 15_000)
+        if (!HelferAktion.chatOeffnen(ctx, schluessel, pkg, einzelName)) {
+            SendeHelfer.aktion = null
+            return
+        }
+        if (!helfer) Toast.makeText(ctx, "Chat geöffnet – oben auf ${if (video) "🎥" else "📞"} tippen", Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** Schmale Leiste oben, solange jemand anruft: „📞 Mama ruft an“ – antippen = zum Anruf. */
+@Composable
+fun AnrufLeiste(modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    val a = Anrufe.laufend
+    AnimatedVisibility(
+        visible = a != null,
+        enter = slideInVertically(tween(300)) { -it } + fadeIn(tween(300)),
+        exit = slideOutVertically(tween(250)) { -it } + fadeOut(tween(250)),
+        modifier = modifier
+    ) {
+        val x = a ?: return@AnimatedVisibility
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = Color(0xFF2E7D32),
+            contentColor = Color.White,
+            shadowElevation = 8.dp,
+            modifier = Modifier.fillMaxWidth().clickable {
+                try {
+                    x.pi?.let { Antworten.ausloesen(ctx, it) } ?: appOeffnen(ctx, x.pkg)
+                } catch (_: Exception) {
+                    appOeffnen(ctx, x.pkg)
+                }
+            }
+        ) {
+            Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (x.video) "🎥" else "📞", fontSize = 20.sp)
+                Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    Text("${x.name} ruft an", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${x.app} · antippen zum Annehmen", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f))
+                }
+                IconButton(onClick = { Anrufe.laufend = null }) { Text("✕", color = Color.White) }
+            }
+        }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Antworten.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Antworten.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -3968,6 +4152,23 @@ fun ArtikelBild(
         }
     }
 
+    // Nur kleines Vorschaubild aus dem Feed: einmal das große Titelbild der Seite holen (wie beim Öffnen)
+    LaunchedEffect(link, bild, erlaubt) {
+        if (erlaubt && bild.startsWith("http") && BildBesser.klein(bild) && link.startsWith("http") &&
+            !link.contains("news.google.") && BildBesser.versuchen(link)
+        ) {
+            val neu = try {
+                Feeds.ogBild(link)
+            } catch (_: Exception) {
+                null
+            }
+            if (neu != null && neu.startsWith("http") && !Standardbild.bekannt(neu) && BildBesser.besser(bild, neu)) {
+                bild = neu
+                Db.get(ctx).setBild(link, neu)
+            }
+        }
+    }
+
     val zeigen = erlaubt && bild.startsWith("http")
     Box(
         modifier
@@ -4169,6 +4370,31 @@ suspend fun teileBild(ctx: Context, b: Bitmap, text: String, png: Boolean = fals
     } catch (e: Exception) {
         DevLog.log("E490", "Teilen des Bildes fehlgeschlagen", e)
     }
+}
+
+/**
+ * Feeds liefern oft nur ein kleines Vorschaubild. Solche Karten holen sich einmal das große Titelbild
+ * der Seite (wie beim Öffnen des Artikels) und merken es.
+ */
+object BildBesser {
+    /** Markierung am Ende der Bild-Adresse (wird beim Laden ignoriert) */
+    const val KLEIN = "#klein"
+    private val versucht = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    fun klein(u: String): Boolean = u.endsWith(KLEIN) || ArtikelLeser.fotoBreite(u) in 1..599
+
+    /** Ist [neu] größer bzw. das echte Titelbild statt einer Vorschau? */
+    fun besser(alt: String, neu: String): Boolean {
+        val a = alt.removeSuffix(KLEIN)
+        if (neu.substringBefore('#') == a.substringBefore('#')) return false
+        val ba = ArtikelLeser.fotoBreite(a)
+        val bn = ArtikelLeser.fotoBreite(neu)
+        return alt.endsWith(KLEIN) || (ba in 1..699 && (bn == 0 || bn > ba)) ||
+            (ArtikelLeser.fotoSchluessel(a) == ArtikelLeser.fotoSchluessel(neu) && bn > ba)
+    }
+
+    /** Je Artikel nur ein Versuch pro Sitzung */
+    fun versuchen(link: String): Boolean = versucht.add(link)
 }
 AISNIP_EOF
 
@@ -6439,6 +6665,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
     }
 
     fun gelesen(link: String) {
+        Feeds.dieseSitzung += link
         writableDatabase.update("feed", ContentValues().apply { put("gelesen", 1) }, "link = ?", arrayOf(link))
         Live.rev++
     }
@@ -6452,6 +6679,18 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
 
     fun setBild(link: String, bild: String) {
         writableDatabase.update("feed", ContentValues().apply { put("bild", bild) }, "link = ?", arrayOf(link))
+    }
+
+    /** Beim Öffnen des Artikels: besseres (größeres) Titelbild auch für die Feed-Karte übernehmen. */
+    fun bildVerbessern(link: String, neu: String) {
+        if (!neu.startsWith("http") || Standardbild.bekannt(neu)) return
+        val alt = readableDatabase.rawQuery("SELECT bild FROM feed WHERE link = ?", arrayOf(link)).use { c ->
+            if (c.moveToFirst()) c.getString(0) ?: "" else null
+        } ?: return
+        if (!alt.startsWith("http") || BildBesser.besser(alt, neu)) {
+            setBild(link, neu)
+            Live.rev++
+        }
     }
 
     fun feedAlteLoeschen(ts: Long) {
@@ -6926,6 +7165,10 @@ object Einst {
     /** 3.11: Chat-Bilder aufbewahren (Tage) und Speichergrenze (MB) */
     var chatBildTage by IntP("chat_bild_tage", 30)
     var chatBildMB by IntP("chat_bild_mb", 300)
+    /** 3.19: verpasste Anrufe aus Messengern im Chat zeigen / Leiste bei eingehendem Anruf / Zitate echt über WhatsApp */
+    var anrufeZeigen by BoolP("anrufe_zeigen", true)
+    var anrufLeiste by BoolP("anruf_leiste", true)
+    var zitatEcht by BoolP("zitat_echt", true)
     /** 3.12: automatisch als Messenger erkannte Apps (Chat-Format in der Benachrichtigung), | getrennt */
     var erkannteMessenger by StrP("erkannte_messenger", "")
 
@@ -7750,8 +7993,11 @@ object Feeds {
 
     private val EIL = Regex("eilmeldung|\\beil\\s*[:+]|\\+\\+\\+|breaking", RegexOption.IGNORE_CASE)
 
-    fun istEil(a: FeedArtikel): Boolean =
-        !a.gelesen && EIL.containsMatchIn(a.titel) && System.currentTimeMillis() - a.ts < 6 * 3_600_000L
+    fun istEil(a: FeedArtikel, auchGelesen: Boolean = false): Boolean =
+        (auchGelesen || !a.gelesen) && EIL.containsMatchIn(a.titel) && System.currentTimeMillis() - a.ts < 6 * 3_600_000L
+
+    /** In dieser Sitzung angeschaut – bleibt sichtbar (auch bei „Ungelesen“), bis neu geladen wird. */
+    val dieseSitzung: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
 
     fun woerter(s: String) = s.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
@@ -7829,12 +8075,13 @@ object Feeds {
                 .filter { !region.nurInteressen || it.interesse.isNotBlank() }
         }
         val alle = roh.filter { a ->
-            (region != null || passt(a)) && (!Einst.nurUngelesen || !a.gelesen) &&
+            (region != null || passt(a)) && (!Einst.nurUngelesen || !a.gelesen || a.link in dieseSitzung) &&
                 !(region == null && a.istGoogle && a.herkunftUrl.isNotBlank() && domain(a.herkunftUrl) in abo)
         }.let { gleichesZiel(buendeln(ohneGoogleDoppel(begrenzen(it)))) }
         val tag = System.currentTimeMillis() - 86_400_000L
-        val eil = alle.filter { istEil(it) }.sortedByDescending { it.ts }
-        val favNeu = alle.filter { it !in eil && it.quelle in fav && !it.gelesen && it.ts > tag }
+        // Angeschaute Artikel bleiben an ihrem Platz (nicht nach unten wegrutschen) – sie werden nur blasser
+        val eil = alle.filter { istEil(it, auchGelesen = true) }.sortedByDescending { it.ts }
+        val favNeu = alle.filter { it !in eil && it.quelle in fav && it.ts > tag }
         val rest = alle.filter { it !in eil && it !in favNeu }
         return eil + mischen(favNeu) + mischen(rest)
     }
@@ -7952,6 +8199,8 @@ object Feeds {
         var besch = StringBuilder()
         var datum = StringBuilder()
         var bild = ""
+        var bildBreite = 0
+        var bildVorschau = false
         var roh = StringBuilder()
         var herkunft = StringBuilder()
         var herkunftUrl = ""
@@ -7967,6 +8216,8 @@ object Feeds {
                         imEintrag = true
                         titel = StringBuilder(); link = StringBuilder(); besch = StringBuilder(); datum = StringBuilder()
                         bild = ""
+                        bildBreite = 0
+                        bildVorschau = false
                         roh = StringBuilder()
                         herkunft = StringBuilder()
                         herkunftUrl = ""
@@ -7982,7 +8233,14 @@ object Feeds {
                         if (typ.contains("video", ignoreCase = true)) istVideoEintrag = true
                         val istBild = tag == "media:thumbnail" || typ.contains("image") ||
                             (typ.isEmpty() && u != null && Regex("\\.(jpe?g|png|webp)", RegexOption.IGNORE_CASE).containsMatchIn(u))
-                        if (u != null && istBild && (bild.isEmpty() || tag == "media:content")) bild = u
+                        // Das größte Bild nehmen (media:thumbnail nur, wenn nichts anderes da ist)
+                        val breite = p.getAttributeValue(null, "width")?.toIntOrNull() ?: ArtikelLeser.fotoBreite(u ?: "")
+                        val vorschau = tag == "media:thumbnail"
+                        if (u != null && istBild && (bild.isEmpty() || (!vorschau && (bildVorschau || breite > bildBreite)))) {
+                            bild = u
+                            bildBreite = breite
+                            bildVorschau = vorschau
+                        }
                     } else if (imEintrag && tag == "itunes:image") {
                         val u = p.getAttributeValue(null, "href")
                         if (u != null && bild.isEmpty()) bild = u
@@ -8021,9 +8279,13 @@ object Feeds {
                         if (hk.isNotEmpty() && ti.endsWith(" - $hk")) ti = ti.removeSuffix(" - $hk").trim()
                         if (bild.isEmpty()) {
                             val html = ArtikelLeser.entkodieren(ArtikelLeser.entkodieren(roh.toString()))
-                            bild = Regex("<img[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-                                .find(html)?.groupValues?.get(1)?.replace("&amp;", "&") ?: ""
+                            val img = Regex("<img[^>]+>", RegexOption.IGNORE_CASE).find(html)?.value ?: ""
+                            bild = Regex("src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).find(img)?.groupValues?.get(1)?.replace("&amp;", "&") ?: ""
+                            bildBreite = Regex("width=[\"']?(\\d+)", RegexOption.IGNORE_CASE).find(img)?.groupValues?.get(1)?.toIntOrNull()
+                                ?: ArtikelLeser.fotoBreite(bild)
                         }
+                        // Kleines Vorschaubild merken: die Karte holt sich dann einmal das große Titelbild der Seite
+                        if (bild.startsWith("http") && !bild.contains('#') && (bildVorschau || bildBreite in 1..599)) bild += BildBesser.KLEIN
                         val zeit = datum(datum.toString().trim(), jetzt - out.size * 60_000L)
                         // Zu kurze Titel (z. B. nur „tagesschau“) mit Uhrzeit ergänzen
                         if (ti.isNotEmpty() && (ti.equals(kanal ?: "", ignoreCase = true) || ti.equals(quelle, ignoreCase = true) ||
@@ -9497,6 +9759,13 @@ class Listener : NotificationListenerService() {
         }
     }
 
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        try {
+            Anrufe.entfernt(sbn)
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         try {
             verarbeite(sbn)
@@ -9507,7 +9776,10 @@ class Listener : NotificationListenerService() {
 
     private fun verarbeite(sbn: StatusBarNotification) {
         val pkg = sbn.packageName
-        if (pkg == packageName || sbn.isOngoing) return
+        if (pkg == packageName) return
+        // Anrufe aus Messengern: laufend → Leiste, verpasst → Anruf-Blase im Chat
+        if (Anrufe.pruefen(this, sbn, label(pkg))) return
+        if (sbn.isOngoing) return
         val n = sbn.notification
         if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         // System-Meldungen (Synchronisieren, Hochladen, Anrufe …) sind keine Chats
@@ -10362,6 +10634,8 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                 )
             }
         }
+        // 📞 Jemand ruft über WhatsApp & Co. an – schmale Leiste oben (überall in AI Snip)
+        AnrufLeiste(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp, start = 12.dp, end = 12.dp))
     }
 }
 
@@ -11639,6 +11913,236 @@ fun PaketKarte(p: Paket, nr: Int, offen: Boolean, umschalten: () -> Unit, zeigeA
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Reaktionen.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Reaktionen.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.emoji2.emojipicker.EmojiPickerView
+import coil.compose.AsyncImage
+import org.json.JSONObject
+import java.io.File
+
+/** Die Nachricht, auf die geantwortet wird (Zitat über dem Antwortfeld). */
+class ZitatZiel(val id: Long, val sender: String, val text: String, val foto: String?, val ts: Long)
+
+/** Eigene Reaktionen auf Nachrichten (msgId → Emoji). */
+object Reaktionen {
+    private fun sp() = App.ctx.getSharedPreferences("reaktionen", Context.MODE_PRIVATE)
+    private val karte = mutableStateMapOf<Long, String>().also { m ->
+        try {
+            sp().all.forEach { (k, v) -> k.toLongOrNull()?.let { id -> (v as? String)?.let { m[id] = it } } }
+        } catch (_: Exception) {
+        }
+    }
+    val SCHNELL = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
+
+    fun von(id: Long): String? = karte[id]
+
+    fun setzen(id: Long, emoji: String?) {
+        if (emoji == null || karte[id] == emoji) {
+            karte.remove(id)
+            sp().edit().remove(id.toString()).apply()
+        } else {
+            karte[id] = emoji
+            sp().edit().putString(id.toString(), emoji).apply()
+        }
+    }
+}
+
+/** Auf welche Nachricht sich eine eigene Antwort bezieht (für die Anzeige des Zitats in der eigenen Blase). */
+object Zitate {
+    private fun sp() = App.ctx.getSharedPreferences("zitate", Context.MODE_PRIVATE)
+    private fun k(chat: String, text: String) = "z|" + sha("$chat|${text.trim()}").take(20)
+
+    fun merken(chat: String, antwort: String, z: ZitatZiel) {
+        val j = JSONObject().put("id", z.id).put("sender", z.sender).put("text", z.text).put("foto", z.foto ?: "")
+        sp().edit().putString(k(chat, antwort), j.toString()).apply()
+    }
+
+    fun fuer(chat: String, text: String): ZitatZiel? = try {
+        sp().getString(k(chat, text), null)?.let {
+            val j = JSONObject(it)
+            ZitatZiel(j.optLong("id"), j.optString("sender"), j.optString("text"), j.optString("foto").ifBlank { null }, 0L)
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/** Gerade gewähltes Zitat je Chat (Antwortleiste zeigt es über dem Feld). */
+object Zitieren {
+    val ziel = mutableStateMapOf<String, ZitatZiel>()
+    /** springt im Chat zur Nachricht (vom Zitat aus) */
+    var zuNachricht: ((String, Long) -> Unit)? = null
+}
+
+/** Text einer Nachricht ohne Medien-Platzhalter („📷 Foto“ → „“) – zum Wiederfinden in WhatsApp. */
+fun suchText(m: Msg): String =
+    if (NUR_PLATZHALTER.matches(m.text)) "" else m.text.replace(Regex("^\\s*[📷📸🖼🎥🎬📹🎤🎙]\\s*"), "").trim()
+
+fun zitatZiel(m: Msg): ZitatZiel = ZitatZiel(m.id, m.sender, suchText(m), m.fotos().firstOrNull(), m.ts)
+
+private fun istWhatsApp(pkg: String) = pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b"
+
+/**
+ * Reaktion setzen: in AI Snip sofort sichtbar; mit Sende-Helfer auch echt in WhatsApp
+ * (Chat öffnen → Nachricht lange drücken → Emoji tippen → zurück).
+ */
+fun reagieren(ctx: Context, schluessel: String, m: Msg, emoji: String, einzelName: String?) {
+    val vorher = Reaktionen.von(m.id)
+    Reaktionen.setzen(m.id, emoji)
+    if (vorher == emoji) return // Gleiche Reaktion nochmal = in AI Snip zurücknehmen
+    if (!istWhatsApp(m.pkg) || !Einst.zitatEcht) {
+        Toast.makeText(ctx, "Reaktion in AI Snip gespeichert", Toast.LENGTH_SHORT).show()
+        return
+    }
+    if (!SendeHelfer.aktiv(ctx)) {
+        Toast.makeText(ctx, "Reaktion nur in AI Snip – für WhatsApp den Sende-Helfer einschalten (Einstellungen → Apps & Chats)", Toast.LENGTH_LONG).show()
+        return
+    }
+    SendeHelfer.aktion = HelferAktion(
+        "reaktion", m.pkg, zielText = suchText(m), zeiten = HelferAktion.zeiten(m.ts), emoji = emoji,
+        bis = System.currentTimeMillis() + 20_000
+    )
+    if (HelferAktion.chatOeffnen(ctx, schluessel, m.pkg, einzelName)) {
+        Toast.makeText(ctx, "Reaktion $emoji wird in WhatsApp gesetzt …", Toast.LENGTH_SHORT).show()
+    } else {
+        SendeHelfer.aktion = null
+    }
+}
+
+/** Reaktionsleiste oben im Lange-drücken-Menü: 👍 ❤️ 😂 😮 😢 🙏 ➕ */
+@Composable
+fun ReaktionsLeiste(aktuell: String?, onWahl: (String) -> Unit, onMehr: () -> Unit) {
+    Row(
+        Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Reaktionen.SCHNELL.forEach { e ->
+            Box(
+                Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .then(if (e == aktuell) Modifier.background(MaterialTheme.colorScheme.primaryContainer) else Modifier)
+                    .clickable { onWahl(e) },
+                contentAlignment = Alignment.Center
+            ) { Text(e, fontSize = 24.sp) }
+        }
+        Box(
+            Modifier.size(42.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant).clickable { onMehr() },
+            contentAlignment = Alignment.Center
+        ) { Text("➕", fontSize = 18.sp) }
+    }
+}
+
+/** Alle Emojis zur Auswahl (für ➕). */
+@Composable
+fun EmojiDialog(onWahl: (String) -> Unit, onZu: () -> Unit) {
+    val akzent = MaterialTheme.colorScheme.primary.toArgb()
+    val grau = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+    val dunkel = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    AlertDialog(
+        onDismissRequest = onZu,
+        title = { Text("Reaktion wählen") },
+        text = {
+            AndroidView(
+                factory = { c ->
+                    val thema = android.view.ContextThemeWrapper(
+                        c, if (dunkel) android.R.style.Theme_DeviceDefault else android.R.style.Theme_DeviceDefault_Light
+                    )
+                    EmojiPickerView(thema).apply {
+                        viewTreeObserver.addOnGlobalLayoutListener { emojiFarben(this, akzent, grau) }
+                        emojiGridColumns = 8
+                        setOnEmojiPickedListener { onWahl(it.emoji) }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(340.dp)
+            )
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onZu) { Text("Abbrechen") } }
+    )
+}
+
+/** Kleine Reaktion unten an der Blase. Antippen nimmt sie zurück. */
+@Composable
+fun ReaktionsPlakette(emoji: String, onTipp: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 2.dp,
+        modifier = Modifier.padding(horizontal = 10.dp).clip(RoundedCornerShape(50)).clickable { onTipp() }
+    ) {
+        Text(emoji, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp))
+    }
+}
+
+/** Zitat-Kopf (in der eigenen Blase und über dem Antwortfeld): farbiger Strich, Name, Text oder Foto. */
+@Composable
+fun ZitatKopf(z: ZitatZiel, modifier: Modifier = Modifier, onSchliessen: (() -> Unit)? = null) {
+    val farbe = if (z.sender == "Ich") MaterialTheme.colorScheme.primary else absenderFarbe(z.sender)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(farbe.copy(alpha = 0.14f)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.width(4.dp).height(44.dp).background(farbe))
+        Column(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 4.dp)) {
+            Text(if (z.sender == "Ich") "Du" else z.sender, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = farbe, maxLines = 1)
+            Text(
+                z.text.ifBlank { if (z.foto != null) "📷 Foto" else "Nachricht" },
+                style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (z.foto != null) {
+            AsyncImage(
+                model = File(z.foto), contentDescription = "Foto",
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(6.dp))
+            )
+        }
+        if (onSchliessen != null) IconButton(onClick = onSchliessen) { Text("✕") }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Region.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Region.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -12625,6 +13129,18 @@ class SendeAuftrag(val pkg: String, val text: String, val senden: Boolean, val b
 class SendeHelfer : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Zitat / Reaktion / Anruf in WhatsApp (geht vor normalem Einsetzen)
+        aktion?.let { x ->
+            if (event?.packageName?.toString() == x.pkg) {
+                try {
+                    ausfuehren(x)
+                } catch (e: Exception) {
+                    DevLog.log("E123", "Sende-Helfer: Aktion ${x.art} fehlgeschlagen", e)
+                    fertig(x, false, "Hat in ${Bekannt.NAMEN[x.pkg] ?: "WhatsApp"} nicht geklappt")
+                }
+            }
+            return
+        }
         val a = auftrag ?: return
         if (System.currentTimeMillis() > a.bis) {
             auftrag = null
@@ -12656,6 +13172,214 @@ class SendeHelfer : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    // ---------- Zitat, Reaktion, Anruf ----------
+
+    private fun wurzeln(): List<AccessibilityNodeInfo> {
+        val w = try {
+            windows.mapNotNull { it.root }.filter { it.packageName?.toString() != packageName }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return w.ifEmpty { listOfNotNull(rootInActiveWindow) }
+    }
+
+    private fun alle(n: AccessibilityNodeInfo?, passt: (AccessibilityNodeInfo) -> Boolean, aus: MutableList<AccessibilityNodeInfo> = mutableListOf()): List<AccessibilityNodeInfo> {
+        if (n == null) return aus
+        if (passt(n)) aus += n
+        for (i in 0 until n.childCount) alle(n.getChild(i), passt, aus)
+        return aus
+    }
+
+    private fun suche(wurzeln: List<AccessibilityNodeInfo>, passt: (AccessibilityNodeInfo) -> Boolean): List<AccessibilityNodeInfo> =
+        wurzeln.flatMap { alle(it, passt) }
+
+    private fun oben(n: AccessibilityNodeInfo): Int = android.graphics.Rect().also { n.getBoundsInScreen(it) }.top
+    private fun hoehe(n: AccessibilityNodeInfo): Int = android.graphics.Rect().also { n.getBoundsInScreen(it) }.height()
+
+    private fun beschriftung(n: AccessibilityNodeInfo): String =
+        (n.contentDescription ?: n.text ?: "").toString().trim().lowercase()
+
+    private fun klicken(n: AccessibilityNodeInfo): Boolean {
+        var x: AccessibilityNodeInfo? = n
+        repeat(4) {
+            val k = x ?: return false
+            if (k.isClickable) return k.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            x = k.parent
+        }
+        return false
+    }
+
+    private fun langDruecken(n: AccessibilityNodeInfo): Boolean {
+        var x: AccessibilityNodeInfo? = n
+        repeat(7) {
+            val k = x ?: return false
+            if (k.isLongClickable) return k.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+            x = k.parent
+        }
+        return n.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+    }
+
+    /** Enthält der Teilbaum (Blase) eine Uhrzeit aus [zeiten]? */
+    private fun hatZeit(n: AccessibilityNodeInfo, zeiten: List<String>): Boolean =
+        alle(n, { k -> k.text?.toString()?.trim()?.let { t -> zeiten.any { z -> t.equals(z, true) } } == true }).isNotEmpty()
+
+    private fun blase(n: AccessibilityNodeInfo, stufen: Int = 3): AccessibilityNodeInfo {
+        var x = n
+        repeat(stufen) { x = x.parent ?: return x }
+        return x
+    }
+
+    /** Die Nachricht im offenen Chat finden – Text (bzw. Foto) und Uhrzeit, die unterste gewinnt. */
+    private fun findeNachricht(a: HelferAktion, w: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        if (a.zielText.isNotBlank()) {
+            val ziel = a.zielText.trim()
+            val kandidaten = suche(w) { n ->
+                if (n.isEditable || !n.isVisibleToUser) return@suche false
+                val t = n.text?.toString()?.trim() ?: return@suche false
+                t == ziel || (ziel.length > 30 && t.startsWith(ziel.take(30)))
+            }
+            if (kandidaten.isEmpty()) return null
+            val mitZeit = kandidaten.filter { hatZeit(blase(it), a.zeiten) }
+            return (mitZeit.ifEmpty { kandidaten }).maxByOrNull { oben(it) }
+        }
+        // Foto ohne Text: Uhrzeit finden, in deren Blase ein größeres Bild steckt
+        val zeitKnoten = suche(w) { n -> n.isVisibleToUser && n.text?.toString()?.trim()?.let { t -> a.zeiten.any { it.equals(t, true) } } == true }
+        val fotos = zeitKnoten.filter { z ->
+            alle(blase(z), { k -> k.className?.toString()?.endsWith("ImageView") == true && hoehe(k) > 150 }).isNotEmpty()
+        }
+        return fotos.maxByOrNull { oben(it) }
+    }
+
+    private fun chatOffen(w: List<AccessibilityNodeInfo>) = suche(w) { it.isEditable && it.isVisibleToUser }.isNotEmpty()
+
+    private fun ausfuehren(a: HelferAktion) {
+        val jetzt = System.currentTimeMillis()
+        if (jetzt > a.bis) {
+            if (a.art == "zitat" && a.schritt < 2) {
+                // Zeit abgelaufen, aber Text soll raus: ohne Zitat senden
+                a.schritt = 2
+                a.ohneZitat = true
+                a.bis = jetzt + 6_000
+            } else {
+                fertig(a, false, if (a.art == "reaktion") "Reaktion nicht möglich – nur in AI Snip gespeichert" else "Hat nicht geklappt")
+                return
+            }
+        }
+        if (jetzt - a.zuletzt < 250) return
+        val w = wurzeln()
+        if (w.isEmpty()) return
+        if (a.art == "anruf") {
+            anruf(a, w, jetzt)
+            return
+        }
+        when (a.schritt) {
+            0 -> {
+                if (!chatOffen(w)) return
+                val n = findeNachricht(a, w)
+                if (n == null) {
+                    if (jetzt - a.seit < 1_200) return
+                    if (a.scrolls < 6) {
+                        // ältere Nachrichten: ein Stück hochscrollen
+                        val liste = suche(w) { it.isScrollable && it.isVisibleToUser }.maxByOrNull { hoehe(it) }
+                        liste?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+                        a.scrolls++
+                        a.zuletzt = jetzt
+                        a.seit = jetzt - 600
+                    } else if (a.art == "zitat") {
+                        a.schritt = 2
+                        a.ohneZitat = true
+                    } else {
+                        fertig(a, false, "Nachricht in WhatsApp nicht gefunden – Reaktion nur in AI Snip")
+                    }
+                    return
+                }
+                if (langDruecken(n)) {
+                    a.schritt = 1
+                    a.seit = jetzt
+                    a.zuletzt = jetzt
+                }
+            }
+            1 -> {
+                if (a.art == "reaktion") {
+                    val ziel = a.emoji.replace("\uFE0F", "")
+                    val e = suche(w) { n -> n.isVisibleToUser && beschriftung(n).replace("\uFE0F", "").let { it == ziel || it.startsWith("$ziel ") || it.endsWith(" $ziel") } }
+                        .firstOrNull()
+                    if (e != null && klicken(e)) {
+                        fertig(a, true, "Reaktion ${a.emoji} gesetzt ✓")
+                    } else if (jetzt - a.seit > 2_500) {
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        fertig(a, false, "Dieses Emoji bietet WhatsApp hier nicht an – Reaktion nur in AI Snip")
+                    }
+                } else {
+                    val antworten = suche(w) { n ->
+                        n.isVisibleToUser && beschriftung(n).let { it == "antworten" || it == "reply" || it == "antwort" }
+                    }.firstOrNull()
+                    if (antworten != null && klicken(antworten)) {
+                        a.schritt = 2
+                        a.zuletzt = jetzt
+                    } else if (jetzt - a.seit > 2_500) {
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        a.schritt = 2
+                        a.ohneZitat = true
+                        a.zuletzt = jetzt
+                    }
+                }
+            }
+            2 -> {
+                val feld = suche(w) { it.isEditable && it.isVisibleToUser }.firstOrNull() ?: return
+                val daten = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, a.antwort) }
+                if (feld.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, daten)) {
+                    a.schritt = 3
+                    a.zuletzt = jetzt
+                }
+            }
+            3 -> {
+                val knopf = suche(w) { n -> n.isVisibleToUser && istSenden(n) }.firstOrNull() ?: return
+                if (klicken(knopf)) {
+                    fertig(a, true, if (a.ohneZitat) "Gesendet – die Nachricht war in WhatsApp nicht zu finden, daher ohne Zitat" else "↩ Mit Zitat gesendet ✓")
+                }
+            }
+        }
+    }
+
+    private fun anruf(a: HelferAktion, w: List<AccessibilityNodeInfo>, jetzt: Long) {
+        if (a.schritt == 0) {
+            val muster = if (a.video) Regex("^(videoanruf|video-anruf|video call|videocall)$") else Regex("^(sprachanruf|anruf|anrufen|voice call|audio call|call)$")
+            val k = suche(w) { n -> n.isVisibleToUser && muster.matches(beschriftung(n)) }.firstOrNull() ?: return
+            if (klicken(k)) {
+                a.schritt = 1
+                a.seit = jetzt
+                a.zuletzt = jetzt
+            }
+        } else {
+            // Rückfrage „Anrufen?“ bestätigen (du hast in AI Snip ja auf Zurückrufen getippt)
+            val ok = suche(w) { n -> n.isVisibleToUser && beschriftung(n).let { it == "anrufen" || it == "call" || it == "starten" } }.firstOrNull()
+            if (ok != null) {
+                klicken(ok)
+                fertig(a, true, null)
+            } else if (jetzt - a.seit > 4_000) {
+                fertig(a, true, null)
+            }
+        }
+    }
+
+    private fun fertig(a: HelferAktion, ok: Boolean, meldung: String?) {
+        if (aktion === a) aktion = null
+        if (meldung != null) android.widget.Toast.makeText(this, meldung, android.widget.Toast.LENGTH_LONG).show()
+        // Zitat/Reaktion erledigt → zurück zu AI Snip
+        if (a.art != "anruf" && (ok || a.art == "reaktion")) {
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                try {
+                    startActivity(
+                        android.content.Intent(this, MainActivity::class.java)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    )
+                } catch (_: Exception) {
+                }
+            }, 700)
+        }
+    }
+
     private fun istSenden(n: AccessibilityNodeInfo): Boolean {
         val id = n.viewIdResourceName ?: ""
         val text = (n.contentDescription ?: n.text ?: "").toString().trim().lowercase()
@@ -12676,6 +13400,10 @@ class SendeHelfer : AccessibilityService() {
     companion object {
         @Volatile
         var auftrag: SendeAuftrag? = null
+
+        /** Zitat / Reaktion / Anruf – Schritt für Schritt in WhatsApp */
+        @Volatile
+        var aktion: HelferAktion? = null
 
         /** Stufen je App: "aus", "einfuegen", "senden". */
         fun stufe(pkg: String): String = try {
@@ -12713,6 +13441,53 @@ fun nummerAusKontakten(ctx: Context, name: String): String? = try {
     )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
 } catch (_: Exception) {
     null
+}
+
+/**
+ * Auftrag für den Sende-Helfer in WhatsApp: [art] = "zitat" (auf Nachricht antworten), "reaktion" (Emoji) oder "anruf".
+ * Die Nachricht wird über Text bzw. Foto und Uhrzeit gefunden.
+ */
+class HelferAktion(
+    val art: String,
+    val pkg: String,
+    val zielText: String = "",
+    val zeiten: List<String> = emptyList(),
+    val antwort: String = "",
+    val emoji: String = "",
+    val video: Boolean = false,
+    var bis: Long
+) {
+    var schritt = 0
+    var scrolls = 0
+    var zuletzt = 0L
+    var seit = System.currentTimeMillis()
+    var ohneZitat = false
+
+    companion object {
+        /** Chat im Messenger öffnen; false = Chat nicht sicher (nur die App) → nichts automatisch tun. */
+        fun chatOeffnen(ctx: Context, key: String, pkg: String, einzelName: String?): Boolean {
+            val m = Antworten.ueberMessenger(ctx, key, "", pkg, einzelName)
+            if (m == "App geöffnet" || m.startsWith("Text kopiert")) {
+                android.widget.Toast.makeText(
+                    ctx, if (m == "App geöffnet") "Chat ist nicht mehr verknüpft – bitte in der App auswählen" else m,
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+                return false
+            }
+            return true
+        }
+
+        /** So zeigt WhatsApp die Uhrzeit: „14:32“ oder „2:32 PM“. */
+        fun zeiten(ts: Long): List<String> {
+            val d = java.util.Date(ts)
+            val zwoelf = java.text.SimpleDateFormat("h:mm a", java.util.Locale.ENGLISH).format(d)
+            return listOf(
+                java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY).format(d),
+                java.text.SimpleDateFormat("H:mm", java.util.Locale.GERMANY).format(d),
+                zwoelf, zwoelf.lowercase(), zwoelf.replace(" ", "\u202F")
+            ).distinct()
+        }
+    }
 }
 AISNIP_EOF
 
@@ -18038,6 +18813,33 @@ fun AntwortBereich(
     fun senden() {
         val t = fertigerText()
         if (t.isBlank()) return
+        // ↩ Antwort auf eine bestimmte Nachricht (Zitat)
+        val z = Zitieren.ziel[key]
+        if (z != null) {
+            Zitate.merken(key, t, z)
+            Zitieren.ziel.remove(key)
+            val wa = pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b"
+            if (wa && Einst.zitatEcht) {
+                if (SendeHelfer.aktiv(ctx)) {
+                    // Echtes Zitat: Sende-Helfer öffnet WhatsApp, hält die Nachricht gedrückt, tippt „Antworten“ und sendet
+                    Eigene.merken(key, t)
+                    SendeHelfer.aktion = HelferAktion(
+                        "zitat", pkg, zielText = z.text, zeiten = HelferAktion.zeiten(z.ts), antwort = t,
+                        bis = System.currentTimeMillis() + 25_000
+                    )
+                    if (HelferAktion.chatOeffnen(ctx, key, pkg, if (einzel) chatName else null)) {
+                        Toast.makeText(ctx, "↩ Antwort mit Zitat wird in WhatsApp gesendet …", Toast.LENGTH_SHORT).show()
+                        text = ""
+                        vorschlaege = emptyList()
+                        Gelesen.markiere(ctx, liste)
+                        return
+                    }
+                    SendeHelfer.aktion = null
+                } else {
+                    meldung = "Ohne Zitat gesendet – für echte Zitate in WhatsApp den Sende-Helfer einschalten (Einstellungen → Apps & Chats)."
+                }
+            }
+        }
         if (Antworten.senden(ctx, key, t)) {
             Eigene.merken(key, t)
             Toast.makeText(ctx, "Gesendet ✓", Toast.LENGTH_SHORT).show()
@@ -18082,6 +18884,11 @@ fun AntwortBereich(
                 }
                 IconButton(onClick = { vorschlaege = emptyList() }) { Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
+        }
+        // ↩ Zitat: auf diese Nachricht wird geantwortet
+        val zitat = Zitieren.ziel[key]
+        Aufklappen(zitat != null, abstand = 0.dp) {
+            zitat?.let { z -> ZitatKopf(z, onSchliessen = { Zitieren.ziel.remove(key) }) }
         }
         // 🪄 Text verbessern (Chips, eigener Wunsch, Vorschau)
         Aufklappen(feilen && text.isNotBlank(), abstand = 0.dp) {
@@ -18239,7 +19046,7 @@ fun androidx.compose.foundation.layout.RowScope.LeistenKnopf(
  * Färbt die Kategorie-Reiter der Emoji-Auswahl im App-Akzent (gewählt) bzw. grau und den Unterstrich im Akzent.
  * Schaltet außerdem verschachteltes Scrollen ein, damit die Emoji-Liste innerhalb der Seite scrollt.
  */
-private fun emojiFarben(v: android.view.View, akzent: Int, grau: Int) {
+internal fun emojiFarben(v: android.view.View, akzent: Int, grau: Int) {
     val ctx = v.context
     val strich = ctx.resources.getIdentifier("emoji_picker_header_underline", "id", ctx.packageName)
     val farben = android.content.res.ColorStateList(
@@ -18488,7 +19295,11 @@ fun ArtikelAnsicht(
             } else {
                 ArtikelText("Markierter Text", "", "", (text ?: "").take(20_000), false)
             }
-            if (url != null) Db.get(ctx).gelesen(url)
+            if (url != null) {
+                Db.get(ctx).gelesen(url)
+                // Größeres Titelbild des Artikels auch für die Feed-Karte übernehmen
+                artikel?.bild?.let { b -> Db.get(ctx).bildVerbessern(url, b) }
+            }
         } catch (e: Exception) {
             // Kein Text, aber vielleicht eine Videoseite → direkt im AI-Snip-Player abspielen
             val video = if (url != null && e is AiFehler && e.code == "E452") {
@@ -19308,6 +20119,8 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: Sc
                 ) { Einst.gelesenLoeschen = it.toInt() }
                 Text("„Sofort“ = nach dem Zuklappen. Offene Chats und Profilbilder bleiben.", style = MaterialTheme.typography.bodySmall)
                 Schalter("Beim Öffnen die Android-Benachrichtigung entfernen", Einst.benachrichtigungWeg) { Einst.benachrichtigungWeg = it }
+                Schalter("📞 Verpasste Anrufe (WhatsApp & Co.) im Chat zeigen", Einst.anrufeZeigen) { Einst.anrufeZeigen = it }
+                Schalter("📞 Leiste oben, wenn jemand anruft", Einst.anrufLeiste) { Einst.anrufLeiste = it }
             }
         }
 
@@ -20065,6 +20878,18 @@ fun SendeHelferInhalt(messenger: List<AppEintrag>) {
             stufe = it
         }
     }
+    // ↩ Zitate und Reaktionen echt in WhatsApp (über den Sende-Helfer)
+    Text("Antworten mit Zitat an WhatsApp", style = MaterialTheme.typography.labelLarge)
+    var echt by remember { mutableStateOf(Einst.zitatEcht) }
+    Chips(listOf("echt" to "Echt (über WhatsApp)", "schnell" to "Schnell (ohne Zitat)"), if (echt) "echt" else "schnell") {
+        echt = it == "echt"
+        Einst.zitatEcht = echt
+    }
+    Text(
+        if (echt) "AI Snip öffnet kurz WhatsApp, hält die Nachricht gedrückt, tippt „Antworten“ und sendet – Reaktionen genauso. Danach geht es zurück."
+        else "Antwort geht unsichtbar im Hintergrund raus, aber ohne Zitat. Reaktionen bleiben in AI Snip.",
+        style = MaterialTheme.typography.bodySmall
+    )
 }
 
 /** Inhalt „WhatsApp-Bilder“ – Ordner freigeben (Assistent und Einstellungen), Aufbewahrung nur in den Einstellungen. */
@@ -20790,6 +21615,9 @@ val HILFE = listOf(
         "Auch im Messenger als gelesen markieren (blaue Haken): Einstellungen → Apps & Chats, pro App. Standard: an.",
         "Beim Tippen einer Antwort rückt das Feld über die Tastatur, die Reiter unten machen solange Platz.",
         "Aufklappen springt direkt zur Linie „x ungelesene Nachrichten“ – darunter sofort weiterlesen.",
+        "↩ Auf eine Nachricht antworten: Blase nach rechts wischen oder lange drücken → Antworten. Das Zitat steht über dem Feld (✕ entfernt es). Mit Sende-Helfer kommt es in WhatsApp als echtes Zitat an.",
+        "👍 Reaktionen: Blase lange drücken → 👍 ❤️ 😂 😮 😢 🙏 oder ➕ für alle. Die Reaktion steht klein unter der Blase (antippen = zurücknehmen); mit Sende-Helfer wird sie auch in WhatsApp gesetzt.",
+        "📞 Verpasste WhatsApp-Anrufe erscheinen als rote Blase im Chat – „📞 Zurückrufen“ öffnet den Chat und tippt (mit Sende-Helfer) gleich auf Anrufen. Ruft jemand an, während du in AI Snip bist, erscheint oben eine grüne Leiste.",
         "🪄 Text verbessern: Steht Text im Antwortfeld, wird ✨ zu 🪄. Chip antippen = sofort (✍ Verbessern, 🎯 Kürzer, 😊 Freundlicher …), lange drücken = mehrere kombinieren, „💬 Eigener Wunsch …“ auch per 🎤. Erst Vorschau, dann ✓ Übernehmen – danach kurz ↶ Rückgängig.",
         "Schreibt jemand, während der Chat offen ist: Bist du unten, scrollt er weich mit und die Nachricht leuchtet kurz auf. Liest du weiter oben, wird ⤓ zum goldenen Knopf mit Zahl – antippen springt zur ersten neuen. Was im offenen Chat ankommt, gilt als gelesen (auch im Messenger).",
         "Offener Chat: Antwortfeld und Knöpfe (Zusammenfassen, ▲ Zu, Nächster ▶) liegen fest unten – egal wie lang der Chat ist. Beim Scrollen springen ⤒/⤓ am rechten Rand ganz nach oben bzw. unten.",
@@ -24552,6 +25380,11 @@ import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.unit.sp
 
 @Composable
 fun StartScreen(
@@ -24914,6 +25747,21 @@ fun StartScreen(
                     chatEnde(i)?.let { rest -> if (rest > 0f) listState.animateScrollBy(rest) }
                 } else {
                     ChatNeu.dazu(k, neue)
+                }
+            }
+        }
+        // Zitat antippen: zur Originalnachricht springen und kurz aufleuchten
+        Zitieren.zuNachricht = { k, id ->
+            scope.launch {
+                val e = offeneInhalte.firstOrNull { it.first == k }
+                val my = ChatNeu.y[id]
+                val oy = ChatZustand.inhaltY[k]
+                if (e != null && my != null && oy != null) {
+                    val abstand = (my - oy - ChatZustand.kopfHoehe - 8 * dichteL.density).toInt().coerceAtLeast(0)
+                    listState.animateScrollToItem(e.second, abstand)
+                    ChatNeu.glanz[id] = System.currentTimeMillis()
+                } else {
+                    android.widget.Toast.makeText(ctx, "Originalnachricht ist nicht mehr da", android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -25681,6 +26529,9 @@ fun ChatKarte(
                 }
                 val zeige = liste.take(anzahl).reversed()
                 val zeitFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
+                val einzelChat = liste.filter { it.sender != "Ich" }.map { it.sender }.distinct().size <= 1
+                var mehrEmojis by remember(schluessel) { mutableStateOf<Msg?>(null) }
+                var uebersetzeText by remember(schluessel) { mutableStateOf<String?>(null) }
                 val maxBlase = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 0.78f).dp
                 // Ohne Abstände dazwischen: Lücken steuert jede Blase selbst (dicht am Stück, mehr beim Wechsel)
                 Column(Modifier.fillMaxWidth()) {
@@ -25721,15 +26572,43 @@ fun ChatKarte(
                             ChatNeu.glanz.remove(m.id)
                         }
                     }
+                    val anruf = Anrufe.istAnruf(m.text)
+                    var menue by remember(m.id) { mutableStateOf(false) }
+                    // Nach rechts wischen = auf diese Nachricht antworten (wie bei WhatsApp)
+                    val wisch = remember(m.id) { androidx.compose.animation.core.Animatable(0f) }
+                    val schwelle = with(androidx.compose.ui.platform.LocalDensity.current) { 64.dp.toPx() }
+                    val antworten = {
+                        Zitieren.ziel[schluessel] = zitatZiel(m)
+                        ChatZustand.aktiv = schluessel
+                    }
                     Column(
-                        Modifier.fillMaxWidth().padding(top = if (folge || neuerTag || nr == 0) 2.dp else 8.dp).then(
-                            if (m.id in ChatNeu.wartend) Modifier.onGloballyPositioned { c -> ChatNeu.y[m.id] = c.positionInRoot().y } else Modifier
-                        ),
+                        Modifier.fillMaxWidth().padding(top = if (folge || neuerTag || nr == 0) 2.dp else 8.dp)
+                            .onGloballyPositioned { c -> ChatNeu.y[m.id] = c.positionInRoot().y },
                         horizontalAlignment = if (ich) Alignment.End else Alignment.Start
                     ) {
+                        Box(contentAlignment = Alignment.CenterStart) {
+                        // ↩ erscheint beim Wischen links neben der Blase
+                        if (wisch.value > 4f) Text(
+                            "↩", fontSize = 20.sp, color = akzent,
+                            modifier = Modifier.padding(start = 4.dp).alpha((wisch.value / schwelle).coerceIn(0f, 1f))
+                        )
                         // Blase nur so breit wie nötig (höchstens ca. 80 %); am Stück: Ecke zur Seite hin kleiner
                         Column(
                             Modifier
+                                .offset { androidx.compose.ui.unit.IntOffset(wisch.value.toInt(), 0) }
+                                .pointerInput(m.id) {
+                                    detectHorizontalDragGestures(
+                                        onDragEnd = {
+                                            if (wisch.value >= schwelle) antworten()
+                                            scope.launch { wisch.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.6f)) }
+                                        },
+                                        onDragCancel = { scope.launch { wisch.animateTo(0f) } }
+                                    ) { change, d ->
+                                        if (wisch.value + d > 0f) change.consume()
+                                        scope.launch { wisch.snapTo((wisch.value + d).coerceIn(0f, schwelle * 1.3f)) }
+                                    }
+                                }
+                                .pointerInput(m.id.toString() + "lang") { detectTapGestures(onLongPress = { menue = true }) }
                                 .widthIn(max = maxBlase)
                                 .clip(
                                     RoundedCornerShape(
@@ -25740,6 +26619,7 @@ fun ChatKarte(
                                 .background(
                                     when {
                                         ich -> MaterialTheme.colorScheme.primaryContainer
+                                        anruf -> Color(0xFFE53935).copy(alpha = 0.2f).compositeOver(MaterialTheme.colorScheme.surfaceVariant)
                                         istNeu -> akzent.copy(alpha = 0.22f).compositeOver(MaterialTheme.colorScheme.surfaceVariant)
                                         else -> MaterialTheme.colorScheme.surfaceVariant
                                     }
@@ -25750,6 +26630,11 @@ fun ChatKarte(
                         ) {
                             if (gruppe && !ich && !folge) {
                                 Text(m.sender, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = absenderFarbe(m.sender))
+                            }
+                            // Eigene Antwort mit Zitat: Antippen springt zur Originalnachricht
+                            if (ich) {
+                                val z = remember(m.id) { Zitate.fuer(schluessel, m.text) }
+                                if (z != null) ZitatKopf(z, Modifier.clickable { Zitieren.zuNachricht?.invoke(schluessel, z.id) })
                             }
                             // Medien: Fotos (Album-Raster), Sprachnachrichten, Videos
                             val medien = m.medien()
@@ -25800,10 +26685,64 @@ fun ChatKarte(
                                     color = LocalContentColor.current.copy(alpha = 0.65f), modifier = Modifier.align(Alignment.End)
                                 )
                             }
+                            // 📞 Verpasster Anruf: direkt zurückrufen
+                            if (anruf) {
+                                val video = Anrufe.istVideo(m.text)
+                                androidx.compose.material3.FilledTonalButton(
+                                    onClick = { Anrufe.zurueckrufen(ctx, schluessel, m.pkg, if (einzelChat) m.chat else null, video) },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
+                                ) { Text(if (video) "🎥 Zurückrufen" else "📞 Zurückrufen") }
+                            }
+                        }
+                        // Lange drücken: Reaktionen + Antworten, Kopieren, Teilen, Übersetzen
+                        androidx.compose.material3.DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+                            ReaktionsLeiste(
+                                Reaktionen.von(m.id),
+                                onWahl = { e ->
+                                    menue = false
+                                    reagieren(ctx, schluessel, m, e, if (einzelChat) m.chat else null)
+                                },
+                                onMehr = {
+                                    menue = false
+                                    mehrEmojis = m
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text("↩  Antworten") }, onClick = { menue = false; antworten() })
+                            DropdownMenuItem(text = { Text("📋  Kopieren") }, onClick = {
+                                menue = false
+                                (ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                                    .setPrimaryClip(android.content.ClipData.newPlainText("Nachricht", m.text))
+                                android.widget.Toast.makeText(ctx, "Kopiert", android.widget.Toast.LENGTH_SHORT).show()
+                            })
+                            DropdownMenuItem(text = { Text("⤴  Teilen") }, onClick = {
+                                menue = false
+                                val foto = m.fotos().firstOrNull()
+                                if (foto != null) teileBild(ctx, foto) else teilen(ctx, m.text)
+                            })
+                            if (suchText(m).isNotBlank()) DropdownMenuItem(text = { Text("🌍  Übersetzen") }, onClick = {
+                                menue = false
+                                uebersetzeText = m.text
+                            })
+                        }
+                        }
+                        // Eigene Reaktion klein unter der Blase (antippen = zurücknehmen)
+                        Reaktionen.von(m.id)?.let { e ->
+                            ReaktionsPlakette(e) { Reaktionen.setzen(m.id, null) }
                         }
                     }
                 }
                 }
+                mehrEmojis?.let { mm ->
+                    EmojiDialog(
+                        onWahl = { e ->
+                            mehrEmojis = null
+                            reagieren(ctx, schluessel, mm, e, if (einzelChat) mm.chat else null)
+                        },
+                        onZu = { mehrEmojis = null }
+                    )
+                }
+                uebersetzeText?.let { t -> UebersetzenDialog(t, neueste.chat) { uebersetzeText = null } }
             }
         }
     }
