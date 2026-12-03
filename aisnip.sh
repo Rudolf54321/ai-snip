@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.15 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.16 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,14 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.16 – Aufgeräumte Artikelansicht
+
+- ▶ **Vorlesen sitzt jetzt rechts neben „⚙ Artikel · Kurz · Gemischt“** – direkt über dem Text, der vorgelesen wird. Beim Lesen zeigt er ⏸ und wie weit (z. B. 40 %), nach der Pause „▶ Weiter“. Länge/Stil ändern liest gleich die neue Fassung.
+- ♡ **Merken · ⤴ Teilen · 🌐 Original gleich breit** – nichts wird mehr abgeschnitten. Bei großer Schrift: Symbol groß, Wort klein darunter.
+- 🖼 **Logos statt Fotos fliegen raus:** z. B. „Mehr erfahren auf presseportal.de“ – stattdessen echtes Artikelfoto oder das schöne Ersatzbild.
+- ⤓ **Sprungknöpfe verdecken den Titel nicht mehr** – sie erscheinen erst, wenn man darunter gescrollt hat.
+- Gilt für alle Artikel-Karten: Feed, Gemerkt, Verlauf, Scans und Beiträge.
+
 ## Neu in AI Snip 3.15 – Schnell in WhatsApp & Co.
 
 - ↗ **Chat direkt öffnen:** Knopf im Chat-Kopf öffnet genau diesen Chat im Messenger – Einzelchats immer (über die Nummer), Gruppen solange die Benachrichtigung da ist.
@@ -244,7 +252,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.15
+3.16
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -2734,11 +2742,13 @@ object ArtikelLeser {
         val tag = Regex("<meta[^>]+(?:property|name)=[\"'](?:og:image|og:image:url|twitter:image)[\"'][^>]*>", OPT).find(html)?.value
             ?: return null
         val inhalt = Regex("content=[\"']([^\"']+)[\"']", OPT).find(tag)?.groupValues?.get(1) ?: return null
-        return try {
+        val bild = try {
             java.net.URL(java.net.URL(basis), inhalt.replace("&amp;", "&")).toString()
         } catch (_: Exception) {
             null
-        }
+        } ?: return null
+        // Gleiches Vorschaubild bei vielen Artikeln derselben Seite = Logo/Werbebild, kein Artikelfoto
+        return if (Standardbild.pruefen(basis, bild)) null else bild
     }
 
     private val FOTO_WEG = Regex(
@@ -2982,12 +2992,52 @@ object ArtikelLeser {
             )
         }
         val fotos = try {
-            fotos(html, endUrl)
+            fotos(html, endUrl).filterNot { Standardbild.bekannt(it.url) }
         } catch (_: Exception) {
             emptyList()
         }
         val titelbild = ogBild(html, endUrl) ?: fotos.firstOrNull()?.url ?: ""
         return ArtikelText(ohneHtml(titel), host(endUrl), endUrl, text.take(20_000), paywall, titelbild, fotos = fotos)
+    }
+}
+
+/**
+ * Seiten-Standardbilder erkennen (z. B. „Mehr erfahren auf presseportal.de“):
+ * liefert eine Seite bei mindestens 3 verschiedenen Artikeln dasselbe Vorschaubild, ist es kein Artikelfoto.
+ */
+object Standardbild {
+    private val sp by lazy { App.ctx.getSharedPreferences("standardbilder", android.content.Context.MODE_PRIVATE) }
+    private val NAME = Regex("(^|[_.-])(default|fallback|placeholder)([_.-]|$)", RegexOption.IGNORE_CASE)
+    private const val AB = 3
+
+    private fun schluessel(bild: String) = "b|" + ArtikelLeser.host(bild) + "|" + ArtikelLeser.fotoSchluessel(bild)
+
+    fun bekannt(bild: String): Boolean {
+        if (!bild.startsWith("http")) return false
+        if (NAME.containsMatchIn(bild.substringBefore('?').substringAfterLast('/'))) return true
+        return try {
+            (sp.getStringSet(schluessel(bild), null)?.size ?: 0) >= AB
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Merkt sich, bei welchem Artikel das Bild vorkam; true = Standardbild. */
+    @Synchronized
+    fun pruefen(artikel: String, bild: String): Boolean {
+        if (bekannt(bild)) return true
+        return try {
+            val k = schluessel(bild)
+            val seite = artikel.substringBefore('#').substringBefore('?')
+            val alt = sp.getStringSet(k, null) ?: emptySet()
+            if (seite in alt) false else {
+                val neu = (alt.toList() + seite).takeLast(AB).toSet()
+                sp.edit().putStringSet(k, neu).apply()
+                neu.size >= AB
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 }
 AISNIP_EOF
@@ -3850,7 +3900,8 @@ fun ArtikelBild(
 ) {
     val ctx = LocalContext.current
     val erlaubt = remember(Einst.rev) { bilderErlaubt(ctx) }
-    var bild by remember(link, bildUrl) { mutableStateOf(bildUrl) }
+    // Bekanntes Seiten-Standardbild (Logo statt Foto) → gleich das Ersatzbild
+    var bild by remember(link, bildUrl) { mutableStateOf(if (Standardbild.bekannt(bildUrl)) "-" else bildUrl) }
     var gross by remember { mutableStateOf(false) }
     var versuch by remember(link) { mutableStateOf(0) }
     var sucht by remember(link) { mutableStateOf(false) }
@@ -3867,7 +3918,7 @@ fun ArtikelBild(
             } catch (_: Exception) {
                 null
             }
-            bild = neu ?: "-"
+            bild = neu?.takeUnless { Standardbild.bekannt(it) } ?: "-"
             Db.get(ctx).setBild(link, bild)
             sucht = false
         }
@@ -8123,8 +8174,8 @@ fun artikelFotosErlaubt(ctx: Context): Boolean = when (Einst.artikelFotos) {
 /** Titelbild + Fotos aus dem Text, ohne Doppelte. */
 fun alleFotos(titelbild: String, fotos: List<Foto>): List<Foto> {
     val liste = mutableListOf<Foto>()
-    if (titelbild.startsWith("http") || titelbild.startsWith("file:")) liste += Foto(titelbild)
-    fotos.forEach { f ->
+    if (titelbild.startsWith("file:") || (titelbild.startsWith("http") && !Standardbild.bekannt(titelbild))) liste += Foto(titelbild)
+    fotos.filterNot { Standardbild.bekannt(it.url) }.forEach { f ->
         val i = liste.indexOfFirst { ArtikelLeser.fotoSchluessel(it.url) == ArtikelLeser.fotoSchluessel(f.url) }
         when {
             i < 0 -> liste += f
@@ -16079,10 +16130,11 @@ fun SprungKnoepfe(
 }
 
 @Composable
-fun SprungKnoepfe(s: ScrollState, modifier: Modifier = Modifier) = SprungKnoepfe(
+fun SprungKnoepfe(s: ScrollState, modifier: Modifier = Modifier, ab: Int = 0) = SprungKnoepfe(
     kannHoch = s.canScrollBackward,
     kannRunter = s.canScrollForward,
-    lang = s.viewportSize > 0 && s.maxValue > s.viewportSize,
+    // „ab“: erst zeigen, wenn so weit gescrollt ist (z. B. unter den Artikeltitel)
+    lang = s.viewportSize > 0 && s.maxValue > s.viewportSize && s.value >= ab,
     scrollt = s.isScrollInProgress,
     hoch = { s.animateScrollTo(0) },
     runter = { s.animateScrollTo(s.maxValue) },
@@ -17596,6 +17648,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.runtime.mutableIntStateOf
 
 /** Fenster, das beim Teilen eines Links oder beim Markieren von Text erscheint. */
 /** Geteilte Bilder (einzeln oder mehrere) aus einem Teilen-Intent. */
@@ -17719,6 +17774,8 @@ fun ArtikelAnsicht(
     var fassVersuch by remember { mutableStateOf(0) }
     var karte by remember { mutableStateOf(false) }
     var browser by remember { mutableStateOf(false) }
+    // Unterkante des Titels: die Sprungknöpfe erscheinen erst darunter (verdecken ihn sonst)
+    var titelUnten by remember { mutableIntStateOf(0) }
 
     fun meldeFehler(e: Exception) {
         if (e is AiFehler) {
@@ -17833,40 +17890,24 @@ fun ArtikelAnsicht(
             // Datumszeile wie im Feed: von wann ist der Artikel?
             val zeit = remember(a.url) { Db.get(ctx).artikelZeit(a.url) }
             DatumZeile(zeit)
-            Text(a.titel, style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp, lineHeight = 28.sp), fontWeight = FontWeight.Bold)
+            Text(
+                a.titel, style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp, lineHeight = 28.sp), fontWeight = FontWeight.Bold,
+                modifier = Modifier.onGloballyPositioned { titelUnten = (it.positionInParent().y + it.size.height).toInt() }
+            )
             if (a.quelle.isNotEmpty()) Text(a.quelle, style = MaterialTheme.typography.bodySmall)
-            // Knopfreihe direkt unter dem Titel: Vorlesen · Merken · Teilen · Original
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val e = ergebnis
-                val liestDas = Sprecher.textId != null && Sprecher.titel == (a.titel.ifBlank { "Zusammenfassung" }) && Sprecher.spricht
-                androidx.compose.material3.Button(
-                    onClick = {
-                        if (liestDas) Sprecher.pause()
-                        else if (e != null) Sprecher.vorlesen(ctx, a.url.ifBlank { a.titel }, a.titel.ifBlank { "Zusammenfassung" }, e.text, bildUrl = a.bild)
-                    },
-                    enabled = e != null && !fasst,
-                    contentPadding = PaddingValues(horizontal = 16.dp)
-                ) { Text(if (liestDas) "⏸ Pause" else "▶ Vorlesen") }
-                if (a.url.isNotEmpty()) OutlinedButton(
-                    onClick = {
-                        if (gemerkt) Db.get(ctx).entferneMerk(a.url) else Db.get(ctx).merke(a.url, a.titel, a.quelle, a.bild)
-                        gemerkt = !gemerkt
-                    },
-                    contentPadding = PaddingValues(horizontal = 14.dp)
-                ) { Text(if (gemerkt) "❤ Gemerkt" else "♡ Merken") }
-                OutlinedButton(
-                    onClick = { teilen(ctx, (e?.text?.let { Md.whatsapp(it) + "\n\n" } ?: "") + a.titel + (if (a.url.startsWith("http")) "\n" + a.url else "")) },
-                    contentPadding = PaddingValues(horizontal = 14.dp)
-                ) { Text("⤴ Teilen") }
-                if (!imFenster && !istScan && a.url.startsWith("http")) OutlinedButton(
-                    onClick = { oeffneUrl(ctx, a.url) },
-                    contentPadding = PaddingValues(horizontal = 14.dp)
-                ) { Text("🌐 Original") }
+            // Knopfreihe unter dem Titel: gleich breit über die ganze Zeile – nichts wird abgeschnitten
+            val aktionen = buildList {
+                if (a.url.isNotEmpty()) add(Aktion(if (gemerkt) "❤" else "♡", if (gemerkt) "Gemerkt" else "Merken", tun = {
+                    if (gemerkt) Db.get(ctx).entferneMerk(a.url) else Db.get(ctx).merke(a.url, a.titel, a.quelle, a.bild)
+                    gemerkt = !gemerkt
+                }))
+                add(Aktion("⤴", "Teilen", tun = {
+                    val e = ergebnis
+                    teilen(ctx, (e?.text?.let { Md.whatsapp(it) + "\n\n" } ?: "") + a.titel + (if (a.url.startsWith("http")) "\n" + a.url else ""))
+                }))
+                if (!imFenster && !istScan && a.url.startsWith("http")) add(Aktion("🌐", "Original", tun = { oeffneUrl(ctx, a.url) }))
             }
+            AktionsReihe(aktionen)
             if (a.offline) Text("📴 Offline-Kopie – die Seite ist gerade nicht erreichbar", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
             if (a.paywall) {
                 // Schmal statt großem Kasten – Tipp nur auf Antippen
@@ -17892,22 +17933,35 @@ fun ArtikelAnsicht(
                 androidx.compose.material3.FilledTonalButton(onClick = { textUebersetzen = true }) { Text("🌍 Text übersetzen") }
                 if (textUebersetzen) UebersetzenDialog(text, "Markierter Text") { textUebersetzen = false }
             }
-            if (scanTyp != "uebersetzung") {
-                // Optionen in einer Zeile – antippen klappt die Auswahl auf
-                var optOffen by remember { mutableStateOf(false) }
-                val laengeName = mapOf("kurz" to "Kurz", "mittel" to "Mittel", "lang" to "Ausführlich")[laenge] ?: laenge
-                val stilName = mapOf("gemischt" to "Gemischt", "fliess" to "Fließtext", "punkte" to "Stichpunkte")[stil] ?: stil
-                val profilName = profile.firstOrNull { it.id == profilId }?.name
-                Row(
-                    Modifier.clip(RoundedCornerShape(50)).clickable { optOffen = !optOffen }
-                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)).padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "⚙ " + listOfNotNull(profilName.takeIf { profile.size > 1 }, laengeName, stilName).joinToString(" · ") + if (optOffen) "  ▴" else "  ▾",
-                        style = MaterialTheme.typography.labelLarge
-                    )
+            // Optionen links, ▶ Vorlesen rechts – direkt über dem Text, der vorgelesen wird
+            var optOffen by remember { mutableStateOf(false) }
+            val mitOptionen = scanTyp != "uebersetzung"
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (mitOptionen) {
+                    val laengeName = mapOf("kurz" to "Kurz", "mittel" to "Mittel", "lang" to "Ausführlich")[laenge] ?: laenge
+                    val stilName = mapOf("gemischt" to "Gemischt", "fliess" to "Fließtext", "punkte" to "Stichpunkte")[stil] ?: stil
+                    val profilName = profile.firstOrNull { it.id == profilId }?.name
+                    Row(
+                        Modifier.weight(1f, fill = false).clip(RoundedCornerShape(50)).clickable { optOffen = !optOffen }
+                            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)).padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "⚙ " + listOfNotNull(profilName.takeIf { profile.size > 1 }, laengeName, stilName).joinToString(" · "),
+                            style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Text(if (optOffen) "  ▴" else "  ▾", style = MaterialTheme.typography.labelLarge)
+                    }
+                    Spacer(Modifier.width(10.dp))
                 }
+                ArtikelVorleseKnopf(a, ergebnis, fasst)
+            }
+            if (mitOptionen) {
                 Aufklappen(optOffen) {
                     if (profile.size > 1) Chips(profile.map { it.id to it.name }, profilId) { profilId = it }
                     Chips(listOf("kurz" to "Kurz", "mittel" to "Mittel", "lang" to "Ausführlich"), laenge) {
@@ -18050,7 +18104,7 @@ fun ArtikelAnsicht(
                 Spacer(Modifier.height(untenFrei()))
             }
             // ⤒ / ⤓ – z. B. zum Chat am Ende und zurück
-            SprungKnoepfe(lauf, Modifier.align(Alignment.CenterEnd))
+            SprungKnoepfe(lauf, Modifier.align(Alignment.CenterEnd), ab = titelUnten)
             }
         }
     }
@@ -18270,6 +18324,87 @@ fun Modifier.randlos(innen: Dp): Modifier = layout { messbar, grenzen ->
     val breite = if (grenzen.hasBoundedWidth) grenzen.maxWidth + extra else grenzen.maxWidth
     val p = messbar.measure(grenzen.copy(minWidth = breite, maxWidth = breite))
     layout(grenzen.maxWidth, p.height) { p.place(-extra / 2, 0) }
+}
+
+/** Ein Knopf der Aktionsreihe: Symbol, Wort, Aktion. */
+class Aktion(val symbol: String, val wort: String, val tun: () -> Unit)
+
+/** Gleich breite Knöpfe über die ganze Zeile. Zu schmal (große Schrift) → Symbol groß, Wort klein darunter. */
+@Composable
+fun AktionsReihe(aktionen: List<Aktion>) {
+    if (aktionen.isEmpty()) return
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val abstand = 8.dp
+        val proKnopf = (maxWidth - abstand * (aktionen.size - 1)) / aktionen.size
+        val schmal = proKnopf < 108.dp * LocalDensity.current.fontScale
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(abstand)) {
+            aktionen.forEach { k ->
+                OutlinedButton(
+                    onClick = k.tun,
+                    modifier = Modifier.weight(1f),
+                    shape = if (schmal) RoundedCornerShape(16.dp) else RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (schmal) 6.dp else 8.dp)
+                ) {
+                    if (schmal) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(k.symbol, style = MaterialTheme.typography.titleMedium)
+                            Text(k.wort, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        Text(k.symbol + " " + k.wort, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * ▶ Vorlesen · ⏸ 40 % · ▶ Weiter – für die Zusammenfassung dieses Artikels.
+ * Wird während des Vorlesens Länge/Stil geändert, liest er die neue Fassung.
+ */
+@Composable
+fun ArtikelVorleseKnopf(a: ArtikelText, e: Ergebnis?, fasst: Boolean) {
+    val ctx = LocalContext.current
+    val id = a.url.ifBlank { a.titel }
+    val titel = a.titel.ifBlank { "Zusammenfassung" }
+    val dieses = Sprecher.textId == id
+    val liest = dieses && Sprecher.spricht
+    val pausiert = dieses && !Sprecher.spricht && Sprecher.saetze.isNotEmpty()
+    var gestartet by remember(id) { mutableStateOf(false) }
+    val text = e?.text
+    LaunchedEffect(text) {
+        // Neue Fassung (Kurz/Mittel/Ausführlich, Stil) während des Vorlesens → gleich die neue vorlesen
+        if (gestartet && text != null && Sprecher.textId == id && Sprecher.spricht) {
+            Sprecher.textId = null
+            Sprecher.vorlesen(ctx, id, titel, text, bildUrl = a.bild)
+        }
+    }
+    val anteil = if (dieses && Sprecher.saetze.isNotEmpty())
+        ((Sprecher.index + 1) * 100 / Sprecher.saetze.size).coerceIn(0, 100) else 0
+    Button(
+        onClick = {
+            when {
+                liest -> Sprecher.pause()
+                pausiert -> Sprecher.weiter(ctx)
+                text != null -> {
+                    gestartet = true
+                    Sprecher.vorlesen(ctx, id, titel, text, bildUrl = a.bild)
+                }
+            }
+        },
+        enabled = (text != null && !fasst) || liest || pausiert,
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
+    ) {
+        Text(
+            when {
+                liest -> "⏸ $anteil %"
+                pausiert -> "▶ Weiter"
+                else -> "▶ Vorlesen"
+            },
+            maxLines = 1, softWrap = false
+        )
+    }
 }
 AISNIP_EOF
 
@@ -19918,7 +20053,7 @@ val HILFE = listOf(
     "Erste Schritte" to listOf(
         "In WhatsApp & Co. wechseln: ↗ im Chat-Kopf öffnet genau diesen Chat (Einzelchats immer, Gruppen solange die Benachrichtigung da ist). Zugeklappten Chat nach links wischen = öffnen, lange drücken = Menü (öffnen, als gelesen, ausschließen, löschen). App-Symbol im Messenger-Kopf = App öffnen. Bei „📣 Andere Benachrichtigungen“: Meldung antippen öffnet genau sie (z. B. das Spiel in FotMob).",
         "Player in der Android-Leiste: zeigt Titel, Abschnitt und Fortschritt (Balken ziehen = springen). Eigene Knöpfe: Tempo (1× → 1,25× → 1,5× → 2×) und ✕ Beenden. Pausiert lässt er sich wegwischen; nach dem Ende verschwindet er nach einer Minute von selbst. Antippen öffnet den Artikel.",
-        "Artikel öffnen: über dem Titel steht, von wann er ist; direkt darunter ▶ Vorlesen, ♡ Merken, ⤴ Teilen und 🌐 Original. Die Optionen (Länge, Stil) stehen kompakt in einer Zeile „⚙ … ▾“.",
+        "Artikel öffnen: über dem Titel steht, von wann er ist; direkt darunter ♡ Merken, ⤴ Teilen und 🌐 Original. Über der Zusammenfassung: links die Optionen „⚙ … ▾“ (Länge, Stil), rechts ▶ Vorlesen (zeigt beim Lesen ⏸ und wie weit). Logos statt Fotos (z. B. presseportal.de) werden erkannt und ausgeblendet.",
         "🔈 Vorlesen ohne Pausen: Ist die KI-Stimme gerade nicht schnell genug (Limit, Störung, langsamer Dienst), liest sofort die Handy-Stimme weiter – die KI holt im Hintergrund auf und übernimmt am nächsten fertigen Abschnitt wieder.",
         "🔎 „Was möchtest du tun?“ (oben in Einstellungen und Hilfe): in eigenen Worten schreiben oder 🎤 sprechen, z. B. „WhatsApp-Bilder anzeigen“. Passendes erscheint sofort; sonst „🤖 KI fragen“. „➜“ bzw. „➜ Hinbringen“ springt direkt zur Option und lässt sie kurz aufleuchten.",
         "Einstellungen sind übersichtlich zugeklappt: Jede Karte zeigt ihren Stand in einer Zeile (⚠ orange = hier fehlt noch etwas). Antippen klappt auf – es ist immer nur eine offen. Selten Gebrauchtes steht unten unter „⚙ Für Fortgeschrittene“.",
