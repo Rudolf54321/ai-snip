@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.13 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.14 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,14 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.14 – Fotos, Videos & Sprachnachrichten im Chat
+
+- 📷 **Richtige Bilder am richtigen Platz:** Zuordnung über Uhrzeit und WhatsApp-Dateinummer, jede Datei nur einmal, gleiche Vorschauen werden nicht doppelt verwendet. Originale ersetzen die kleinen Vorschaubilder.
+- 🖼 **Alben:** „Hat 2 Bilder gesendet“ zeigt beide Bilder als Raster (bei mehr als 4: „+n“), der Platzhaltertext fällt weg. Antippen = Galerie mit ⤴ Teilen und „In WhatsApp“.
+- ⏳ **Noch nicht da?** „Bild kommt gleich …“ mit automatischem Nachladen – sonst „In WhatsApp öffnen“.
+- ✨ **„Was ist drauf?“** – kurze Bildbeschreibung durch die KI; Zusammenfassungen erwähnen Fotos in einem Satz.
+- 🎤 **Sprachnachrichten** abspielen und „📝 Abschreiben“ lassen, 🎬 **Videos** mit Vorschaubild abspielen. Dafür einmal den Ordner „Media“ freigeben (Einstellungen → Apps & Chats → 📷 WhatsApp-Medien).
+
 ## Neu in AI Snip 3.13 – Schönerer Player, aufgeräumte Artikel
 
 - 🎵 **Player in der Android-Leiste:** Titel + „Abschnitt 3 von 8“, Fortschrittsbalken zum Ziehen, Knöpfe für Tempo und ✕ Beenden, pausiert wegwischbar, verschwindet nach dem Ende von selbst, Artikelfoto (sonst AI-Snip-Bild) leicht abgedunkelt, Antippen öffnet den Artikel.
@@ -228,7 +236,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.13
+3.14
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -757,15 +765,16 @@ object Ai {
         if (msgs.isEmpty()) throw AiFehler("E400", "Keine Nachrichten im gewählten Zeitraum")
 
         val mitBildern = Einst.bilderAnKi
-        val bildMsgs = if (mitBildern) msgs.filter { it.bild.isNotBlank() }.takeLast(4) else emptyList()
-        val bilder = bildMsgs.mapNotNull { ChatBilder.fuerKi(it.bild) }
+        val bildMsgs = if (mitBildern) msgs.filter { it.fotos().isNotEmpty() }.takeLast(4) else emptyList()
+        val bilder = bildMsgs.mapNotNull { ChatBilder.fuerKi(it.fotos().first()) }
         val system = profil.anweisung + "\n\n" + stilZeile() + (if (kurz) "\n" + LAENGEN["kurz"] else "") +
             "\nAntworte ausschließlich auf ${Einst.sprache}." +
-            (if (bilder.isNotEmpty()) "\nDie angehängten Bilder gehören zu den mit [Foto n] markierten Nachrichten – beziehe sie ein." else "")
+            (if (bilder.isNotEmpty()) "\nDie angehängten Bilder gehören zu den mit [Foto n] markierten Nachrichten – erwähne sie jeweils in einem kurzen Satz (was darauf zu sehen ist)." else "")
         val fmt = SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY)
         val user = "Fasse diese Nachrichten zusammen:\n\n" + msgs.joinToString("\n") { m ->
             val nr = bildMsgs.indexOf(m)
-            "[${fmt.format(Date(m.ts))}] ${m.app} / ${m.chat} – ${m.sender}: ${m.text}" + if (nr >= 0) " [Foto ${nr + 1}]" else ""
+            "[${fmt.format(Date(m.ts))}] ${m.app} / ${m.chat} – ${m.sender}: ${m.text}" + (if (nr >= 0) " [Foto ${nr + 1}]" else "") +
+                (MedienText.bild(m.id)?.let { " [Foto: $it]" } ?: "") + (MedienText.ton(m.id)?.let { " [Sprachnachricht: $it]" } ?: "")
         }
 
         val cacheKey = sha("${Einst.anbieter}|${Einst.modell()}|$system|$mitBildern|" + msgs.joinToString(",") { it.id.toString() })
@@ -990,6 +999,72 @@ object Ai {
         val id = zielZeile?.substringAfter(':')?.trim()?.trim('`', '*', '.', ' ') ?: "-"
         val text = zeilen.filter { it != zielZeile }.joinToString("\n").trim()
         WasTunAntwort(text, Ziele.nach(id))
+    }
+
+    /** „✨ Was ist drauf?“ – Fotos aus dem Chat in 1–2 Sätzen beschreiben. */
+    suspend fun bildBeschreiben(bilder: List<ByteArray>): String = withContext(Dispatchers.IO) {
+        if (bilder.isEmpty()) throw AiFehler("E400", "Kein Foto")
+        anfrage(
+            "Beschreibe kurz und freundlich, was auf " + (if (bilder.size > 1) "den ${bilder.size} Fotos" else "dem Foto") +
+                " zu sehen ist – höchstens 2 Sätze, keine Spekulation über Personen." + sprachZeile(),
+            "Was ist darauf zu sehen?", bilder
+        ).text.trim()
+    }
+
+    /**
+     * Sprachnachricht abschreiben: Gemini (versteht Audio direkt), sonst Whisper bei Groq oder OpenAI –
+     * je nachdem, welcher Schlüssel eingetragen ist.
+     */
+    suspend fun transkribieren(datei: java.io.File): String = withContext(Dispatchers.IO) {
+        val daten = datei.readBytes()
+        val mime = when (datei.extension.lowercase()) {
+            "opus", "ogg" -> "audio/ogg"
+            "m4a", "aac" -> "audio/aac"
+            "mp3" -> "audio/mp3"
+            "wav" -> "audio/wav"
+            else -> "audio/ogg"
+        }
+        val gemini = Einst.key("gemini")
+        if (gemini.isNotBlank()) {
+            val modell = if (Einst.anbieter == "gemini") Einst.modell() else "gemini-2.5-flash"
+            val body = JSONObject().put(
+                "contents", JSONArray().put(
+                    JSONObject().put("role", "user").put(
+                        "parts", JSONArray()
+                            .put(JSONObject().put("text", "Schreibe diese Sprachnachricht wörtlich ab (in ihrer Sprache). Nur der Text, ohne Kommentar."))
+                            .put(JSONObject().put("inline_data", JSONObject().put("mime_type", mime).put("data", b64(daten))))
+                    )
+                )
+            )
+            val j = post("https://generativelanguage.googleapis.com/v1beta/models/$modell:generateContent", mapOf("x-goog-api-key" to gemini), body.toString())
+            val parts = j.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+            return@withContext (0 until parts.length()).joinToString("") { parts.getJSONObject(it).optString("text") }.trim()
+        }
+        val (url, key, modell) = when {
+            Einst.key("groq").isNotBlank() -> Triple("https://api.groq.com/openai/v1/audio/transcriptions", Einst.key("groq"), "whisper-large-v3-turbo")
+            Einst.key("openai").isNotBlank() -> Triple("https://api.openai.com/v1/audio/transcriptions", Einst.key("openai"), "whisper-1")
+            else -> throw AiFehler("E209", "Zum Abschreiben braucht es einen Schlüssel für Gemini, Groq oder OpenAI")
+        }
+        val grenze = "----aisnip" + System.currentTimeMillis()
+        val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        c.requestMethod = "POST"
+        c.doOutput = true
+        c.connectTimeout = 15_000
+        c.readTimeout = 90_000
+        c.setRequestProperty("Authorization", "Bearer $key")
+        c.setRequestProperty("Content-Type", "multipart/form-data; boundary=$grenze")
+        c.outputStream.use { o ->
+            fun feld(name: String, wert: String) = o.write("--$grenze\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$wert\r\n".toByteArray())
+            feld("model", modell)
+            feld("response_format", "text")
+            o.write("--$grenze\r\nContent-Disposition: form-data; name=\"file\"; filename=\"sprache.${datei.extension.ifBlank { "ogg" }}\"\r\nContent-Type: $mime\r\n\r\n".toByteArray())
+            o.write(daten)
+            o.write("\r\n--$grenze--\r\n".toByteArray())
+        }
+        val code = c.responseCode
+        val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+        if (code !in 200..299) throw AiFehler(if (code == 429) "E202" else "E203", "Abschreiben fehlgeschlagen ($code)")
+        text.trim()
     }
 
     /** Frage zu den Benachrichtigungen einer App (FotMob, Kalender, Shop …) – nur auf Basis dieser Benachrichtigungen. */
@@ -3225,7 +3300,7 @@ private fun SchrittChats() {
         FreigabeLotse(Lotse.ZUGRIFF)
     }
     // Fotos aus WhatsApp im Chat anzeigen (Ordner-Freigabe)
-    Karte("📷 WhatsApp-Bilder") {
+    Karte("📷 WhatsApp-Medien") {
         WaBilderInhalt(einstellungen = false)
         Text("Optional – Aufbewahrung und Speicher stellst du unter Einstellungen → Apps & Chats ein.", style = MaterialTheme.typography.bodySmall)
     }
@@ -4325,6 +4400,21 @@ object ChatBilder {
 
     @Volatile private var gemeldet = false
 
+    /** Zuletzt gespeicherte Vorschauen (Abdruck → Name, Zeit) */
+    private val zuletzt = java.util.concurrent.ConcurrentHashMap<Long, Pair<String, Long>>()
+
+    /** Kleiner Abdruck eines Bildes (8×8 Helligkeit) – gleiche Vorschau erkennen. */
+    private fun kleinAbdruck(b: Bitmap): Long {
+        val k = Bitmap.createScaledBitmap(b, 8, 8, true)
+        val px = IntArray(64)
+        k.getPixels(px, 0, 8, 0, 0, 8, 8)
+        val g = px.map { ((it shr 16) and 255) * 30 + ((it shr 8) and 255) * 59 + (it and 255) * 11 }
+        val m = g.average()
+        var h = 0L
+        g.forEachIndexed { i, v -> if (v > m) h = h or (1L shl i) }
+        return h xor (b.width.toLong() shl 40) xor (b.height.toLong() shl 52)
+    }
+
     fun ordner(ctx: Context): File = File(ctx.filesDir, "chatbilder").apply { mkdirs() }
 
     private fun verkleinern(b: Bitmap, max: Int): Bitmap {
@@ -4348,6 +4438,13 @@ object ChatBilder {
         if (uri == null || mime == null || !mime.startsWith("image/")) return null
         return try {
             val b = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return null
+            // Alben: WhatsApp hängt oft an mehrere Nachrichten dieselbe Vorschau – dasselbe Bild nie doppelt verwenden
+            val abdruck = kleinAbdruck(b)
+            val jetzt = System.currentTimeMillis()
+            zuletzt.entries.removeAll { jetzt - it.value.second > 15 * 60_000L }
+            val schon = zuletzt[abdruck]
+            if (schon != null && schon.first != name) return null
+            zuletzt[abdruck] = name to jetzt
             speichern(ctx, b, name)
         } catch (e: SecurityException) {
             // Viele Apps geben das Originalbild nicht frei – dann bleibt es beim Platzhalter (bzw. Ordner-Freigabe)
@@ -4432,25 +4529,29 @@ object ChatBilder {
 }
 
 /**
- * Freigegebener WhatsApp-Bilderordner: ordnet Fotos über die Uhrzeit den Nachrichten „📷 Foto“ zu –
- * auch rückwirkend und in voller Qualität (wenn WhatsApp das Bild selbst heruntergeladen hat).
+ * Freigegebener WhatsApp-Medienordner: ordnet Fotos, Videos und Sprachnachrichten den Nachrichten zu –
+ * über Uhrzeit UND die fortlaufende Nummer im Dateinamen (IMG-20261202-WA0012), auch rückwirkend und in voller Qualität.
  */
 object WaOrdner {
     private const val PKG = "com.whatsapp"
 
-    /** Startpunkt der Ordnerauswahl: WhatsApp Images */
+    /** Startpunkt der Ordnerauswahl: WhatsApp/Media (Bilder, Videos, Sprachnachrichten) */
     fun startUri(): Uri = android.provider.DocumentsContract.buildDocumentUri(
-        "com.android.externalstorage.documents", "primary:Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images"
+        "com.android.externalstorage.documents", "primary:Android/media/com.whatsapp/WhatsApp/Media"
     )
 
     fun frei(): Boolean = Einst.waOrdner.isNotBlank()
 
+    /** Nur „WhatsApp Images“ freigegeben (alte Freigabe) → Sprachnachrichten und Videos fehlen */
+    fun nurBilder(): Boolean = frei() && Uri.decode(Einst.waOrdner).trimEnd('/').endsWith("WhatsApp Images")
+
     private val bereich = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     private var auftrag: kotlinx.coroutines.Job? = null
 
-    /** Nach neuen WhatsApp-Nachrichten: WhatsApp lädt das Bild meist erst ein paar Sekunden später – dann zuordnen. */
+    /** Nach neuen WhatsApp-Nachrichten: WhatsApp lädt Medien meist erst ein paar Sekunden später – dann zuordnen. */
     fun spaeter(ctx: Context, sofort: Boolean = false) {
         if (!frei()) return
+        if (sofort && auftrag?.isActive == true) return
         auftrag?.cancel()
         auftrag = bereich.launch {
             for (warte in if (sofort) listOf(0L, 20_000L) else listOf(15_000L, 75_000L)) {
@@ -4459,7 +4560,7 @@ object WaOrdner {
                 try {
                     nachholen(ctx.applicationContext)
                 } catch (e: Exception) {
-                    DevLog.log("E489", "WhatsApp-Bilder zuordnen fehlgeschlagen", e)
+                    DevLog.log("E489", "WhatsApp-Medien zuordnen fehlgeschlagen", e)
                 }
             }
         }
@@ -4484,40 +4585,63 @@ object WaOrdner {
         cache = emptyList()
     }
 
-    private class Datei(val uri: Uri, val name: String, val zeit: Long, val gesendet: Boolean)
+    private enum class Art { BILD, VIDEO, TON }
+
+    private class Datei(val uri: Uri, val name: String, val zeit: Long, val gesendet: Boolean, val art: Art) {
+        /** fortlaufende WhatsApp-Nummer (…-WA0012) – Reihenfolge bei gleicher Minute */
+        val nr: Int = Regex("WA(\\d+)", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val stamm: String get() = name.substringBeforeLast('.')
+    }
 
     @Volatile private var cache: List<Datei> = emptyList()
     @Volatile private var cacheZeit = 0L
 
-    /** Bilder im Ordner (und im Unterordner „Sent“ = selbst gesendete). */
+    /** Dateien im Ordner: Bilder, Videos, Sprachnachrichten (auch in Wochen-Unterordnern), „Sent“ = selbst gesendet. */
     private fun dateien(ctx: Context): List<Datei> {
         if (System.currentTimeMillis() - cacheZeit < 30_000 && cache.isNotEmpty()) return cache
         val baum = Uri.parse(Einst.waOrdner.ifBlank { return emptyList() })
         val out = mutableListOf<Datei>()
         val cr = ctx.contentResolver
+        val grenze = System.currentTimeMillis() - (Einst.chatBildTage + 2) * 86_400_000L
         val spalten = arrayOf(
             android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED,
             android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE
         )
-        fun lesen(docId: String, gesendet: Boolean, tiefe: Int) {
+        fun lesen(docId: String, ordner: String, gesendet: Boolean, tiefe: Int) {
             val kinder = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(baum, docId)
             cr.query(kinder, spalten, null, null, null)?.use { c ->
                 while (c.moveToNext()) {
                     val id = c.getString(0) ?: continue
                     val name = c.getString(1) ?: ""
                     val mime = c.getString(3) ?: ""
+                    val zeit = c.getLong(2)
                     if (mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) {
-                        if (tiefe == 0 && name.equals("Sent", true)) lesen(id, true, 1)
-                    } else if (mime.startsWith("image/")) {
-                        out += Datei(android.provider.DocumentsContract.buildDocumentUriUsingTree(baum, id), name, c.getLong(2), gesendet)
+                        val n = name.lowercase()
+                        when {
+                            n == "sent" -> lesen(id, ordner, true, tiefe + 1)
+                            n == "private" || n.startsWith(".") -> {}
+                            tiefe == 0 && (n.contains("images") || n.contains("video") || n.contains("voice") || n.contains("audio")) -> lesen(id, n, false, 1)
+                            // Sprachnachrichten liegen in Wochen-Ordnern (z. B. 202648)
+                            ordner.contains("voice") && Regex("\\d{6}").matches(n) -> lesen(id, ordner, gesendet, tiefe + 1)
+                        }
+                    } else if (zeit >= grenze) {
+                        val art = when {
+                            mime.startsWith("image/") -> Art.BILD
+                            mime.startsWith("video/") -> Art.VIDEO
+                            mime.startsWith("audio/") || name.endsWith(".opus", true) -> Art.TON
+                            else -> null
+                        } ?: continue
+                        out += Datei(android.provider.DocumentsContract.buildDocumentUriUsingTree(baum, id), name, zeit, gesendet, art)
                     }
                 }
             }
         }
         try {
-            lesen(android.provider.DocumentsContract.getTreeDocumentId(baum), false, 0)
+            val wurzel = android.provider.DocumentsContract.getTreeDocumentId(baum)
+            // Freigabe direkt auf „WhatsApp Images“ (alt) oder auf „Media“ (neu)
+            lesen(wurzel, if (nurBilder()) "images" else "", false, if (nurBilder()) 1 else 0)
         } catch (e: Exception) {
             DevLog.log("E488", "WhatsApp-Ordner nicht lesbar (Freigabe weg?)", e)
         }
@@ -4527,28 +4651,48 @@ object WaOrdner {
     }
 
     /**
-     * Fotos zuordnen: Nachrichten „📷 Foto“ ohne Bild der letzten [Einst.chatBildTage] Tage bekommen das Bild,
-     * dessen Speicherzeit am nächsten liegt (max. 5 Min.). Gibt die Zahl der neu zugeordneten Bilder zurück.
+     * Zuordnen: offene Medien-Nachrichten (ohne Datei oder nur mit Vorschau) in Zeit-Reihenfolge,
+     * Dateien nach Zeit und WhatsApp-Nummer – jede Datei nur einmal, Alben bekommen so viele Bilder, wie angekündigt.
      */
     fun nachholen(ctx: Context): Int {
         if (!frei()) return 0
         val db = Db.get(ctx)
-        val offen = db.fotosOhneBild(PKG, System.currentTimeMillis() - Einst.chatBildTage * 86_400_000L)
+        val offen = db.medienOffen(PKG, System.currentTimeMillis() - Einst.chatBildTage * 86_400_000L)
         if (offen.isEmpty()) return 0
-        val alle = dateien(ctx)
+        val alle = dateien(ctx).sortedWith(compareBy<Datei>({ it.zeit / 60_000L }, { it.nr }, { it.zeit }))
         if (alle.isEmpty()) return 0
         val ordner = ChatBilder.ordner(ctx)
-        val vergeben = ordner.list()?.filter { it.startsWith("wa_") }?.map { it.removePrefix("wa_").substringBeforeLast('.') }?.toMutableSet() ?: mutableSetOf()
+        val vergeben = (ordner.list()?.filter { it.startsWith("wa_") }?.map { it.removePrefix("wa_").removePrefix("v_").substringBeforeLast('.') } ?: emptyList()).toMutableSet()
+        vergeben += Einst.waVergeben.split("|").filter { it.isNotBlank() }
         var zahl = 0
-        for ((id, ts, ich) in offen) {
-            val kandidat = alle
-                .filter { it.name.substringBeforeLast('.') !in vergeben && kotlin.math.abs(it.zeit - ts) <= 5 * 60_000L }
-                .sortedWith(compareBy<Datei>({ it.gesendet != ich }, { kotlin.math.abs(it.zeit - ts) }))
-                .firstOrNull() ?: continue
-            val name = kandidat.name.substringBeforeLast('.')
-            val pfad = kopieren(ctx, kandidat.uri, "wa_$name") ?: continue
-            vergeben += name
-            db.setMsgBild(id, pfad)
+        for (m in offen) {
+            val art = when {
+                TON_TEXT.containsMatchIn(m.text) -> Art.TON
+                VIDEO_TEXT.containsMatchIn(m.text) && !FOTO_TEXT.containsMatchIn(m.text) -> Art.VIDEO
+                else -> Art.BILD
+            }
+            val anzahl = if (art == Art.BILD || art == Art.VIDEO) medienAnzahl(m.text) else 1
+            // Kandidaten: gleiche Art, frei, kurz vor bis 5 Min. nach der Nachricht; eigene Nachrichten bevorzugt aus „Sent“
+            val kandidaten = alle.filter {
+                it.art == art && it.stamm !in vergeben && it.zeit >= m.ts - 60_000L && it.zeit <= m.ts + 5 * 60_000L
+            }.sortedWith(compareBy<Datei>({ it.gesendet != m.ich }, { kotlin.math.abs(it.zeit / 60_000L - m.ts / 60_000L) }, { it.nr }))
+            if (kandidaten.isEmpty()) continue
+            // Album: die nächsten aufeinanderfolgenden Nummern
+            val wahl = kandidaten.take(anzahl).sortedBy { it.nr }
+            val eintraege = wahl.mapNotNull { d ->
+                when (d.art) {
+                    Art.BILD -> kopieren(ctx, d.uri, "wa_" + d.stamm)
+                    Art.TON -> tonKopieren(ctx, d.uri, "wa_v_" + d.stamm + "." + d.name.substringAfterLast('.', "opus"))
+                    Art.VIDEO -> "video:" + d.uri
+                }?.also { vergeben += d.stamm }
+            }
+            if (eintraege.isEmpty()) continue
+            // Vorschau aus der Benachrichtigung wird durch das Original ersetzt
+            m.bild.split('|').filter { it.contains("/b_") }.forEach { try { File(it).delete() } catch (_: Exception) {} }
+            db.setMsgBild(m.id, eintraege.joinToString("|"))
+            if (wahl.any { it.art == Art.VIDEO }) {
+                Einst.waVergeben = (Einst.waVergeben.split("|").filter { it.isNotBlank() } + wahl.filter { it.art == Art.VIDEO }.map { it.stamm }).takeLast(300).joinToString("|")
+            }
             zahl++
         }
         if (zahl > 0) Live.rev++
@@ -4567,6 +4711,327 @@ object WaOrdner {
     } catch (e: Exception) {
         DevLog.log("E489", "WhatsApp-Bild nicht kopierbar", e)
         null
+    }
+
+    /** Sprachnachricht ins eigene Verzeichnis kopieren (klein, bleibt auch wenn WhatsApp sie löscht). */
+    private fun tonKopieren(ctx: Context, uri: Uri, name: String): String? = try {
+        val ziel = File(ChatBilder.ordner(ctx), name)
+        ctx.contentResolver.openInputStream(uri)?.use { i -> ziel.outputStream().use { i.copyTo(it) } }
+        if (ziel.length() > 0) ziel.absolutePath else null
+    } catch (e: Exception) {
+        DevLog.log("E489", "Sprachnachricht nicht kopierbar", e)
+        null
+    }
+
+    /** Vorschaubild eines Videos (einmal erzeugt, dann aus dem Speicher). */
+    fun videoVorschau(ctx: Context, uri: Uri): String? {
+        val datei = File(ChatBilder.ordner(ctx), "wa_t_" + uri.toString().hashCode().toUInt().toString(16) + ".jpg")
+        if (datei.exists()) return datei.absolutePath
+        return try {
+            val r = android.media.MediaMetadataRetriever()
+            r.setDataSource(ctx, uri)
+            val b = r.getFrameAtTime(500_000)
+            r.release()
+            b?.let {
+                datei.outputStream().use { o -> it.compress(Bitmap.CompressFormat.JPEG, 80, o) }
+                datei.absolutePath
+            }
+        } catch (e: Exception) {
+            DevLog.log("E491", "Video-Vorschau nicht möglich", e)
+            null
+        }
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/ChatMedien.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/ChatMedien.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.content.Intent
+import android.media.MediaPlayer
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
+import java.io.File
+
+/** Gespeicherte Bildbeschreibungen („✨ Was ist drauf?“) und Abschriften von Sprachnachrichten – je Nachricht. */
+object MedienText {
+    fun bild(id: Long): String? = Einst.p.getString("mt_b_$id", null)
+    fun setBild(id: Long, t: String) = Einst.p.edit().putString("mt_b_$id", t).apply()
+    fun ton(id: Long): String? = Einst.p.getString("mt_t_$id", null)
+    fun setTon(id: Long, t: String) = Einst.p.edit().putString("mt_t_$id", t).apply()
+}
+
+/** Album wie bei WhatsApp: 1 groß, 2 nebeneinander, 3–4 als Raster, mehr: „+n“ auf dem letzten. */
+@Composable
+fun BilderRaster(bilder: List<String>, onTipp: (Int) -> Unit) {
+    @Composable
+    fun kachel(i: Int, mod: Modifier, rest: Int = 0) {
+        Box(mod.clip(RoundedCornerShape(10.dp)).clickable { onTipp(i) }) {
+            AsyncImage(model = File(bilder[i]), contentDescription = "Foto", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            if (rest > 0) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)), contentAlignment = Alignment.Center) {
+                Text("+$rest", color = Color.White, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+    val abstand = 4.dp
+    when (bilder.size) {
+        1 -> kachel(0, Modifier.fillMaxWidth().height(190.dp))
+        2 -> Row(horizontalArrangement = Arrangement.spacedBy(abstand)) {
+            kachel(0, Modifier.weight(1f).aspectRatio(0.8f))
+            kachel(1, Modifier.weight(1f).aspectRatio(0.8f))
+        }
+        else -> Column(verticalArrangement = Arrangement.spacedBy(abstand)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(abstand)) {
+                kachel(0, Modifier.weight(1f).aspectRatio(1f))
+                kachel(1, Modifier.weight(1f).aspectRatio(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(abstand)) {
+                kachel(2, Modifier.weight(1f).aspectRatio(1f))
+                if (bilder.size >= 4) kachel(3, Modifier.weight(1f).aspectRatio(1f), rest = bilder.size - 4)
+                else Box(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/** „✨ Was ist drauf?“ – kurze Beschreibung durch die KI (bleibt gespeichert, fließt in Zusammenfassungen ein). */
+@Composable
+fun BildBeschreibung(id: Long, bilder: List<String>) {
+    val scope = rememberCoroutineScope()
+    var text by remember(id) { mutableStateOf(MedienText.bild(id)) }
+    var laeuft by remember(id) { mutableStateOf(false) }
+    var fehler by remember(id) { mutableStateOf<String?>(null) }
+    val t = text
+    if (t != null) {
+        Text("✨ $t", style = MaterialTheme.typography.bodySmall, fontStyle = FontStyle.Italic, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = {
+            laeuft = true
+            fehler = null
+            scope.launch {
+                try {
+                    val daten = bilder.take(4).mapNotNull { ChatBilder.fuerKi(it) }
+                    val b = Ai.bildBeschreiben(daten)
+                    MedienText.setBild(id, b)
+                    text = b
+                } catch (e: Exception) {
+                    fehler = fehlerText(e)
+                } finally {
+                    laeuft = false
+                }
+            }
+        }, enabled = !laeuft) { Text(if (laeuft) "⏳ Schaut hin …" else "✨ Was ist drauf?") }
+        fehler?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+    }
+}
+
+/** Ein einziger Abspieler für Sprachnachrichten in Chats. */
+object SprachPlayer {
+    private var mp: MediaPlayer? = null
+    var aktuell by mutableStateOf<String?>(null)
+    var spielt by mutableStateOf(false)
+    var anteil by mutableFloatStateOf(0f)
+    var dauerMs by mutableStateOf(0)
+
+    fun umschalten(pfad: String) {
+        if (aktuell == pfad && mp != null) {
+            val m = mp ?: return
+            if (m.isPlaying) {
+                m.pause()
+                spielt = false
+            } else {
+                m.start()
+                spielt = true
+            }
+            return
+        }
+        stopp()
+        try {
+            // Vorlesen pausieren – sonst sprechen zwei gleichzeitig
+            if (Sprecher.spricht) Sprecher.pause()
+            val m = MediaPlayer()
+            m.setDataSource(pfad)
+            m.setOnCompletionListener {
+                spielt = false
+                anteil = 0f
+            }
+            m.prepare()
+            dauerMs = m.duration
+            m.start()
+            mp = m
+            aktuell = pfad
+            spielt = true
+        } catch (e: Exception) {
+            DevLog.log("E490", "Sprachnachricht nicht abspielbar", e)
+            stopp()
+        }
+    }
+
+    fun position(): Float = mp?.let { if (it.duration > 0) it.currentPosition / it.duration.toFloat() else 0f } ?: 0f
+
+    fun stopp() {
+        try {
+            mp?.release()
+        } catch (_: Exception) {
+        }
+        mp = null
+        aktuell = null
+        spielt = false
+        anteil = 0f
+    }
+}
+
+/** 🎤 Sprachnachricht: abspielen mit Fortschritt, „📝 Abschreiben“ durch die KI. */
+@Composable
+fun SprachZeile(id: Long, pfad: String, titel: String) {
+    val scope = rememberCoroutineScope()
+    val meins = SprachPlayer.aktuell == pfad
+    var abschrift by remember(id) { mutableStateOf(MedienText.ton(id)) }
+    var laeuft by remember(id) { mutableStateOf(false) }
+    var fehler by remember(id) { mutableStateOf<String?>(null) }
+    val dauer = remember(pfad) {
+        try {
+            val r = android.media.MediaMetadataRetriever()
+            r.setDataSource(pfad)
+            val ms = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            r.release()
+            ms
+        } catch (_: Exception) {
+            0L
+        }
+    }
+    LaunchedEffect(meins, SprachPlayer.spielt) {
+        while (meins && SprachPlayer.spielt) {
+            SprachPlayer.anteil = SprachPlayer.position()
+            kotlinx.coroutines.delay(200)
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).clickable { SprachPlayer.umschalten(pfad) },
+                contentAlignment = Alignment.Center
+            ) { WiedergabeSymbol(meins && SprachPlayer.spielt, MaterialTheme.colorScheme.onPrimary, 16.dp) }
+            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                LinearProgressIndicator(
+                    progress = { if (meins) SprachPlayer.anteil else 0f },
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                )
+                Text(
+                    "🎤 " + (if (dauer > 0) "%d:%02d".format(dauer / 60_000, (dauer / 1000) % 60) else "Sprachnachricht"),
+                    style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 3.dp)
+                )
+            }
+        }
+        val a = abschrift
+        if (a != null) {
+            Text("📝 $a", style = MaterialTheme.typography.bodyMedium, fontStyle = FontStyle.Italic)
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = {
+                    laeuft = true
+                    fehler = null
+                    scope.launch {
+                        try {
+                            val t = Ai.transkribieren(File(pfad))
+                            MedienText.setTon(id, t)
+                            abschrift = t
+                        } catch (e: Exception) {
+                            fehler = fehlerText(e)
+                        } finally {
+                            laeuft = false
+                        }
+                    }
+                }, enabled = !laeuft) {
+                    if (laeuft) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                    Text(if (laeuft) "  Schreibt ab …" else "📝 Abschreiben")
+                }
+                fehler?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+            }
+        }
+    }
+}
+
+/** 🎬 Video aus dem WhatsApp-Ordner: Vorschaubild mit ▶ – antippen spielt es im Video-Player des Handys ab. */
+@Composable
+fun VideoKachel(eintrag: String) {
+    val ctx = LocalContext.current
+    val uri = remember(eintrag) { Uri.parse(eintrag.removePrefix("video:")) }
+    val vorschau = remember(eintrag) { WaOrdner.videoVorschau(ctx, uri) }
+    Box(
+        Modifier.fillMaxWidth().height(190.dp).clip(RoundedCornerShape(10.dp)).background(Color.Black).clickable {
+            try {
+                ctx.startActivity(
+                    Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/*")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (e: Exception) {
+                DevLog.log("E491", "Video nicht abspielbar", e)
+            }
+        },
+        contentAlignment = Alignment.Center
+    ) {
+        if (vorschau != null) AsyncImage(model = File(vorschau), contentDescription = "Video", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        Box(Modifier.size(56.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+            Text("▶", color = Color.White, style = MaterialTheme.typography.headlineSmall)
+        }
+    }
+}
+
+/** Ein Foto aus AI Snip teilen. */
+fun teileBild(ctx: Context, pfad: String) {
+    try {
+        val f = File(pfad)
+        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "com.mishkarockheart.aisnip.dateien", f)
+        ctx.startActivity(
+            Intent.createChooser(
+                Intent(Intent.ACTION_SEND).setType("image/*").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                "Foto teilen"
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    } catch (e: Exception) {
+        DevLog.log("E492", "Foto nicht teilbar", e)
     }
 }
 AISNIP_EOF
@@ -5182,14 +5647,21 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         return "ok"
     }
 
-    /** Foto-Nachrichten ohne Bild seit [seit]: (id, Zeit, selbst gesendet) */
-    fun fotosOhneBild(pkg: String, seit: Long): List<Triple<Long, Long, Boolean>> {
-        val out = mutableListOf<Triple<Long, Long, Boolean>>()
+    /** Medien-Nachricht, die noch kein Bild/keine Datei hat (oder nur die kleine Vorschau aus der Benachrichtigung). */
+    class MedienOffen(val id: Long, val ts: Long, val text: String, val ich: Boolean, val bild: String)
+
+    fun medienOffen(pkg: String, seit: Long): List<MedienOffen> {
+        val out = mutableListOf<MedienOffen>()
         readableDatabase.rawQuery(
-            "SELECT id, ts, text, sender FROM msg WHERE pkg = ? AND ts >= ? AND (bild IS NULL OR bild = '') ORDER BY ts DESC LIMIT 400",
+            "SELECT id, ts, text, sender, IFNULL(bild, '') FROM msg WHERE pkg = ? AND ts >= ? AND (bild IS NULL OR bild = '' OR bild LIKE '%/b\\_%' ESCAPE '\\') ORDER BY ts ASC, id ASC LIMIT 400",
             arrayOf(pkg, seit.toString())
         ).use { c ->
-            while (c.moveToNext()) if (FOTO_TEXT.containsMatchIn(c.getString(2) ?: "")) out += Triple(c.getLong(0), c.getLong(1), c.getString(3) == "Ich")
+            while (c.moveToNext()) {
+                val t = c.getString(2) ?: ""
+                if (FOTO_TEXT.containsMatchIn(t) || VIDEO_TEXT.containsMatchIn(t) || TON_TEXT.containsMatchIn(t)) {
+                    out += MedienOffen(c.getLong(0), c.getLong(1), t, c.getString(3) == "Ich", c.getString(4) ?: "")
+                }
+            }
         }
         return out
     }
@@ -5870,6 +6342,22 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
 /** Text einer Foto- oder Video-Nachricht („📷 Foto“, „Hat ein Bild gesendet“, „🎥 Video“ …). */
 val FOTO_TEXT = Regex("📷|📸|🖼|\\b(Foto|Photo|Bild|Image)\\b", RegexOption.IGNORE_CASE)
 val VIDEO_TEXT = Regex("🎥|🎬|📹|\\b(Video|GIF)\\b", RegexOption.IGNORE_CASE)
+val TON_TEXT = Regex("🎤|🎙|\\b(Sprachnachricht|Sprachmemo|Audio|Voice message)\\b", RegexOption.IGNORE_CASE)
+
+/** Nur Platzhalter wie „📷 Hat 2 Bilder gesendet“, „📷 Foto“, „🎤 Sprachnachricht (0:12)“ – ohne eigenen Text. */
+val NUR_PLATZHALTER = Regex(
+    "^\\s*[📷📸🖼🎥🎬📹🎤🎙]*\\s*(Foto|Bild|Photo|Image|Video|GIF|Sprachnachricht|Audio|Hat (ein|eine|\\d+) (Bild|Bilder|Foto|Fotos|Video|Videos|Sprachnachricht\\w*) gesendet)?\\s*(\\(\\d+:\\d+\\))?\\s*$",
+    RegexOption.IGNORE_CASE
+)
+
+/** Wie viele Medien eine Nachricht ankündigt („Hat 3 Bilder gesendet“ → 3). */
+fun medienAnzahl(text: String): Int = Regex("(\\d+)\\s+(Bilder|Fotos|Videos|photos|images)", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 30) ?: 1
+
+fun istTonDatei(p: String) = Regex("\\.(opus|ogg|m4a|mp3|aac|amr|wav)$", RegexOption.IGNORE_CASE).containsMatchIn(p)
+
+/** Medien einer Nachricht (in msg.bild mit „|“ getrennt): Fotos, Sprachnachrichten, Videos („video:<uri>“). */
+fun Msg.medien(): List<String> = bild.split('|').filter { it.isNotBlank() && (it.startsWith("video:") || java.io.File(it).exists()) }
+fun Msg.fotos(): List<String> = medien().filter { !it.startsWith("video:") && !istTonDatei(it) }
 
 /** Artikel ohne Thema – für die Einordnung. */
 data class OhneThema(val link: String, val titel: String, val beschreibung: String, val quelle: String, val herkunftUrl: String)
@@ -6270,6 +6758,8 @@ object Einst {
     var letzteSprachen by StrP("letzte_sprachen", "")
     /** 3.11: freigegebener WhatsApp-Bilderordner (SAF-Baum-URI) – leer = nicht freigegeben */
     var waOrdner by StrP("wa_ordner", "")
+    /** Schon vergebene WhatsApp-Videos (werden nicht kopiert, daher hier gemerkt) */
+    var waVergeben by StrP("wa_vergeben", "")
     /** 3.11: Chat-Bilder aufbewahren (Tage) und Speichergrenze (MB) */
     var chatBildTage by IntP("chat_bild_tage", 30)
     var chatBildMB by IntP("chat_bild_mb", 300)
@@ -7806,6 +8296,8 @@ fun FotoGalerie(
     start: Int,
     titel: String,
     onWahl: (Int) -> Unit = {},
+    /** Zusätzliche Knöpfe oben (z. B. ⤴ Teilen, In WhatsApp öffnen) – bekommt das aktuelle Foto */
+    aktionen: (@Composable (Int) -> Unit)? = null,
     onClose: () -> Unit
 ) {
     val ctx = LocalContext.current
@@ -7842,6 +8334,7 @@ fun FotoGalerie(
                             Text(titel, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                             Text("${index + 1} von ${fotos.size}", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium)
                         }
+                        aktionen?.invoke(index)
                         IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Schließen", tint = Color.White) }
                     }
                 }
@@ -14135,7 +14628,7 @@ object Ziele {
         SuchZiel("speicher", "🗄", "Speicher & Löschfristen", "speicher löschen aufräumen platz frist tage", "einstellungen", "Speicher"),
         SuchZiel("sendehelfer", "🤖", "Antworten direkt senden (Sende-Helfer)", "antworten senden direkt einfügen whatsapp bedienungshilfe sende helfer automatisch", "apps", "🤖 Sende-Helfer"),
         SuchZiel("gelesen", "✓", "Im Messenger als gelesen markieren", "gelesen blaue haken lesebestätigung markieren", "apps", "✓ Auch im Messenger als gelesen"),
-        SuchZiel("wabilder", "📷", "WhatsApp-Bilder im Chat anzeigen", "whatsapp bilder fotos chat anzeigen ordner freigeben foto fehlt", "apps", "📷 WhatsApp-Bilder"),
+        SuchZiel("wabilder", "📷", "WhatsApp-Bilder, Videos & Sprachnachrichten im Chat", "whatsapp bilder fotos videos sprachnachricht abspielen abschreiben chat anzeigen ordner freigeben foto fehlt", "apps", "📷 WhatsApp-Medien"),
         SuchZiel("apps", "📲", "Welche Apps & Chats mitgelesen werden", "apps chats ausschließen mitlesen sammeln app ausschalten", "apps"),
         SuchZiel("farbe", "🎨", "Farben & Design", "farbe design dunkel hell thema aussehen stil", "aussehen", "🎨 Farbstil"),
         SuchZiel("hintergrund", "🌌", "Hintergrund", "hintergrund bild sterne kreise animation", "aussehen", "Hintergrund"),
@@ -17793,6 +18286,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
 
 @Composable
 fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: ScrollState = rememberScrollState()) {
@@ -18507,7 +19001,7 @@ fun AppsScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState()) 
         }
         // WhatsApp-Bilder: Ordner freigeben, Aufbewahrung
         KlappKarte(
-            "📷 WhatsApp-Bilder",
+            "📷 WhatsApp-Medien",
             zusammenfassung = if (WaOrdner.frei()) "✅ Ordner freigegeben · ${Einst.chatBildTage} Tage · bis ${Einst.chatBildMB} MB" else "Nur Vorschaubilder – Ordner nicht freigegeben"
         ) { WaBilderInhalt(einstellungen = true) }
 
@@ -18709,12 +19203,23 @@ fun WaBilderInhalt(einstellungen: Boolean) {
         }
     }
     Text(
-        "Damit Fotos aus WhatsApp im Chat erscheinen – auch ältere und in voller Qualität. AI Snip liest dort nur die Bilder und ordnet sie über die Uhrzeit zu. " +
-            "Ohne Freigabe gibt es nur die Vorschaubilder aus der Benachrichtigung.",
+        "Damit Fotos, Videos und Sprachnachrichten aus WhatsApp im Chat erscheinen – auch ältere und in voller Qualität. " +
+            "AI Snip liest dort nur diese Medien und ordnet sie über Uhrzeit und Dateinummer zu. Ohne Freigabe gibt es nur die Vorschaubilder aus der Benachrichtigung.",
         style = MaterialTheme.typography.bodySmall
     )
     if (frei) {
-        Text("✅ WhatsApp-Bilderordner ist freigegeben", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+        Text("✅ WhatsApp-Ordner ist freigegeben", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+        if (WaOrdner.nurBilder()) {
+            // Alte Freigabe nur auf „WhatsApp Images“: für Sprachnachrichten & Videos den Ordner „Media“ freigeben
+            Text("Für 🎤 Sprachnachrichten und 🎬 Videos einmal neu freigeben – diesmal den Ordner „Media“.", style = MaterialTheme.typography.bodySmall, color = Color(0xFFFF9800))
+            Button(onClick = {
+                try {
+                    waehler.launch(WaOrdner.startUri())
+                } catch (e: Exception) {
+                    DevLog.log("E487", "Ordnerauswahl nicht verfügbar", e)
+                }
+            }) { Text("📂 Ordner „Media“ freigeben") }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { zuordnen() }, enabled = !laeuft) { Text(if (laeuft) "⏳ Sucht …" else "🔄 Jetzt zuordnen") }
             TextButton(onClick = { WaOrdner.aufheben(ctx); frei = false; info = null }) { Text("Freigabe aufheben") }
@@ -18727,7 +19232,7 @@ fun WaBilderInhalt(einstellungen: Boolean) {
                 DevLog.log("E487", "Ordnerauswahl nicht verfügbar", e)
             }
         }, modifier = Modifier.fillMaxWidth()) { Text("📂 WhatsApp-Ordner freigeben") }
-        Text("Im Fenster einfach unten „Diesen Ordner verwenden“ und dann „Zulassen“ tippen.", style = MaterialTheme.typography.bodySmall)
+        Text("Im Fenster steht schon der Ordner „Media“ – einfach unten „Diesen Ordner verwenden“ und dann „Zulassen“ tippen.", style = MaterialTheme.typography.bodySmall)
     }
     info?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
     if (einstellungen) {
@@ -19394,7 +19899,8 @@ val HILFE = listOf(
         "Fotos/Videos, die WhatsApp nicht mitliefert, erscheinen als Kachel „im Messenger ansehen“ – antippen öffnet den Chat.",
         "📣 Andere Benachrichtigungen: Apps, die keine Messenger sind (z. B. FotMob, Kalender), stehen gesammelt ganz unten im Reiter Chats. Je App: Meldungen ansehen, 📝 Zusammenfassen (Heute / Seit letztem Mal / Letzte 20), ▶ Vorlesen und unten „🤖 Frag zu …“ – die KI antwortet nur aus diesen Meldungen. ✨-Vorschläge passen zur App.",
         "Messenger werden automatisch erkannt (auch unbekannte, am Chat-Format) und sind sofort an. Andere Apps sind aus – einschalten unter Einstellungen → Apps & Chats → „📣 Andere Apps“.",
-        "📷 WhatsApp-Bilder im Chat: Einstellungen → Apps & Chats → „📷 WhatsApp-Bilder“ → „WhatsApp-Ordner freigeben“ (auch im Einrichtungs-Assistenten). Dann ordnet AI Snip die Fotos über die Uhrzeit den Nachrichten zu – auch ältere und in voller Qualität, wenn WhatsApp sie heruntergeladen hat. Aufbewahrung: Standard 30 Tage bzw. 300 MB."
+        "📷 WhatsApp-Medien im Chat: Einstellungen → Apps & Chats → „📷 WhatsApp-Medien“ → Ordner „Media“ freigeben (auch im Einrichtungs-Assistenten). AI Snip ordnet Fotos, Videos und Sprachnachrichten über Uhrzeit und Dateinummer zu – auch ältere, auch Alben („Hat 2 Bilder gesendet“ zeigt beide). Aufbewahrung: Standard 30 Tage bzw. 300 MB.",
+        "Im Chat: Alben als Raster (+n bei mehr als 4), antippen = Galerie (wischen, zoomen, ⤴ teilen, „In WhatsApp“). „✨ Was ist drauf?“ beschreibt Fotos kurz. 🎤 Sprachnachrichten abspielen und „📝 Abschreiben“ (braucht einen Schlüssel für Gemini, Groq oder OpenAI) – Beschreibungen und Abschriften fließen in Zusammenfassungen ein. 🎬 Videos: antippen spielt sie ab."
     ),
     "Antworten aus AI Snip" to listOf(
         "Die Antwortleiste unten ist schmal: oben das Feld (✨ darin = KI-Antwortvorschläge, die seitlich wischbar darüber aufgleiten), darunter 💬 Chat · ✓ Gelesen · 📝 Zusammenfassen · ▲ Zu · ▶ Nächster. Beim Hochscrollen (ältere Nachrichten lesen) und bei offener Tastatur gleiten die Knöpfe weg – mehr Platz für den Chat.",
@@ -23874,11 +24380,12 @@ fun ChatKarte(
     // Was beim Aufklappen neu war (bleibt im offenen Chat markiert)
     val marke = ChatZustand.vorher[schluessel] ?: Gelesen.bis(ctx, schluessel)
     val neuSeit = liste.filter { it.ts > marke && it.sender != "Ich" }
-    val fotos = liste.filter { it.bild.isNotBlank() && File(it.bild).exists() }
+    val fotos = liste.flatMap { it.fotos() }
     var ergebnis by remember(schluessel) { mutableStateOf<Ergebnis?>(null) }
     var laeuft by remember(schluessel) { mutableStateOf(false) }
     var fehler by remember(schluessel) { mutableStateOf<String?>(null) }
     var gross by remember { mutableStateOf<String?>(null) }
+    var galerie by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
 
     fun oeffnen() {
         // Aufklappen = gelesen; die alte Marke zeigt im Chat weiter, was neu war
@@ -24048,13 +24555,13 @@ fun ChatKarte(
             // Fotos auch im zugeklappten Zustand
             if (teil == "ganz" && fotos.isNotEmpty()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    fotos.take(4).forEach { m ->
+                    fotos.take(4).forEach { pfad ->
                         AsyncImage(
-                            model = File(m.bild), contentDescription = "Foto", contentScale = ContentScale.Crop,
+                            model = File(pfad), contentDescription = "Foto", contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .size(64.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { gross = m.bild }
+                                .clickable { gross = pfad }
                         )
                     }
                     if (fotos.size > 4) Text("+${fotos.size - 4}", style = MaterialTheme.typography.labelLarge)
@@ -24115,20 +24622,21 @@ fun ChatKarte(
                             if (gruppe && !ich) {
                                 Text(m.sender, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                             }
-                            if (m.bild.isNotBlank() && File(m.bild).exists()) {
-                                AsyncImage(
-                                    model = File(m.bild), contentDescription = "Foto", contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(170.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { gross = m.bild }
-                                )
+                            // Medien: Fotos (Album-Raster), Sprachnachrichten, Videos
+                            val medien = m.medien()
+                            val bilder = medien.filter { !it.startsWith("video:") && !istTonDatei(it) }
+                            if (bilder.isNotEmpty()) {
+                                BilderRaster(bilder) { i -> galerie = bilder to i }
+                                BildBeschreibung(m.id, bilder)
                             }
-                            val ohneBild = m.bild.isBlank() || !File(m.bild).exists()
+                            medien.filter { istTonDatei(it) }.forEach { SprachZeile(m.id, it, m.sender + " · " + m.chat) }
+                            medien.filter { it.startsWith("video:") }.forEach { VideoKachel(it) }
                             val istVideo = VIDEO_TEXT.containsMatchIn(m.text)
-                            if (ohneBild && (istVideo || FOTO_TEXT.containsMatchIn(m.text))) {
-                                // WhatsApp liefert das Foto/Video nicht mit → Kachel öffnet den Chat im Messenger
+                            val istTon = TON_TEXT.containsMatchIn(m.text)
+                            val fehlt = medien.isEmpty() && (istVideo || istTon || FOTO_TEXT.containsMatchIn(m.text))
+                            if (fehlt) {
+                                // Noch nicht da: kurz warten (WhatsApp lädt gerade) – sonst im Messenger öffnen
+                                val frisch = WaOrdner.frei() && System.currentTimeMillis() - m.ts < 10 * 60_000L
                                 androidx.compose.material3.Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = MaterialTheme.colorScheme.secondaryContainer,
@@ -24138,14 +24646,21 @@ fun ChatKarte(
                                     }
                                 ) {
                                     Text(
-                                        (if (istVideo) "🎬 Video" else "📷 Foto") + " – im Messenger ansehen ›",
+                                        when {
+                                            frisch -> (if (istVideo) "⏳ Video" else if (istTon) "⏳ Sprachnachricht" else "⏳ Bild") + " kommt gleich …"
+                                            WaOrdner.frei() -> "📥 In WhatsApp öffnen – dann erscheint es hier ›"
+                                            else -> (if (istVideo) "🎬 Video" else if (istTon) "🎤 Sprachnachricht" else "📷 Foto") + " – im Messenger ansehen ›"
+                                        },
                                         style = MaterialTheme.typography.labelLarge,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
                                     )
                                 }
+                                if (frisch) LaunchedEffect(m.id) { WaOrdner.spaeter(ctx, sofort = true) }
                             }
-                            if (m.text != "📷 Foto" || m.bild.isBlank()) {
-                                Text(m.text, style = MaterialTheme.typography.bodyLarge, fontWeight = if (istNeu) FontWeight.SemiBold else FontWeight.Medium)
+                            // Platzhalter wie „📷 Hat 2 Bilder gesendet“ weglassen, wenn die Medien zu sehen sind
+                            if (medien.isEmpty() || !NUR_PLATZHALTER.matches(m.text)) {
+                                val anzeige = if (medien.isNotEmpty()) m.text.replace(Regex("^\\s*[📷📸🖼🎥🎬📹🎤🎙]\\s*"), "") else m.text
+                                Text(anzeige, style = MaterialTheme.typography.bodyLarge, fontWeight = if (istNeu) FontWeight.SemiBold else FontWeight.Medium)
                             }
                             Text(fmt.format(Date(m.ts)), style = MaterialTheme.typography.labelMedium)
                         }
@@ -24156,6 +24671,19 @@ fun ChatKarte(
     }
     val g = gross
     if (g != null) BildVollbild(File(g).toURI().toString(), neueste.chat) { gross = null }
+    galerie?.let { (bilder, start) ->
+        FotoGalerie(
+            bilder.map { Foto(File(it).toURI().toString()) }, start, neueste.chat,
+            aktionen = { i ->
+                IconButton(onClick = { bilder.getOrNull(i)?.let { teileBild(ctx, it) } }) { Text("⤴", color = Color.White) }
+                TextButton(onClick = {
+                    val meldung = Antworten.ueberMessenger(ctx, schluessel, "", neueste.pkg, null)
+                    if (meldung.isNotBlank()) android.widget.Toast.makeText(ctx, meldung, android.widget.Toast.LENGTH_SHORT).show()
+                }) { Text("In WhatsApp", color = Color.White) }
+            },
+            onClose = { galerie = null }
+        )
+    }
 }
 
 /** Ein Eintrag der Chat-Liste: Messenger-Kopf, zugeklappter Chat, Kopfzeile oder Inhalt eines offenen Chats. */
@@ -25855,6 +26383,7 @@ cat > 'app/src/main/res/xml/dateien.xml' <<'AISNIP_EOF'
     <cache-path name="teilen" path="teilen/" />
     <cache-path name="update" path="update/" />
     <cache-path name="scan" path="scan/" />
+    <files-path name="chatbilder" path="chatbilder/" />
 </paths>
 AISNIP_EOF
 
