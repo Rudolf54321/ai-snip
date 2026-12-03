@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.21 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.22 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,13 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.22 – Hörliste jederzeit erreichbar
+
+- 🎧 **Hörliste-Pille:** Liegt etwas in der Hörliste und gerade läuft nichts, schwebt unten rechts „🎧 3 ▶“. ▶ spielt sofort ab, „🎧 3“ öffnet die Hörliste unten wie den Player – ordnen, löschen, starten. Nach unten wischen blendet sie aus (bis zum nächsten 🎧).
+- ✨ **Sichtbare Rückmeldung:** Tippst du auf einer Karte auf 🎧, hüpft die Zahl in der Pille.
+- 🚀 **App-Kurzbefehl:** AI-Snip-Symbol lange drücken → „🎧 Hörliste abspielen“ – z. B. direkt im Auto.
+- 🔔 **Auf Wunsch:** Benachrichtigung „🎧 Hörliste bereit“ mit ▶ für den Sperrbildschirm (Einstellungen → Vorlesen, ab Werk aus).
+
 ## Neu in AI Snip 3.21 – Serien-Kamera mit Filmstreifen & Cover aus dem Netz
 
 - 🎞 **Filmstreifen in der Serien-Kamera:** Bilderstapel unten links antippen – alle Aufnahmen nummeriert nebeneinander, die Kamera bleibt offen.
@@ -349,7 +356,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.21
+3.22
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -7587,6 +7594,8 @@ object Einst {
     var coverSuche by BoolP("cover_suche", true)
     var coverNurWlan by BoolP("cover_nur_wlan", false)
     var hoerDanach by StrP("hoer_danach", "aus")
+    /** 3.22: Benachrichtigung „🎧 Hörliste bereit“ (ab Werk aus) */
+    var hoerBenachrichtigung by BoolP("hoer_benachrichtigung", false)
     var kiStimmeGemerkt by StrP("ki_stimme_gemerkt", "")
     /** 3.12: automatisch als Messenger erkannte Apps (Chat-Format in der Benachrichtigung), | getrennt */
     var erkannteMessenger by StrP("erkannte_messenger", "")
@@ -9815,6 +9824,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 
 /** Ein Artikel in der Hörliste – [zf] ist die schon erstellte Zusammenfassung (auch offline hörbar). */
 data class HoerEintrag(val url: String, val titel: String, val quelle: String, val bild: String, val zf: String = "")
@@ -9833,6 +9845,12 @@ object Hoerliste {
     var aktuell by mutableStateOf<String?>(null)
     /** Wird gerade vorbereitet (Zusammenfassung lädt) */
     var laedt by mutableStateOf<String?>(null)
+    /** Zahl in der 🎧-Pille hüpft bei jedem Hinzufügen */
+    var puls by mutableIntStateOf(0)
+    /** Pille weggewischt (bis zum nächsten 🎧) */
+    var pilleWeg by mutableStateOf(false)
+    /** Hörliste ohne laufenden Text geöffnet (Panel unten) */
+    var panelOffen by mutableStateOf(false)
     /** In dieser Sitzung gehört – „Danach weiter“ nimmt sie nicht nochmal */
     private val gehoert = mutableSetOf<String>()
     private var vorbereiter: Job? = null
@@ -9865,17 +9883,70 @@ object Hoerliste {
         val ohne = liste.filter { it.url != url }
         val pos = if (alsNaechstes) (ohne.indexOfFirst { it.url == aktuell } + 1).coerceIn(0, ohne.size) else ohne.size
         speichern(ohne.take(pos) + e + ohne.drop(pos))
+        puls++
+        pilleWeg = false
         // Läuft die Liste: neuen Artikel gleich mit vorbereiten
         if (aktuell != null) vorbereiten(App.ctx)
+        benachrichtigen(App.ctx)
     }
 
-    fun entfernen(url: String) = speichern(liste.filter { it.url != url })
+    fun entfernen(url: String) {
+        speichern(liste.filter { it.url != url })
+        benachrichtigen(App.ctx)
+    }
 
     /** Schon vorhandene Zusammenfassung übernehmen (z. B. aus der Artikelansicht) – spart eine Anfrage. */
     fun zfSetzen(url: String, zf: String) {
         if (zf.isNotBlank() && enthaelt(url)) aendern(url) { it.copy(zf = zf) }
     }
-    fun leeren() = speichern(if (aktuell != null) liste.filter { it.url == aktuell } else emptyList())
+    fun leeren() {
+        speichern(if (aktuell != null) liste.filter { it.url == aktuell } else emptyList())
+        benachrichtigen(App.ctx)
+    }
+
+    /** ▶ Hörliste abspielen (Pille, Kurzbefehl, Benachrichtigung) */
+    fun starten(ctx: Context) {
+        val e = liste.firstOrNull { it.url !in gehoert } ?: liste.firstOrNull() ?: return
+        abspielen(ctx, e.url)
+    }
+
+    private const val NR = 4711
+    private const val KANAL = "hoerliste"
+
+    /** Optional: „🎧 Hörliste bereit (n Artikel)“ mit ▶ – nur wenn gerade nichts vorgelesen wird. */
+    fun benachrichtigen(ctx: Context) {
+        val nm = androidx.core.app.NotificationManagerCompat.from(ctx)
+        try {
+            if (!Einst.hoerBenachrichtigung || liste.isEmpty() || Sprecher.textId != null || !nm.areNotificationsEnabled()) {
+                nm.cancel(NR)
+                return
+            }
+            (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).createNotificationChannel(
+                android.app.NotificationChannel(KANAL, "Hörliste", android.app.NotificationManager.IMPORTANCE_LOW)
+            )
+            val start = android.app.PendingIntent.getActivity(
+                ctx, NR,
+                android.content.Intent(ctx, MainActivity::class.java).putExtra("aktion", "hoerliste")
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val oeffnen = android.app.PendingIntent.getActivity(
+                ctx, NR + 1, android.content.Intent(ctx, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            val n = androidx.core.app.NotificationCompat.Builder(ctx, KANAL)
+                .setSmallIcon(R.drawable.ic_tile)
+                .setContentTitle("🎧 Hörliste bereit")
+                .setContentText("${liste.size} Artikel · " + liste.first().titel)
+                .setContentIntent(oeffnen)
+                .addAction(0, "▶ Abspielen", start)
+                .setOnlyAlertOnce(true)
+                .setVisibility(androidx.core.app.NotificationCompat.VISIBILITY_PUBLIC)
+                .build()
+            nm.notify(NR, n)
+        } catch (_: Exception) {
+        }
+    }
     fun gehoerteEntfernen() = speichern(liste.filter { it.url !in gehoert || it.url == aktuell })
 
     fun verschieben(von: Int, nach: Int) {
@@ -9913,6 +9984,11 @@ object Hoerliste {
         val c = ctx.applicationContext
         val e = liste.firstOrNull { it.url == url } ?: return
         aktuell = url
+        panelOffen = false
+        try {
+            androidx.core.app.NotificationManagerCompat.from(c).cancel(NR)
+        } catch (_: Exception) {
+        }
         if (e.zf.isNotBlank()) {
             starten(c, e, mitAnsage)
             vorbereiten(c)
@@ -10229,6 +10305,122 @@ fun HoerlisteListe(dunkel: Boolean, oeffneArtikel: ((String) -> Unit)? = null) {
                 ) {
                     Text(n, style = MaterialTheme.typography.labelMedium, color = if (an) MaterialTheme.colorScheme.onPrimary else schrift)
                 }
+            }
+        }
+    }
+}
+
+/** 🎧-Pille unten rechts: Hörliste hat Artikel, aber nichts läuft. Antippen = Hörliste öffnen, ▶ = abspielen, nach unten wischen = ausblenden. */
+@Composable
+fun HoerPille(sichtbar: Boolean, modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    val n = Hoerliste.liste.size
+    val akzent = MaterialTheme.colorScheme.primary
+    androidx.compose.animation.AnimatedVisibility(
+        visible = sichtbar && n > 0 && !Hoerliste.pilleWeg && !Hoerliste.panelOffen,
+        enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.6f),
+        exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { it },
+        modifier = modifier
+    ) {
+        // Zahl hüpft beim Hinzufügen
+        val puls = remember { androidx.compose.animation.core.Animatable(1f) }
+        androidx.compose.runtime.LaunchedEffect(Hoerliste.puls) {
+            if (Hoerliste.puls > 0) {
+                puls.animateTo(1.35f, androidx.compose.animation.core.tween(160))
+                puls.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.4f))
+            }
+        }
+        var zug by remember { mutableFloatStateOf(0f) }
+        Row(
+            Modifier
+                .graphicsLayer { scaleX = puls.value; scaleY = puls.value }
+                .clip(RoundedCornerShape(50))
+                .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xFF2C303A), Color(0xFF15171D))))
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { zug = 0f },
+                        onDragEnd = { if (zug > 40f) Hoerliste.pilleWeg = true }
+                    ) { c, d ->
+                        c.consume()
+                        zug += d
+                    }
+                }
+                .padding(start = 14.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "🎧 $n", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(RoundedCornerShape(50)).combinedClickable(onClick = { Hoerliste.panelOffen = true }).padding(end = 10.dp)
+            )
+            Box(
+                Modifier.size(38.dp).clip(CircleShape).background(akzent).combinedClickable(onClick = { Hoerliste.starten(ctx) }),
+                contentAlignment = Alignment.Center
+            ) { WiedergabeSymbol(false, MaterialTheme.colorScheme.onPrimary, 16.dp) }
+        }
+    }
+}
+
+/** Hörliste ohne laufenden Text: Panel unten wie der aufgeklappte Player – ordnen, löschen, starten. */
+@Composable
+fun HoerlistePanel(modifier: Modifier = Modifier, oeffneArtikel: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val akzent = MaterialTheme.colorScheme.primary
+    val maxHoehe = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.5f).dp
+    androidx.compose.animation.AnimatedVisibility(
+        visible = Hoerliste.panelOffen && Sprecher.textId == null,
+        enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
+        exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut(),
+        modifier = modifier
+    ) {
+        var zug by remember { mutableFloatStateOf(0f) }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xFF23262F), Color(0xFF15171D))))
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { zug = 0f },
+                        onDragEnd = { if (zug > 40f) Hoerliste.panelOffen = false }
+                    ) { c, d ->
+                        c.consume()
+                        zug += d
+                    }
+                }
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Box(
+                Modifier.align(Alignment.CenterHorizontally).padding(vertical = 4.dp)
+                    .size(width = 32.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.3f))
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "🎧 Hörliste · ${Hoerliste.liste.size} Artikel bereit", color = Color.White,
+                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
+                )
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape).combinedClickable(onClick = { Hoerliste.panelOffen = false }),
+                    contentAlignment = Alignment.Center
+                ) { Text("✕", color = Color.White) }
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(akzent)
+                    .combinedClickable(onClick = { Hoerliste.starten(ctx) })
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("▶  Abspielen", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            }
+            Column(Modifier.heightIn(max = maxHoehe).verticalScroll(rememberScrollState()).padding(bottom = 6.dp)) {
+                HoerlisteListe(dunkel = true, oeffneArtikel = {
+                    Hoerliste.panelOffen = false
+                    oeffneArtikel(it)
+                })
             }
         }
     }
@@ -11151,6 +11343,7 @@ class MainActivity : FragmentActivity() {
         Start.seite = intent?.getStringExtra("seite")
         Start.vorlesen = intent?.getBooleanExtra("vorlesen", false) == true
         scanAnnehmen(intent)
+        hoerlisteAnnehmen(intent)
         setContent {
             AiSnipTheme {
                 // Die App bleibt unter dem Sperrbildschirm erhalten – nach dem Entsperren ist man an derselben Stelle
@@ -11174,6 +11367,18 @@ class MainActivity : FragmentActivity() {
             Start.seite = it
         }
         scanAnnehmen(intent)
+        hoerlisteAnnehmen(intent)
+    }
+
+    /** App-Kurzbefehl / Benachrichtigung „🎧 Hörliste abspielen“ */
+    private fun hoerlisteAnnehmen(i: Intent?) {
+        if (i?.getStringExtra("aktion") != "hoerliste") return
+        i.removeExtra("aktion")
+        if (Hoerliste.liste.isEmpty()) {
+            android.widget.Toast.makeText(this, "Die Hörliste ist leer – tippe auf einer Karte auf 🎧", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        Hoerliste.starten(this)
     }
 
     /** Geteilte Fotos (über „Teilen → AI Snip“): direkt zum Zuschneiden. */
@@ -11527,6 +11732,22 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                 )
             }
         }
+        // 🎧 Hörliste bereit, aber nichts läuft: Pille unten rechts (antippen = Hörliste öffnen, ▶ = abspielen)
+        HoerPille(
+            sichtbar = Sprecher.textId == null && !scanSeite && seite != "video" && seite != "videoeinst",
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .then(if (aufTabs && !breit) Modifier.padding(bottom = 88.dp) else Modifier.padding(bottom = 12.dp))
+                .navigationBarsPadding()
+                .padding(end = 14.dp)
+        )
+        HoerlistePanel(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .then(if (aufTabs && !breit) Modifier.padding(bottom = 80.dp) else Modifier)
+                .navigationBarsPadding(),
+            oeffneArtikel = zeigeArtikel
+        )
         // 📞 Jemand ruft über WhatsApp & Co. an – schmale Leiste oben (überall in AI Snip)
         AnrufLeiste(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp, start = 12.dp, end = 12.dp))
     }
@@ -21934,6 +22155,10 @@ fun VorleseKarte() {
         ) { Einst.tempo = it.toFloat() }
         Schalter("Text beim Vorlesen mitscrollen", Einst.mitscrollen) { Einst.mitscrollen = it }
         Schalter("„Auf einen Blick“ beim Vorlesen überspringen", Einst.blickUeberspringen) { Einst.blickUeberspringen = it }
+        Schalter("🎧 Benachrichtigung „Hörliste bereit“ (▶ vom Sperrbildschirm)", Einst.hoerBenachrichtigung) {
+            Einst.hoerBenachrichtigung = it
+            Hoerliste.benachrichtigen(App.ctx)
+        }
         Text(
             "Nur für ältere Zusammenfassungen sinnvoll – neue wiederholen nichts mehr, dort steht oben die Kernaussage.",
             style = MaterialTheme.typography.bodySmall
@@ -23389,6 +23614,7 @@ val HILFE = listOf(
         "Die dunkle Vorlese-Leiste ist unten angeheftet – normal als schmale Mini-Leiste (Titel, ⏸, ✕, dünner Fortschrittsstrich). Nach oben wischen oder den Titel antippen klappt sie auf: ⏮ / ⏭ = Satz zurück/vor, ⏸ / ▶ = Pause/Weiter, Schieberegler = beliebige Stelle, Tempo 0,75× bis 2×. Nach unten wischen = wieder schmal. Jedes neue Vorlesen startet als Mini-Leiste.",
         "Aufgeklappt, Reiter „▶ Jetzt“: 📑 Abschnitte zum Antippen, Tempo-Chips, 🌙 Schlaf-Timer (5/15/30 Min, Ende des Artikels oder der Hörliste), 🔈/🤖 Stimme umschalten, ♡ Merken, ⤴ Teilen, ↗ Zum Artikel.",
         "🎧 Hörliste: auf Karten (Feed, Gemerkt, Verlauf, Artikel) 🎧 antippen = in die Liste, lange drücken = als Nächstes. Abspielen im Player (Reiter „🎧 Hörliste“) oder unter Gemerkt → 🎧 Hörliste. Die nächsten zwei Artikel werden vorbereitet, dazwischen eine kurze Ansage; ⏭ = nächster Artikel. Ist die Liste leer, geht es auf Wunsch mit Gemerkt oder dem Feed weiter.",
+        "🎧-Pille: Ist etwas in der Hörliste und gerade nichts zu hören, schwebt unten rechts „🎧 3 ▶“. ▶ = abspielen, „🎧 3“ antippen = Hörliste öffnen (ordnen, löschen, starten), nach unten wischen = ausblenden. Auch: AI-Snip-Symbol lange drücken → „🎧 Hörliste abspielen“.",
         "Beim Scannen ist die Leiste ausgeblendet, das Vorlesen läuft weiter: oben „🔊 ⏸“ antippen = Pause/Weiter, lange drücken = Leiste zurückholen.",
         "Scrollst du selbst oder ziehst den Regler, pausiert das Mitscrollen. „↧ Zur Stelle“ springt zurück zum gelesenen Satz.",
         "Ein Tipp auf einen Satz im Text liest ab dort vor.",
@@ -30290,6 +30516,8 @@ cat > 'app/src/main/res/values/strings.xml' <<'AISNIP_EOF'
     <string name="lang_scannen">Foto scannen &amp; zusammenfassen</string>
     <string name="kurz_uebersetzer">Übersetzer</string>
     <string name="lang_uebersetzer">Text übersetzen</string>
+    <string name="kurz_hoerliste">Hörliste</string>
+    <string name="lang_hoerliste">🎧 Hörliste abspielen</string>
 </resources>
 AISNIP_EOF
 
@@ -30375,6 +30603,21 @@ cat > 'app/src/main/res/xml/shortcuts.xml' <<'AISNIP_EOF'
             <extra
                 android:name="seite"
                 android:value="uebersetzer" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="hoerliste"
+        android:shortcutLongLabel="@string/lang_hoerliste"
+        android:shortcutShortLabel="@string/kurz_hoerliste">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.mishkarockheart.aisnip.MainActivity"
+            android:targetPackage="com.mishkarockheart.aisnip">
+            <extra
+                android:name="aktion"
+                android:value="hoerliste" />
         </intent>
     </shortcut>
 </shortcuts>
