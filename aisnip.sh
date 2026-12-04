@@ -34,6 +34,7 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - 🔆 **Bildschirm bleibt an**, solange ein Video mit Bild läuft.
 - 🎧 **Im Hintergrund:** Beim ersten Video fragt AI Snip einmal, was beim Verlassen passieren soll – Bild-im-Bild oder im Hintergrund weiterhören. In der Statusleiste mit ⏮ Video · ⏪ · ⏯ · ⏩ · ⏭ Video, wenn die Playlist läuft. Minimiert schaltet YouTube nach 30 s auf „Nur Ton“ (spart Daten), zurück in der App kommt das Bild wieder.
 - 🗣 **Microsoft-Stimmen gehen wieder:** Microsoft hat im Oktober 2026 den Zugang geändert (daher Fehler E201/403). Das neue Zugangsmerkmal rechnet jetzt das kostenlose Video-Modul (ab 1.2) – ohne Modul zeigen Einstellungen und Einrichtung einen Hinweis mit Installieren-Knopf.
+- 🔄 **Updates an einer Stelle:** Einstellungen → 🔄 Updates zeigt AI Snip und das Video-Modul mit „Was ist neu“. „Nach Updates suchen“ prüft beide, die Leiste oben und ein Punkt am Zahnrad ⚙ melden auch neue Modul-Versionen. Installiert wird nur, wenn du tippst – ab dem zweiten Mal ohne Androids zusätzliche Rückfrage.
 - 🧩 **Video-Modul 1.2** nötig für „Weitere laden“ und „Ähnliche Videos“ – AI Snip zeigt das Update unter 🎬 Video-Player an.
 
 ## Neu in AI Snip 3.28.3 – Aufgeräumte Filter & neue Stimmen
@@ -544,6 +545,8 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Updates nach deinem Tipp ohne zweite Android-Rückfrage (ab Android 12) -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -671,6 +674,10 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
 
         <receiver
             android:name=".AlarmAktion"
+            android:exported="false" />
+
+        <receiver
+            android:name=".InstallEmpfaenger"
             android:exported="false" />
 
         <receiver
@@ -8178,6 +8185,9 @@ object Einst {
     var kiStimmStil by StrP("ki_stimm_stil", "nachrichten")
     /** Release-Tag, dessen Update-Hinweis weggewischt wurde. */
     var updateWeg by StrP("update_weg", "")
+    /** 🧩 Modul-Update ausgeblendet (Tag) / schon gemeldet */
+    var modulUpdateWeg by StrP("modul_update_weg", "")
+    var modulUpdateGemeldet by StrP("modul_update_gemeldet", "")
     var kartenFormat by StrP("karte_format", "quadrat")
     var kartenStil by StrP("karte_stil", "dunkel")
     var kartenFoto by BoolP("karte_foto", true)
@@ -13060,9 +13070,22 @@ fun SchmaleLeiste(
                 HorizontalDivider(Modifier.width(28.dp))
                 IconButton(onClick = { oeffne("quellen") }) { Icon(Icons.Default.Edit, contentDescription = "Quellen") }
                 IconButton(onClick = { FeedLeiste.neuLaden?.invoke() }) { Icon(Icons.Default.Refresh, contentDescription = "Aktualisieren") }
-                IconButton(onClick = { oeffne("einstellungen") }) { Icon(Icons.Default.Settings, contentDescription = "Einstellungen") }
+                IconButton(onClick = { oeffne("einstellungen") }) { ZahnradSymbol() }
             }
         }
+    }
+}
+
+/** ⚙ Zahnrad – mit kleinem Punkt, wenn ein Update (AI Snip oder Video-Modul) bereitsteht */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun ZahnradSymbol(tint: Color = androidx.compose.material3.LocalContentColor.current) {
+    if (UpdateStand.anzahl() > 0) {
+        androidx.compose.material3.BadgedBox(badge = { androidx.compose.material3.Badge() }) {
+            Icon(Icons.Default.Settings, contentDescription = "Einstellungen (Update verfügbar)", tint = tint)
+        }
+    } else {
+        Icon(Icons.Default.Settings, contentDescription = "Einstellungen", tint = tint)
     }
 }
 
@@ -20493,7 +20516,7 @@ fun TabGeruest(
                         AnbieterChip()
                         aktionen()
                         IconButton(onClick = oeffneEinst, modifier = Modifier.size(40.dp)) {
-                            Icon(Icons.Default.Settings, contentDescription = "Einstellungen")
+                            ZahnradSymbol()
                         }
                     }
                 )
@@ -23896,6 +23919,13 @@ fun EinstellungenScreen(onBack: () -> Unit, oeffne: (String) -> Unit, scroll: Sc
     Seite("Einstellungen", onBack, scroll) {
         // 🔎 Was möchtest du tun? – Sofort-Treffer, sonst KI; „➜ Hinbringen“ springt direkt zur Option
         WasTunSuche(oeffne, "einstellungen")
+        // 🔄 Updates (AI Snip + Video-Modul) – oben, aufgeklappt wenn etwas Neues da ist
+        KlappKarte(
+            "🔄 Updates", zusammenfassung = updateZusammenfassung(),
+            warnung = VideoModul.pflicht(ctx)?.let { "Video-Modul: $it" }
+        ) {
+            UpdateKarteInhalt()
+        }
         KlappKarte("KI-Anbieter", zusammenfassung = Anbieterliste.get(Einst.anbieter).name + (if (Einst.bereit(Einst.anbieter)) " · ✅ Schlüssel da" else ""), warnung = if (!Einst.bereit(Einst.anbieter)) "Noch kein API-Key eingetragen" else null) {
             Chips(Anbieterliste.ALLE.map { it.id to it.name }, Einst.anbieter) { Einst.anbieter = it }
             val id = Einst.anbieter
@@ -25163,24 +25193,15 @@ fun UeberScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState())
                     "Die Kosten der KI-Anbieter trägt der Inhaber des API-Keys."
             )
         }
-        KlappKarte("Updates") {
-            OutlinedButton(onClick = {
-                scope.launch {
-                    meldung = "Suche …"
-                    UpdateStand.pruefen(erzwingen = true)
-                    val u = UpdateStand.info
-                    if (u != null) Einst.updateWeg = ""
-                    meldung = if (u != null) "Neue Version ${u.version} verfügbar – oben auf „Installieren“ tippen" else "Keine neuere Version gefunden"
-                }
-            }) { Text("Nach Updates suchen") }
-            val m = meldung
-            if (m != null) Text(m, style = MaterialTheme.typography.bodySmall)
+        KlappKarte("🔄 Updates", zusammenfassung = updateZusammenfassung()) {
+            UpdateKarteInhalt()
         }
         Button(
             onClick = { loeschenOffen = true },
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
             modifier = Modifier.fillMaxWidth()
         ) { Text("Alle Daten löschen") }
+        meldung?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
 
     if (loeschenOffen) {
@@ -25454,6 +25475,15 @@ fun StimmenSchluessel(a: String) {
         }
         pruefung?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
+}
+
+/** Kurzinfo für die 🔄-Updates-Karte */
+fun updateZusammenfassung(): String {
+    val teile = listOfNotNull(
+        UpdateStand.info?.let { "AI Snip ${it.version}" },
+        UpdateStand.modul?.let { "Video-Modul ${it.version}" }
+    )
+    return if (teile.isEmpty()) "AI Snip ${BuildConfig.VERSION_NAME} · alles aktuell" else "⬆ Neu: " + teile.joinToString(" · ")
 }
 AISNIP_EOF
 
@@ -26038,7 +26068,10 @@ val HILFE = listOf(
         "Ist AI Snip abgestürzt, fragt die App beim nächsten Start: „Bericht kopieren“ – einfach an den Entwickler schicken."
     ),
     "Updates" to listOf(
-        "Gibt es eine neue Version, erscheint oben in allen Bereichen die Leiste „⬆ Update verfügbar“.",
+        "Gibt es eine neue Version von AI Snip oder vom 🧩 Video-Modul, erscheint oben die Leiste „⬆ Update verfügbar“ und das Zahnrad ⚙ bekommt einen Punkt. Installiert wird nie von selbst – nur wenn du tippst.",
+        "🔄 Einstellungen → Updates (und Über → Updates): AI Snip und Video-Modul auf einen Blick, mit „Was ist neu“. „Nach Updates suchen“ prüft beide.",
+        "Nach dem ersten Update über AI Snip genügt dein Tipp – Androids zweite Rückfrage „Aktualisieren?“ fällt dann weg. Läuft gerade ein YouTube-Video, fragt AI Snip vor dem Modul-Update, weil das Video kurz beendet wird.",
+        "⚠ Rot markiertes Modul-Update: Eine Funktion braucht die neue Version (z. B. die kostenlosen Microsoft-Stimmen ab Modul 1.2).",
         "„Installieren“ lädt das Update direkt in der App und öffnet die Installation. Beim ersten Mal fragt Android nach der Erlaubnis „Apps aus dieser Quelle installieren“.",
         "„Neu ▾“ zeigt, was sich geändert hat. ✕ blendet den Hinweis bis zur nächsten Version aus.",
         "🛡 Blockiert? Warnt Google Play Protect, reicht meist „Mehr Details“ → „Trotzdem installieren“. Blockiert es weiter: 🛡 in der Update-Leiste → „Play Protect öffnen“ → „Apps mit Play Protect scannen“ kurz aus, installieren, danach wieder einschalten.",
@@ -30639,7 +30672,7 @@ fun StartScreen(
                             )
                         }
                         IconButton(onClick = { oeffne("einstellungen") }) {
-                            Icon(Icons.Default.Settings, contentDescription = "Einstellungen")
+                            ZahnradSymbol()
                         }
                     }
                 )
@@ -31883,6 +31916,7 @@ import java.net.URL
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.mutableIntStateOf
 
 /** [tag] z. B. v1.6.42, [apk] Direktlink zur APK, [neues] Text „Was ist neu“. */
 data class UpdateInfo(val version: String, val url: String, val tag: String = "", val apk: String = "", val neues: String = "")
@@ -31928,10 +31962,10 @@ object Updater {
     }
 
     /** Lädt die APK in den App-Speicher. [fortschritt] bekommt 0..1. */
-    suspend fun laden(ctx: Context, url: String, fortschritt: (Float) -> Unit): File = withContext(Dispatchers.IO) {
+    suspend fun laden(ctx: Context, url: String, fortschritt: (Float) -> Unit, name: String = "AI-Snip-Update.apk"): File = withContext(Dispatchers.IO) {
         val ordner = File(ctx.cacheDir, "update").apply { mkdirs() }
-        ordner.listFiles()?.forEach { it.delete() }
-        val ziel = File(ordner, "AI-Snip-Update.apk")
+        val ziel = File(ordner, name)
+        ziel.delete()
         val con = URL(url).openConnection() as HttpURLConnection
         try {
             con.connectTimeout = 15_000
@@ -31959,10 +31993,59 @@ object Updater {
         }
     }
 
-    /** Öffnet die Android-Installation. Gibt false zurück, wenn erst die Erlaubnis nötig ist. */
-    fun installieren(ctx: Context, apk: File): Boolean {
+    /** „1.2“ neuer als „1.1.5“? (Zahlen von links verglichen) */
+    fun neuer(neu: String, alt: String?): Boolean {
+        if (alt.isNullOrBlank()) return true
+        val a = neu.split('.').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val b = alt.split('.').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }
+            val y = b.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return false
+    }
+
+    /**
+     * Installiert über Androids Installations-Sitzung: Hat AI Snip die App (oder sich selbst) schon einmal so installiert,
+     * reicht dein Tipp in AI Snip – Androids zweite Rückfrage entfällt. Sonst fragt Android wie gewohnt.
+     * [was] = "app" (AI Snip) oder "modul". Gibt false zurück, wenn erst die Erlaubnis nötig ist.
+     */
+    fun installieren(ctx: Context, apk: File, was: String = "app"): Boolean {
+        if (!ctx.packageManager.canRequestPackageInstalls()) return installierenAlt(ctx, apk)
+        return try {
+            val pi = ctx.packageManager.packageInstaller
+            val p = android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            p.setAppPackageName(if (was == "modul") VideoModul.PAKET else ctx.packageName)
+            p.setRequireUserAction(android.content.pm.PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            if (android.os.Build.VERSION.SDK_INT >= 33) p.setPackageSource(android.content.pm.PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE)
+            val id = pi.createSession(p)
+            pi.openSession(id).use { s ->
+                s.openWrite("apk", 0, apk.length()).use { aus ->
+                    apk.inputStream().use { it.copyTo(aus) }
+                    s.fsync(aus)
+                }
+                val zurueck = android.app.PendingIntent.getBroadcast(
+                    ctx, 1700 + (if (was == "modul") 1 else 0),
+                    Intent(ctx, InstallEmpfaenger::class.java).putExtra("was", was),
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE
+                )
+                s.commit(zurueck.intentSender)
+            }
+            UpdateStand.meldung = "⏳ Wird installiert …"
+            true
+        } catch (e: Exception) {
+            DevLog.log("E504", "Installations-Sitzung fehlgeschlagen – öffne Android-Installation", e)
+            installierenAlt(ctx, apk)
+        }
+    }
+
+    /** Bisheriger Weg: Android-Installationsfenster öffnen */
+    private fun installierenAlt(ctx: Context, apk: File): Boolean {
         if (!ctx.packageManager.canRequestPackageInstalls()) {
-            Toast.makeText(ctx, "Bitte „Apps aus dieser Quelle installieren“ für AI Snip erlauben – danach nochmal auf Installieren tippen.", Toast.LENGTH_LONG).show()
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                Toast.makeText(ctx, "Bitte „Apps aus dieser Quelle installieren“ für AI Snip erlauben – danach nochmal auf Installieren tippen.", Toast.LENGTH_LONG).show()
+            }
             ctx.startActivity(
                 Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.packageName))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -31978,11 +32061,63 @@ object Updater {
     }
 }
 
-/** Gemeinsamer Update-Zustand für die Leiste oben in allen Bereichen. */
+/** Antwort von Androids Installation (Sitzung): fertig, Rückfrage nötig oder Fehler */
+class InstallEmpfaenger : android.content.BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val was = intent.getStringExtra("was") ?: "app"
+        val name = if (was == "modul") "Video-Modul" else "AI Snip"
+        when (val st = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS, -999)) {
+            android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                // Android möchte einmal bestätigt werden (erstes Mal oder fremd installiert)
+                @Suppress("DEPRECATION")
+                val bestaetigen = if (android.os.Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                else intent.getParcelableExtra(Intent.EXTRA_INTENT)
+                UpdateStand.meldung = "Bitte in Androids Fenster „Aktualisieren“ tippen – ab dem nächsten Mal genügt dein Tipp in AI Snip."
+                try {
+                    bestaetigen?.let { ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                } catch (e: Exception) {
+                    DevLog.log("E504", "Installations-Rückfrage ließ sich nicht öffnen", e)
+                }
+            }
+            android.content.pm.PackageInstaller.STATUS_SUCCESS -> {
+                UpdateStand.meldung = "✅ $name aktualisiert"
+                if (was == "modul") {
+                    UpdateStand.modul = null
+                    UpdateStand.modulRev++
+                }
+                Toast.makeText(ctx, "✅ $name aktualisiert", Toast.LENGTH_SHORT).show()
+            }
+            android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED -> UpdateStand.meldung = "Installation abgebrochen"
+            else -> {
+                val text = intent.getStringExtra(android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+                val grund = when (st) {
+                    android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT -> "passt nicht zur installierten Version (anderer Signierschlüssel?)"
+                    android.content.pm.PackageInstaller.STATUS_FAILURE_STORAGE -> "zu wenig Speicher"
+                    android.content.pm.PackageInstaller.STATUS_FAILURE_BLOCKED -> "blockiert (Play Protect?) – 🛡 hilft"
+                    android.content.pm.PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "passt nicht zu diesem Handy"
+                    else -> "fehlgeschlagen"
+                }
+                DevLog.log("E504", "$name: Installation $grund ($st) $text")
+                UpdateStand.meldung = "E504: $name – Installation $grund"
+                Toast.makeText(ctx, "E504: $name – Installation $grund", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+}
+
+/** Gemeinsamer Update-Zustand (AI Snip und Video-Modul) für Leiste, Karte und Zahnrad-Punkt. */
 object UpdateStand {
     var info by mutableStateOf<UpdateInfo?>(null)
     var fortschritt by mutableFloatStateOf(-1f)
     var datei: File? = null
+    /** 🧩 Neue Version des Video-Moduls (nur wenn installiert und älter) */
+    var modul by mutableStateOf<UpdateInfo?>(null)
+    var modulFortschritt by mutableFloatStateOf(-1f)
+    /** Zählt hoch, wenn das Modul neu installiert wurde (Anzeigen frisch laden) */
+    var modulRev by mutableIntStateOf(0)
+    /** Letzte Meldung der Installation */
+    var meldung by mutableStateOf("")
+    var zuletztGeprueft by mutableStateOf(0L)
     private var zuletzt = 0L
 
     /** Prüft höchstens alle 15 Minuten (beim Start und immer, wenn die App wieder nach vorne kommt). */
@@ -31991,17 +32126,259 @@ object UpdateStand {
         if (!erzwingen && jetzt - zuletzt < 15 * 60_000L) return
         zuletzt = jetzt
         Updater.pruefe()?.let { info = it }
+        modulPruefen(App.ctx)
+        zuletztGeprueft = System.currentTimeMillis()
+    }
+
+    suspend fun modulPruefen(ctx: Context) {
+        val installiert = VideoModul.version(ctx) ?: run {
+            modul = null
+            return
+        }
+        val n = VideoModul.neuesteInfo() ?: return
+        modul = n.takeIf { Updater.neuer(it.version, installiert) }
     }
 
     fun sichtbar(): Boolean {
         val u = info ?: return false
         return u.tag.isEmpty() || u.tag != Einst.updateWeg
     }
+
+    fun modulSichtbar(): Boolean {
+        val m = modul ?: return false
+        return VideoModul.pflicht(App.ctx) != null || m.tag.isEmpty() || m.tag != Einst.modulUpdateWeg
+    }
+
+    /** Punkt am Zahnrad */
+    fun anzahl(): Int = (if (info != null) 1 else 0) + (if (modul != null) 1 else 0)
+}
+
+/** Lädt die neue Version (AI Snip oder Modul) und installiert sie – nur nach deinem Tipp */
+fun updateStarten(ctx: Context, scope: kotlinx.coroutines.CoroutineScope, was: String) {
+    val u = (if (was == "modul") UpdateStand.modul else UpdateStand.info) ?: return
+    if (!Schutz.darfInstallieren(ctx)) {
+        Toast.makeText(ctx, "Bitte „Apps aus dieser Quelle installieren“ für AI Snip erlauben – danach nochmal tippen.", Toast.LENGTH_LONG).show()
+        Schutz.installErlauben(ctx)
+        return
+    }
+    if (was == "app") {
+        val vorhanden = UpdateStand.datei
+        if (vorhanden != null && vorhanden.exists()) {
+            scope.launch { withContext(Dispatchers.IO) { Updater.installieren(ctx, vorhanden, "app") } }
+            return
+        }
+    }
+    if (u.apk.isBlank()) {
+        oeffneUrl(ctx, u.url)
+        return
+    }
+    scope.launch {
+        fun setze(p: Float) = if (was == "modul") UpdateStand.modulFortschritt = p else UpdateStand.fortschritt = p
+        setze(0f)
+        UpdateStand.meldung = ""
+        try {
+            val f = Updater.laden(ctx, u.apk, { setze(it) }, if (was == "modul") "AI-Snip-Video.apk" else "AI-Snip-Update.apk")
+            if (was == "app") UpdateStand.datei = f
+            setze(-1f)
+            // APK in die Installations-Sitzung schreiben – nicht im Bildschirm-Faden (ruckelt sonst)
+            withContext(Dispatchers.IO) { Updater.installieren(ctx, f, was) }
+        } catch (e: Exception) {
+            setze(-1f)
+            DevLog.log("E501", "Update-Download fehlgeschlagen ($was)", e)
+            Toast.makeText(ctx, "E501: Download fehlgeschlagen – die Release-Seite wird geöffnet", Toast.LENGTH_LONG).show()
+            oeffneUrl(ctx, u.url)
+        }
+    }
+}
+
+/** Läuft gerade ein YouTube-Video? Dann vor dem Modul-Update fragen (das Modul wird kurz beendet) */
+fun modulInBenutzung() = Sprecher.modus == Modus.VIDEO && Sprecher.spricht && Sprecher.ytDaten != null
+
+/** Knopf „⬇ Aktualisieren“ fürs Modul – mit Rückfrage, wenn ein Video läuft */
+@Composable
+fun ModulUpdateKnopf(text: String = "⬇ Aktualisieren") {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var frage by remember { mutableStateOf(false) }
+    val laed = UpdateStand.modulFortschritt >= 0f
+    TextButton(enabled = !laed, onClick = { if (modulInBenutzung()) frage = true else updateStarten(ctx, scope, "modul") }) {
+        Text(if (laed) "${(UpdateStand.modulFortschritt * 100).toInt()} %" else text)
+    }
+    if (frage) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { frage = false },
+            title = { Text("Video-Modul aktualisieren?") },
+            text = { Text("Das laufende Video wird kurz beendet. Danach kannst du es an derselben Stelle weiterschauen.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    frage = false
+                    Sprecher.ausklingen(ctx)
+                    updateStarten(ctx, scope, "modul")
+                }) { Text("Trotzdem aktualisieren") }
+            },
+            dismissButton = { TextButton(onClick = { frage = false }) { Text("Später") } }
+        )
+    }
+}
+
+/**
+ * 🔄 Updates – AI Snip und Video-Modul auf einen Blick. Nichts wird von selbst installiert:
+ * „Nach Updates suchen“ prüft beides, „⬇ Aktualisieren“ lädt und installiert nach deinem Tipp.
+ */
+@Composable
+fun UpdateKarteInhalt() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var sucht by remember { mutableStateOf(false) }
+    var gesucht by remember { mutableStateOf(false) }
+    val rev = UpdateStand.modulRev
+    val modulVersion = remember(rev, sucht) { VideoModul.version(ctx) }
+    val pflicht = remember(rev, sucht) { VideoModul.pflicht(ctx) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // AI Snip
+        val u = UpdateStand.info
+        UpdateZeile(
+            titel = "AI Snip",
+            jetzt = BuildConfig.VERSION_NAME,
+            neu = u?.version,
+            neues = u?.neues.orEmpty(),
+            fortschritt = UpdateStand.fortschritt,
+            knopf = { TextButton(enabled = UpdateStand.fortschritt < 0f, onClick = { updateStarten(ctx, scope, "app") }) {
+                Text(if (UpdateStand.fortschritt >= 0f) "${(UpdateStand.fortschritt * 100).toInt()} %" else "⬇ Aktualisieren")
+            } }
+        )
+        // Video-Modul
+        val m = UpdateStand.modul
+        if (modulVersion == null) {
+            Text("🧩 Video-Modul: nicht installiert – nötig für werbefreie Videos und die kostenlosen Microsoft-Stimmen.", style = MaterialTheme.typography.bodySmall)
+            ModulInstallKnopf()
+        } else {
+            UpdateZeile(
+                titel = "🧩 Video-Modul",
+                jetzt = modulVersion,
+                neu = m?.version,
+                neues = m?.neues.orEmpty(),
+                fortschritt = UpdateStand.modulFortschritt,
+                warnung = pflicht,
+                knopf = { ModulUpdateKnopf() }
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(enabled = !sucht, onClick = {
+                sucht = true
+                scope.launch {
+                    UpdateStand.pruefen(erzwingen = true)
+                    if (UpdateStand.info != null) Einst.updateWeg = ""
+                    if (UpdateStand.modul != null) Einst.modulUpdateWeg = ""
+                    sucht = false
+                    gesucht = true
+                }
+            }) { Text(if (sucht) "⏳ Suche …" else "🔄 Nach Updates suchen") }
+            // 🛡 Blockiert? → Play-Protect-Hilfe
+            var schutzOffen by remember { mutableStateOf(false) }
+            IconButton(onClick = { schutzOffen = true }) { Text("🛡") }
+            if (schutzOffen) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { schutzOffen = false },
+                    title = { Text("🛡 Installation blockiert?") },
+                    text = { SchutzHilfe() },
+                    confirmButton = { TextButton(onClick = { schutzOffen = false }) { Text("OK") } }
+                )
+            }
+        }
+        if (gesucht && !sucht && UpdateStand.info == null && UpdateStand.modul == null) {
+            Text("✓ Alles aktuell", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+        if (UpdateStand.meldung.isNotBlank()) Text(UpdateStand.meldung, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun UpdateZeile(
+    titel: String, jetzt: String, neu: String?, neues: String, fortschritt: Float,
+    warnung: String? = null, knopf: @Composable () -> Unit
+) {
+    var offen by remember { mutableStateOf(false) }
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    if (neu != null) "$jetzt → $neu verfügbar" else "$jetzt ✓ aktuell",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (neu != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (neu != null) {
+                if (neues.isNotBlank()) TextButton(onClick = { offen = !offen }) { Text(if (offen) "Neu ▴" else "Neu ▾") }
+                knopf()
+            }
+        }
+        if (warnung != null) Text("⚠ $warnung", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+        if (fortschritt >= 0f) LinearProgressIndicator(progress = { fortschritt.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+        AnimatedVisibility(offen && neu != null) {
+            Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+                Text(Md.ohneVerweise(neues.replace(Regex("(?m)^#+\\s*"), "").replace("**", "")), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
 }
 
 /** Kompakte Update-Leiste. Erscheint oben in allen Bereichen, bis installiert oder weggewischt. */
 @Composable
 fun UpdateLeiste() {
+    AppUpdateLeiste()
+    ModulUpdateLeiste()
+}
+
+/** 🧩 „⬆ Video-Modul 1.2 verfügbar“ – rot markiert, wenn eine Funktion die neue Version braucht */
+@Composable
+private fun ModulUpdateLeiste() {
+    val m = UpdateStand.modul ?: return
+    if (!UpdateStand.modulSichtbar()) return
+    val pflicht = remember(UpdateStand.modulRev) { VideoModul.pflicht(App.ctx) }
+    var neuesOffen by remember { mutableStateOf(false) }
+    Surface(
+        color = if (pflicht != null) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = if (pflicht != null) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "⬆ Video-Modul ${m.version} verfügbar", fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    if (pflicht != null) Text("⚠ $pflicht", style = MaterialTheme.typography.labelSmall)
+                }
+                if (m.neues.isNotBlank()) TextButton(onClick = { neuesOffen = !neuesOffen }) { Text(if (neuesOffen) "Neu ▴" else "Neu ▾") }
+                ModulUpdateKnopf("Installieren")
+                if (pflicht == null) {
+                    IconButton(onClick = { Einst.modulUpdateWeg = m.tag }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Ausblenden", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+            if (UpdateStand.modulFortschritt >= 0f) {
+                LinearProgressIndicator(
+                    progress = { UpdateStand.modulFortschritt.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().padding(end = 10.dp, bottom = 4.dp)
+                )
+            }
+            AnimatedVisibility(neuesOffen) {
+                Text(
+                    Md.ohneVerweise(m.neues.replace(Regex("(?m)^#+\\s*"), "").replace("**", "")),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(end = 10.dp, bottom = 6.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppUpdateLeiste() {
     val u = UpdateStand.info ?: return
     if (!UpdateStand.sichtbar()) return
     val ctx = LocalContext.current
@@ -32010,31 +32387,7 @@ fun UpdateLeiste() {
     var schutzOffen by remember { mutableStateOf(false) }
     val laed = UpdateStand.fortschritt >= 0f
 
-    fun installieren() {
-        val vorhanden = UpdateStand.datei
-        if (vorhanden != null && vorhanden.exists()) {
-            Updater.installieren(ctx, vorhanden)
-            return
-        }
-        if (u.apk.isBlank()) {
-            oeffneUrl(ctx, u.url)
-            return
-        }
-        scope.launch {
-            UpdateStand.fortschritt = 0f
-            try {
-                val f = Updater.laden(ctx, u.apk) { p -> UpdateStand.fortschritt = p }
-                UpdateStand.datei = f
-                UpdateStand.fortschritt = -1f
-                Updater.installieren(ctx, f)
-            } catch (e: Exception) {
-                UpdateStand.fortschritt = -1f
-                DevLog.log("E501", "Update-Download fehlgeschlagen", e)
-                Toast.makeText(ctx, "E501: Download fehlgeschlagen – die Release-Seite wird geöffnet", Toast.LENGTH_LONG).show()
-                oeffneUrl(ctx, u.url)
-            }
-        }
-    }
+    fun installieren() = updateStarten(ctx, scope, "app")
 
     Surface(
         color = MaterialTheme.colorScheme.primaryContainer,
@@ -32096,6 +32449,7 @@ fun UpdateLeiste() {
 class UpdateWorker(ctx: Context, params: androidx.work.WorkerParameters) : androidx.work.CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         try {
+            modulMelden()
             val u = Updater.pruefe() ?: return Result.success()
             UpdateStand.info = u
             val kennung = u.tag.ifBlank { u.version }
@@ -32130,6 +32484,44 @@ class UpdateWorker(ctx: Context, params: androidx.work.WorkerParameters) : andro
             DevLog.log("E610", "Update-Prüfung im Hintergrund fehlgeschlagen", e)
         }
         return Result.success()
+    }
+
+    /** 🧩 Neue Modul-Version nur melden – installiert wird erst nach deinem Tipp */
+    private suspend fun modulMelden() {
+        try {
+            val ctx = applicationContext
+            UpdateStand.modulPruefen(ctx)
+            val m = UpdateStand.modul ?: return
+            val kennung = m.tag.ifBlank { m.version }
+            if (kennung == Einst.modulUpdateGemeldet || kennung == Einst.modulUpdateWeg) return
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) return
+            val nm = androidx.core.app.NotificationManagerCompat.from(ctx)
+            nm.createNotificationChannel(
+                androidx.core.app.NotificationChannelCompat.Builder("update", androidx.core.app.NotificationManagerCompat.IMPORTANCE_DEFAULT)
+                    .setName("Updates").build()
+            )
+            val i = android.content.Intent(ctx, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            val pi = android.app.PendingIntent.getActivity(ctx, 1601, i, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+            try {
+                nm.notify(
+                    1601,
+                    androidx.core.app.NotificationCompat.Builder(ctx, "update")
+                        .setSmallIcon(R.drawable.ic_tile)
+                        .setContentTitle("🧩 Video-Modul ${m.version} verfügbar")
+                        .setContentText("Antippen – oben in der App auf „Installieren“.")
+                        .setContentIntent(pi)
+                        .setAutoCancel(true)
+                        .build()
+                )
+                Einst.modulUpdateGemeldet = kennung
+            } catch (_: SecurityException) {
+            }
+        } catch (e: Exception) {
+            DevLog.log("E610", "Modul-Update-Prüfung fehlgeschlagen", e)
+        }
     }
 
     companion object {
@@ -33844,8 +34236,18 @@ object VideoModul {
     }
 
     // ---------- Installieren ----------
-    /** Neueste Modul-APK auf GitHub: (Version, Download-Link) */
-    suspend fun neueste(): Pair<String, String>? = withContext(Dispatchers.IO) {
+    /** Mindestversion des Moduls für alle Funktionen von AI Snip – und wofür sie nötig ist */
+    const val MINDEST = "1.2"
+    private const val MINDEST_GRUND = "Für die kostenlosen Microsoft-Stimmen nötig"
+
+    /** Grund, falls das installierte Modul zu alt ist (sonst null) */
+    fun pflicht(ctx: Context): String? {
+        val v = version(ctx) ?: return null
+        return if (Updater.neuer(MINDEST, v)) MINDEST_GRUND else null
+    }
+
+    /** Neueste Modul-Version auf GitHub (mit „Was ist neu“ – nur der oberste Abschnitt) */
+    suspend fun neuesteInfo(): UpdateInfo? = withContext(Dispatchers.IO) {
         try {
             val con = URL("https://api.github.com/repos/${repo()}/releases/latest").openConnection() as HttpURLConnection
             con.connectTimeout = 10_000
@@ -33855,15 +34257,27 @@ object VideoModul {
             val j = JSONObject(con.inputStream.bufferedReader().use { it.readText() })
             val name = j.optString("name").removePrefix("AI Snip Video").trim().substringBefore(" ")
             val a = j.optJSONArray("assets") ?: return@withContext null
+            var apk = ""
             for (i in 0 until a.length()) {
                 val x = a.getJSONObject(i)
-                if (x.optString("name").endsWith(".apk", true)) return@withContext name to x.optString("browser_download_url")
+                if (x.optString("name").endsWith(".apk", true)) {
+                    apk = x.optString("browser_download_url")
+                    break
+                }
             }
-            null
+            if (apk.isBlank()) return@withContext null
+            // Nur der neueste Abschnitt aus NEUES.md
+            val body = j.optString("body").trim()
+            val teile = body.split(Regex("(?m)^## ")).filter { it.isNotBlank() }
+            val neues = teile.firstOrNull()?.let { "## " + it.trim() }.orEmpty()
+            UpdateInfo(name, j.optString("html_url"), j.optString("tag_name"), apk, neues)
         } catch (_: Exception) {
             null
         }
     }
+
+    /** Neueste Modul-APK auf GitHub: (Version, Download-Link) */
+    suspend fun neueste(): Pair<String, String>? = neuesteInfo()?.let { it.version to it.apk }
 
     /** Lädt die neueste Modul-APK und startet die Installation. Liefert eine Meldung für den Nutzer. */
     suspend fun installieren(ctx: Context, fortschritt: (Float) -> Unit): String {
@@ -33873,8 +34287,8 @@ object VideoModul {
         }
         val (v, link) = neueste() ?: return "Modul nicht gefunden – gibt es schon ein Release in ${repo()}?"
         return try {
-            val apk = Updater.laden(ctx, link, fortschritt)
-            if (Updater.installieren(ctx, apk)) "Installation von AI Snip Video $v gestartet …" else "Installation ließ sich nicht starten"
+            val apk = Updater.laden(ctx, link, fortschritt, "AI-Snip-Video.apk")
+            if (withContext(Dispatchers.IO) { Updater.installieren(ctx, apk, "modul") }) "Installation von AI Snip Video $v gestartet …" else "Installation ließ sich nicht starten"
         } catch (e: Exception) {
             DevLog.log("E755", "Video-Modul: Download fehlgeschlagen", e)
             "Download fehlgeschlagen (${e.javaClass.simpleName})"
