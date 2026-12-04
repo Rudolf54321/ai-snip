@@ -13012,7 +13012,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                 // Zähler ungelesener Chat-Nachrichten für das Symbol „Chats“
                 val appCtx = LocalContext.current
                 val neuChats = remember(Live.rev, Gelesen.rev) { Gelesen.anzahl(appCtx, Db.get(appCtx).nachrichten(limit = 300)) }
-                val zaehler = mapOf("chats" to neuChats, "videos" to VideoFeed.neuAnzahl())
+                val zaehler = mapOf("chats" to neuChats, "videos" to VideoFeed.neuUngesehen())
                 val antippen: (String) -> Unit = { k ->
                     if (tab == k) {
                         scope.launch {
@@ -13046,7 +13046,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                             "videos" -> SprungKnoepfe(
                                 videosState, rand,
                                 // ⬆ „12 neue“, wenn du im Feed weiter unten bist
-                                neu = if (VideosWahl.reiter == "feed" && VideosWahl.kanal == null && videosState.firstVisibleItemIndex > 3) VideoFeed.neuAnzahl() else 0,
+                                neu = if (VideosWahl.reiter == "feed" && VideosWahl.kanal == null && videosState.firstVisibleItemIndex > 3) VideoFeed.neuUngesehen() else 0,
                                 onNeu = { scope.launch { videosState.animateScrollToItem(0) } }
                             )
                             "scans" -> SprungKnoepfe(scansState, rand)
@@ -25211,6 +25211,7 @@ val FEHLERCODES = listOf(
     "E755" to "Video-Modul: Download fehlgeschlagen",
     "E756" to "YouTube: Abspiel-Anleitung (DASH) unlesbar",
     "E757" to "Videos zum Thema: Suche fehlgeschlagen",
+    "E763" to "Video: Premiere bzw. Livestream hat noch nicht begonnen",
     "E762" to "Live-Chat: noch keine Nachrichten für die KI",
     "E759" to "Microsoft-Stimme: Video-Modul fehlt oder ist zu alt (ab 1.2 nötig)",
     "E760" to "Video-Feed: Kanal-Feed nicht ladbar",
@@ -34261,9 +34262,10 @@ fun VideoKachel(t0: VideoTreffer, kanalId: String? = null, ausblenden: (() -> Un
     fun Meta(modifier: Modifier = Modifier) {
         Row(modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             KanalPill(t.kanal, Modifier.weight(1f, fill = false))
+            val bald = VideoFeed.baldText(t.url)
             Text(
-                listOf(vorZeit(t.datum), if (gesehen) "✓ gesehen" else "").filter { it.isNotBlank() }.joinToString(" · ", prefix = "  "),
-                style = MaterialTheme.typography.labelSmall, color = leise, maxLines = 1
+                listOf(bald ?: vorZeit(t.datum), if (gesehen) "✓ gesehen" else "").filter { it.isNotBlank() }.joinToString(" · ", prefix = "  "),
+                style = MaterialTheme.typography.labelSmall, color = if (bald != null) MaterialTheme.colorScheme.primary else leise, maxLines = 1
             )
         }
     }
@@ -36373,6 +36375,9 @@ object VideoOverlay {
         private set
     /** 📖 Titel angetippt: Beschreibung, Kommentare, Live-Chat statt der Vorschläge */
     var details by mutableStateOf(false)
+    /** Zuletzt geöffneter Treffer (Kanal, Dauer, Datum – auch wenn das Video nicht startet) */
+    var treffer by mutableStateOf<VideoTreffer?>(null)
+        private set
     private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var aehnlichFuer = ""
     /** Videos, deren „Ähnliche“ schon geholt wurden (für endloses Nachladen) */
@@ -36384,6 +36389,8 @@ object VideoOverlay {
         mehr: (suspend () -> List<VideoTreffer>)? = null
     ) {
         if (t.titel.isNotBlank()) Video.auswahl(t.titel, t.bild)
+        treffer = t
+        VideoFeed.zeigen(t.url)
         if (liste.isNotEmpty()) {
             this.liste = liste
             listenTitel = titel
@@ -36438,7 +36445,7 @@ object VideoOverlay {
                     offen = false
                 }
                 else -> {
-                    fehler = r
+                    fehler = verstaendlich(url, r)
                     DevLog.log(r.substringBefore(':').ifBlank { "E487" }, "Video: " + r.substringAfter(": ") + " – $url")
                 }
             }
@@ -36678,10 +36685,12 @@ private fun OverlayInhalt() {
 private fun InfoZeile() {
     val ctx = LocalContext.current
     val ganz = VideoOverlay.details
-    val yt = Sprecher.ytDaten
-    val url = Sprecher.videoSeite.ifBlank { VideoOverlay.seite }
-    val titel = Sprecher.titel.takeIf { Sprecher.videoSeite.isNotEmpty() }?.ifBlank { null } ?: Video.titel
-    val kanal = yt?.optString("kanal").orEmpty()
+    val url = VideoOverlay.seite.ifBlank { Sprecher.videoSeite }
+    // Nur Daten des Videos, das hier gezeigt wird (startet es nicht, nicht die des vorigen)
+    val yt = Sprecher.ytDaten?.takeIf { Sprecher.videoSeite == url }
+    val tr = VideoOverlay.treffer?.takeIf { it.url == url }
+    val titel = (if (Sprecher.videoSeite == url) Sprecher.titel.ifBlank { null } else null) ?: tr?.titel?.ifBlank { null } ?: Video.titel
+    val kanal = yt?.optString("kanal")?.ifBlank { null } ?: tr?.kanal.orEmpty()
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // Titel antippen = ganzer Titel, Beschreibung, 💬 Kommentare / 🔴 Live-Chat
@@ -36690,11 +36699,11 @@ private fun InfoZeile() {
                     titel.ifBlank { "Video" } + if (ganz) " ▴" else " ▾", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
                     maxLines = if (ganz) 10 else 1, overflow = TextOverflow.Ellipsis
                 )
-                val dauer = yt?.optLong("dauer") ?: 0L
+                val dauer = yt?.optLong("dauer") ?: tr?.let { VideoDauer.von(it.url, it.dauer) } ?: 0L
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     KanalPill(kanal, Modifier.weight(1f, fill = false), dunkel = true)
                     Text(
-                        listOf(dauerText(dauer), yt?.optLong("datum")?.let { vorZeit(it) }.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ", prefix = "  "),
+                        listOf(dauerText(dauer), (yt?.optLong("datum") ?: tr?.datum)?.let { vorZeit(it) }.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ", prefix = "  "),
                         color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall, maxLines = 1
                     )
                 }
@@ -37126,6 +37135,26 @@ object VideoVerlauf {
         }
     }
 }
+
+/** Fehlermeldungen von YouTube verständlich machen (Premiere, Livestream noch nicht gestartet) */
+fun verstaendlich(url: String, roh: String): String {
+    val m = Regex("Premieres in (\\d+) (minute|minutes|hour|hours|day|days)", RegexOption.IGNORE_CASE).find(roh)
+    if (m != null) {
+        val n = m.groupValues[1]
+        val e = when (m.groupValues[2].lowercase().trimEnd('s')) {
+            "minute" -> if (n == "1") "Minute" else "Minuten"
+            "hour" -> if (n == "1") "Stunde" else "Stunden"
+            else -> if (n == "1") "Tag" else "Tagen"
+        }
+        VideoFeed.baldMerken(url, "🔜 Premiere in $n ${e.replace("Minuten", "Min.").replace("Stunden", "Std.")}")
+        return "E763: 🎬 Premiere in $n $e – das Video ist noch nicht freigeschaltet."
+    }
+    if (roh.contains("LIVE_STREAM_OFFLINE", ignoreCase = true) || roh.contains("will begin", ignoreCase = true)) {
+        VideoFeed.baldMerken(url, "🔜 Livestream folgt")
+        return "E763: 🔴 Der Livestream hat noch nicht begonnen."
+    }
+    return roh
+}
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/VideoReiter.kt")"
@@ -37191,6 +37220,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -37484,6 +37514,30 @@ object VideoFeed {
         return videos.count { istNeu(it.t.url) && !ausgeblendet(it.t.url) }
     }
 
+    /** 🆕 Neue Videos, die im Feed schon zu sehen waren – zählen nicht mehr für ⬆-Knopf und Zahl am Reiter */
+    private val angezeigt = mutableStateMapOf<String, Boolean>()
+
+    fun zeigen(url: String) {
+        val id = SponsorBlock.id(url) ?: url
+        if (angezeigt[id] != true) angezeigt[id] = true
+    }
+
+    /** Neue, die du noch nicht gesehen hast (für ⬆ „1 neue“ und die Zahl am Reiter) */
+    fun neuUngesehen(): Int {
+        bekanntRev
+        if (bekannt == null) return 0
+        return videos.count { istNeu(it.t.url) && !ausgeblendet(it.t.url) && angezeigt[SponsorBlock.id(it.t.url) ?: it.t.url] != true }
+    }
+
+    /** 🔜 Premieren / angekündigte Livestreams (noch nicht abspielbar) */
+    val bald = mutableStateMapOf<String, String>()
+
+    fun baldMerken(url: String, text: String) {
+        bald[SponsorBlock.id(url) ?: url] = text
+    }
+
+    fun baldText(url: String): String? = bald[SponsorBlock.id(url) ?: url]
+
     /** Videos-Reiter verlassen: alles Gezeigte ist ab jetzt bekannt */
     fun alleBekannt(ctx: Context) {
         if (videos.isEmpty()) return
@@ -37491,6 +37545,7 @@ object VideoFeed {
         val neu = (alt + videos.map { SponsorBlock.id(it.t.url) ?: it.t.url }).toList().takeLast(6000).toSet()
         if (neu.size == alt.size && bekannt != null) return
         bekannt = neu
+        angezeigt.clear()
         bekanntRev++
         sp(ctx).edit().putString("bekannt", neu.joinToString(",")).apply()
     }
@@ -38081,6 +38136,7 @@ private fun FeedZeile(t: VideoTreffer, kanalId: String, liste: List<VideoTreffer
         onWeg = { VideoFeed.ausblenden(ctx, t.url) }, text = "Ausblenden",
         onLinks = { VideoListe.dazu(ctx, t.eintrag()) }, linksText = "📺 In die Wiedergabe", linksFarbe = akzent
     ) {
+        if (neu) LaunchedEffect(t.url) { VideoFeed.zeigen(t.url) }
         // Dezent getönte Fläche – 🆕 neu: kräftiger getönt mit Farbstreifen links
         KachelFlaeche(neu, dunkel) {
             VideoKachel(t, kanalId, ausblenden = { VideoFeed.ausblenden(ctx, t.url) }) {
