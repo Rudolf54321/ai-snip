@@ -21404,7 +21404,9 @@ fun SprungKnoepfe(s: ScrollState, modifier: Modifier = Modifier, ab: Int = 0) = 
 @Composable
 fun SprungKnoepfe(
     s: androidx.compose.foundation.lazy.LazyListState, modifier: Modifier = Modifier,
-    neuUnten: Int = 0, onNeuUnten: (() -> Unit)? = null
+    neuUnten: Int = 0, onNeuUnten: (() -> Unit)? = null,
+    /** Neue Einträge oberhalb (z. B. 🆕 Videos im Feed) */
+    neu: Int = 0, onNeu: (() -> Unit)? = null
 ) {
     val info = s.layoutInfo
     SprungKnoepfe(
@@ -21420,7 +21422,9 @@ fun SprungKnoepfe(
         },
         modifier = modifier,
         neuUnten = neuUnten,
-        onNeuUnten = onNeuUnten
+        onNeuUnten = onNeuUnten,
+        neu = neu,
+        onNeu = onNeu
     )
 }
 
