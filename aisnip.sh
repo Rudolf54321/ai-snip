@@ -33129,6 +33129,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import androidx.compose.runtime.DisposableEffect
 
 /** Öffnen von Seiten aus Stellen ohne eigenen Navigations-Zugriff (wird in MainActivity gesetzt) */
 object Navi {
