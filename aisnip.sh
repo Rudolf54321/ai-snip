@@ -31,6 +31,8 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - 📺 **Playlist unter dem Video:** aufklappbar – zugeklappt „Als Nächstes: …“ mit ⏭, aufgeklappt gleiten die Vorschläge nach unten.
 - 📝 **Worum geht's?** Die KI fasst das Video aus den Untertiteln zusammen – mit Kurz/Mittel/Ausführlich, Vorlesen, 🎧 Hörliste und „Frag das Video“-Chat (Antworten mit Zeitmarken).
 - 🎬 **Videos in der Karte:** ganzer Titel (bis 3 Zeilen), darunter „📺＋ Playlist“ und „▶ Als Nächstes“. Erst 4 Videos, „▾ Mehr anzeigen“ bis 10, dann „⟳ Weitere Videos laden“. Filter: Alle · 🆕 Aktuell · 🎯 Zum Ereignis · Hintergrund · Kurz.
+- ♾ **Videos ohne Ende:** Im Overlay und nach „▾ Mehr anzeigen“ lädt AI Snip am Ende von selbst nach – solange die Videos zum Thema passen. Erst wenn zwei Seiten nichts Passendes mehr bringen, steht dort „Keine weiteren Videos zum Thema“. Auch „Ähnliche Videos“ wachsen weiter.
+- ⏱ **Als Nächstes:** Vor dem nächsten Playlist-Video kurz „Als Nächstes … in 5 s“ mit ▶ Jetzt und ✕ Abbrechen. Automatisch weiter, Countdown und Dauer (3/5/10 s) einzeln schaltbar unter 🎬 Video-Player.
 - 🔆 **Bildschirm bleibt an**, solange ein Video mit Bild läuft.
 - 🎧 **Im Hintergrund:** Beim ersten Video fragt AI Snip einmal, was beim Verlassen passieren soll – Bild-im-Bild oder im Hintergrund weiterhören. In der Statusleiste mit ⏮ Video · ⏪ · ⏯ · ⏩ · ⏭ Video, wenn die Playlist läuft. Minimiert schaltet YouTube nach 30 s auf „Nur Ton“ (spart Daten), zurück in der App kommt das Bild wieder.
 - 🗣 **Microsoft-Stimmen gehen wieder:** Microsoft hat im Oktober 2026 den Zugang geändert (daher Fehler E201/403). Das neue Zugangsmerkmal rechnet jetzt das kostenlose Video-Modul (ab 1.2) – ohne Modul zeigen Einstellungen und Einrichtung einen Hinweis mit Installieren-Knopf.
@@ -8273,6 +8275,9 @@ object Einst {
     var videoMini by BoolP("video_mini", true)
     /** 3.27: 📺 Playlist automatisch weiter · ⏭ SponsorBlock */
     var videoAutoWeiter by BoolP("video_auto_weiter", true)
+    /** ⏱ Vor dem nächsten Playlist-Video „Als Nächstes … in 5 s“ zeigen */
+    var videoCountdown by BoolP("video_countdown", true)
+    var videoCountdownSek by IntP("video_countdown_sek", 5)
     var sbAn by BoolP("sb_an", true)
     var sbArten by StrP("sb_arten", "sponsor,selfpromo,interaction")
     /** 3.29: Video beim Verlassen der App: "pip" (Bild-im-Bild) · "ton" (im Hintergrund weiterhören) · "" = einmal fragen */
@@ -25268,6 +25273,13 @@ fun VideoPlayerKarte() {
             style = MaterialTheme.typography.bodySmall
         )
         Schalter("📺 Playlist: automatisch das nächste Video", Einst.videoAutoWeiter) { Einst.videoAutoWeiter = it }
+        if (Einst.videoAutoWeiter) {
+            Schalter("⏱ Countdown vorher („Als Nächstes … in 5 s“)", Einst.videoCountdown) { Einst.videoCountdown = it }
+            if (Einst.videoCountdown) {
+                Chips(listOf("3" to "3 s", "5" to "5 s", "10" to "10 s"), Einst.videoCountdownSek.toString()) { Einst.videoCountdownSek = it.toInt() }
+                Text("Nicht bei 🎧 Nur Ton und im Hintergrund – dann geht es sofort weiter.", style = MaterialTheme.typography.labelSmall)
+            }
+        }
         Text("Wenn du AI Snip verlässt, während ein Video läuft", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
         Chips(listOf("pip" to "▣ Bild-im-Bild", "ton" to "🎧 Im Hintergrund weiterhören", "" to "Fragen"), Einst.videoVerlassen) { Einst.videoVerlassen = it }
         Schalter("🎧 Minimiert: YouTube nach 30 s nur als Ton (spart Daten)", Einst.videoHgTon) { Einst.videoHgTon = it }
@@ -25958,6 +25970,8 @@ val HILFE = listOf(
         "🧩 Video-Modul „AI Snip Video“: kleine Zusatz-App mit offenem Quellcode, holt YouTube-Videos ohne Werbung. Installieren: Einstellungen → 🎬 Video-Player → „⬇ Video-Modul installieren“. Sperrt YouTube („kein Bot“), versucht das Modul es über Mobilfunk, dann mit Konto (am besten ein Zweitkonto) – „🔑 Kurz anmelden“ / „🤖 Captcha lösen“ erscheinen dann am Video.",
         "⏭ SponsorBlock: überspringt Sponsor, Eigenwerbung, Abo-Bitten (einstellbar unter 🎬 Video-Player). Nach dem Sprung kurz „↶“ = doch ansehen. „ohne Sponsor 8:40“ zeigt vorher die echte Länge.",
         "▶ Video-Overlay: Videos öffnen über der aktuellen Seite – Hintergrund weichgezeichnet, Video ganz oben, darunter 📺 Playlist (aufklappbar, zu: „Als Nächstes“ mit ⏭) und die Vorschläge (5 auf einen Blick, ganz unten „⟳ Weitere Videos laden“). Nach unten wischen = Mini-Player, drehen = ganzer Bildschirm. Der Bildschirm bleibt an, solange ein Video mit Bild läuft.",
+        "♾ Videos endlos: Im Overlay und nach „▾ Mehr anzeigen“ in der Karte lädt AI Snip am Ende von selbst weitere Videos – solange sie zum Thema passen (im WLAN mehr auf einmal). „Ähnliche Videos“ wachsen mit den Ähnlichen der gezeigten Videos weiter.",
+        "⏱ Playlist-Countdown: Vor dem nächsten Video zeigt AI Snip kurz „Als Nächstes … in 5 s“ mit ▶ Jetzt und ✕ Abbrechen. Automatische Wiedergabe, Countdown und Dauer (3/5/10 s) schaltest du unter 🎬 Video-Player.",
         "📝 Worum geht's? (im Video-Overlay): KI-Zusammenfassung aus den Untertiteln – mit Kurz/Mittel/Ausführlich, Vorlesen, Hörliste und Fragen-Chat wie bei Artikeln. Geht nur bei Videos mit Untertiteln.",
         "🎧 App verlassen während ein Video läuft: Bild-im-Bild oder im Hintergrund weiterhören (Steuerung in der Statusleiste mit ⏮ ⏪ ⏯ ⏩ ⏭, bei Playlist auch ganzes Video vor/zurück). Minimiert schaltet YouTube nach 30 s auf „Nur Ton“ – zurück in der App kommt das Bild wieder (Einstellungen → 🎬 Video-Player).",
         "📺 Video-Playlist: Gemerkt → 📺 Videos oder im Player „📺 Playlist“. Automatisch weiter, ⏮/⏭ Video, Gesehene entfernen. 🎧 Nur Ton = YouTube-Video nur hören (spart Daten, läuft gesperrt). Kapitel unter dem Video antippen = springen.",
@@ -33130,6 +33144,10 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.layout.heightIn
 
 /** Öffnen von Seiten aus Stellen ohne eigenen Navigations-Zugriff (wird in MainActivity gesetzt) */
 object Navi {
@@ -33152,7 +33170,9 @@ object VideoSuche {
         val ereignis: List<VideoTreffer>, val hintergrund: List<VideoTreffer>,
         val ytFehlt: Boolean, val fehler: String?, val fehlerArt: String = "",
         /** Nachgeladene („⟳ Weitere Videos laden“) und Merkmal für die nächste Seite */
-        val weitere: List<VideoTreffer> = emptyList(), val weiter: String = ""
+        val weitere: List<VideoTreffer> = emptyList(), val weiter: String = "",
+        /** Suchbegriffe (für „passt noch zum Thema?“) */
+        val anfrage: String = ""
     ) {
         val alle: List<VideoTreffer> get() = (ereignis + hintergrund + weitere).distinctBy { it.url }
     }
@@ -33210,7 +33230,7 @@ object VideoSuche {
             }
         } else ytFehlt = true
         val kandidaten = alle.distinctBy { it.url }.distinctBy { it.titel.lowercase().take(50) }.take(24)
-        if (kandidaten.isEmpty()) return@withContext Ergebnis(emptyList(), emptyList(), ytFehlt, fehler, art, weiter = weiter)
+        if (kandidaten.isEmpty()) return@withContext Ergebnis(emptyList(), emptyList(), ytFehlt, fehler, art, weiter = weiter, anfrage = kern)
         val passend = try {
             Ai.gleichesThema(titel, a.text.take(300), kandidaten.map { it.titel + " (" + it.kanal + ")" })
         } catch (_: Exception) {
@@ -33222,7 +33242,7 @@ object VideoSuche {
             .take(8)
         val hintergrund = kandidaten.filter { it !in ereignis }.filter { aehnlich(titel, it.titel) >= 0.2 }
             .sortedBy { rang(it.kanal) }
-        Ergebnis(ereignis, hintergrund, ytFehlt, fehler, art, weiter = weiter).also { if (fehler == null) zwischen[schluessel] = it }
+        Ergebnis(ereignis, hintergrund, ytFehlt, fehler, art, weiter = weiter, anfrage = kern).also { if (fehler == null) zwischen[schluessel] = it }
     }
 
     /** ⟳ Weitere Videos laden – nächste Seite der YouTube-Suche (Modul ab 1.1) */
@@ -33230,15 +33250,36 @@ object VideoSuche {
         val schluessel = a.url.ifBlank { a.titel }
         val e = zwischen[schluessel] ?: return@withContext null
         if (e.weiter.isBlank()) return@withContext e
-        val seite = try {
-            VideoModul.weiter(ctx, e.weiter)
-        } catch (_: Exception) {
-            return@withContext Ergebnis(e.ereignis, e.hintergrund, e.ytFehlt, "Für „Weitere laden“ bitte das Video-Modul aktualisieren", "", e.weitere, "")
+        // ♾ Endlos, aber beim Thema bleiben: Seiten ohne passende Titel zählen – nach 2 leeren Seiten ist Schluss
+        val thema = a.titel + " " + e.anfrage
+        val schon = e.alle.map { it.url }.toMutableSet()
+        val neu = mutableListOf<VideoTreffer>()
+        var weiter = e.weiter
+        var leer = 0
+        var seiten = 0
+        val ziel = if (imWlan(ctx)) 2 else 1
+        while (weiter.isNotBlank() && seiten < ziel && leer < 2) {
+            val seite = try {
+                VideoModul.weiter(ctx, weiter)
+            } catch (ex: Exception) {
+                val text = if (ex is AiFehler && ex.code == "E754") "Für „Weitere laden“ bitte das Video-Modul aktualisieren" else fehlerText(ex)
+                return@withContext Ergebnis(e.ereignis, e.hintergrund, e.ytFehlt, text, VideoModul.letzterFehler, e.weitere + neu, weiter, e.anfrage)
+                    .also { zwischen[schluessel] = Ergebnis(e.ereignis, e.hintergrund, e.ytFehlt, null, "", e.weitere + neu, weiter, e.anfrage) }
+            }
+            weiter = seite.weiter
+            val passend = seite.treffer
+                .filter { !it.shorts && (it.live || it.dauer in 30..4 * 3600) && it.url !in schon }
+                .filter { aehnlich(thema, it.titel) >= 0.15 }
+                .map { VideoTreffer(it.url, it.titel, it.kanal, it.bild, it.dauer, it.datum, it.live, "yt") }
+            if (passend.isEmpty()) leer++ else {
+                leer = 0
+                seiten++
+            }
+            passend.forEach { schon += it.url }
+            neu += passend
         }
-        val schon = e.alle.map { it.url }.toSet()
-        val neu = seite.treffer.filter { !it.shorts && (it.live || it.dauer in 30..4 * 3600) && it.url !in schon }
-            .map { VideoTreffer(it.url, it.titel, it.kanal, it.bild, it.dauer, it.datum, it.live, "yt") }
-        Ergebnis(e.ereignis, e.hintergrund, e.ytFehlt, null, "", e.weitere + neu, seite.weiter).also { zwischen[schluessel] = it }
+        if (leer >= 2) weiter = ""
+        Ergebnis(e.ereignis, e.hintergrund, e.ytFehlt, null, "", e.weitere + neu, weiter, e.anfrage).also { zwischen[schluessel] = it }
     }
 
     /** tagesschau-Suche (frei, direkte Videodateien) – Format kann sich ändern, darum sehr vorsichtig gelesen */
@@ -33375,30 +33416,47 @@ fun VideoBereich(a: ArtikelText) {
                         gefiltert.take(zeigen).forEach { t ->
                             VideoZeile(t, zumEreignis = t.url in ereignisUrls) {
                                 VideoListe.verlassen()
-                                VideoOverlay.oeffnen(ctx, t, gefiltert, "Zum Thema") {
-                                    VideoSuche.mehr(ctx, a)?.also { erg = it }?.alle.orEmpty()
-                                }
+                                VideoOverlay.oeffnen(
+                                    ctx, t, gefiltert, "Zum Thema",
+                                    if (e.weiter.isNotBlank()) ({ VideoSuche.mehr(ctx, a)?.also { erg = it }?.alle.orEmpty() }) else null
+                                )
                             }
                         }
-                        when {
-                            gefiltert.size > zeigen && zeigen < 10 -> TextButton(
-                                onClick = { zeigen = 10 }, modifier = Modifier.fillMaxWidth()
-                            ) { Text("▾ Mehr anzeigen (${minOf(gefiltert.size, 10)})") }
-                            gefiltert.size > zeigen -> TextButton(
-                                onClick = { zeigen += 10 }, modifier = Modifier.fillMaxWidth()
-                            ) { Text("▾ Noch ${minOf(gefiltert.size - zeigen, 10)} anzeigen") }
-                            e.weiter.isNotBlank() -> TextButton(
-                                enabled = !laedtMehr,
-                                onClick = {
-                                    laedtMehr = true
-                                    scope.launch {
-                                        VideoSuche.mehr(ctx, a)?.let { erg = it }
-                                        zeigen += 10
-                                        laedtMehr = false
+                        val alleZeigen = zeigen > 4
+                        if (!alleZeigen && (gefiltert.size > 4 || e.weiter.isNotBlank())) {
+                            TextButton(onClick = { zeigen = Int.MAX_VALUE }, modifier = Modifier.fillMaxWidth()) {
+                                Text("▾ Mehr anzeigen" + if (gefiltert.size > 4) " (${gefiltert.size - 4}+)" else "")
+                            }
+                        }
+                        if (alleZeigen) {
+                            when {
+                                e.weiter.isNotBlank() -> {
+                                    // ♾ Endlos: lädt von selbst, sobald das Ende sichtbar ist
+                                    var sichtbar by remember { mutableStateOf(false) }
+                                    var stillstand by remember(schluessel) { mutableStateOf(false) }
+                                    LaunchedEffect(sichtbar, alle.size, laedtMehr, stillstand) {
+                                        if (sichtbar && !laedtMehr && !stillstand) {
+                                            laedtMehr = true
+                                            val vorher = alle.size
+                                            VideoSuche.mehr(ctx, a)?.let { erg = it }
+                                            if ((erg?.alle?.size ?: 0) == vorher && erg?.weiter?.isNotBlank() == true) stillstand = true
+                                            laedtMehr = false
+                                        }
                                     }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text(if (laedtMehr) "⏳ Lädt …" else "⟳ Weitere Videos laden") }
+                                    Box(
+                                        Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                            .onGloballyPositioned { sichtbar = it.boundsInWindow().height > 0f },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (laedtMehr) CircularProgressIndicator(Modifier.size(24.dp))
+                                        else TextButton(onClick = { stillstand = false; sichtbar = true }) { Text("⟳ Weitere Videos laden") }
+                                    }
+                                }
+                                e.ytFehlt.not() && alle.size > 4 -> Text(
+                                    "Keine weiteren Videos zum Thema", style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(8.dp)
+                                )
+                            }
                         }
                         if (zeigen > 4) {
                             TextButton(onClick = { zeigen = 4 }, modifier = Modifier.fillMaxWidth()) { Text("▴ Weniger") }
@@ -33891,7 +33949,26 @@ object VideoListe {
         Video.auswahl(e.titel, e.bild)
     }
 
+    /** ⏱ „Als Nächstes“: (Video, Restsekunden) – null = kein Countdown */
+    var countdown by mutableStateOf<Pair<VideoEintrag, Int>?>(null)
+        private set
+    private var cdJob: kotlinx.coroutines.Job? = null
+    private val bereich = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
+
+    fun countdownAbbrechen() {
+        cdJob?.cancel()
+        cdJob = null
+        countdown = null
+    }
+
+    fun countdownJetzt(ctx: Context) {
+        val n = countdown?.first ?: return
+        countdownAbbrechen()
+        abspielen(ctx, n.url)
+    }
+
     fun abspielen(ctx: Context, url: String) {
+        countdownAbbrechen()
         laden(ctx)
         val e = liste.firstOrNull { it.url == url } ?: return
         aktuell = url
@@ -33916,12 +33993,28 @@ object VideoListe {
         gesehen = gesehen + seite
         if (Einst.videoAutoWeiter) {
             val i = liste.indexOfFirst { it.url == seite }
-            liste.getOrNull(i + 1)?.let { abspielen(ctx, it.url) }
+            val n = liste.getOrNull(i + 1) ?: return
+            // ⏱ Countdown nur, wenn du das Video siehst (nicht bei Nur Ton, Hintergrund, Bild-im-Bild)
+            if (Einst.videoCountdown && HintergrundTon.vorne && !Sprecher.nurTon && !Video.pip) {
+                val c = ctx.applicationContext
+                cdJob?.cancel()
+                cdJob = bereich.launch {
+                    for (s in Einst.videoCountdownSek.coerceIn(1, 30) downTo 1) {
+                        countdown = n to s
+                        kotlinx.coroutines.delay(1_000)
+                    }
+                    countdown = null
+                    cdJob = null
+                    // Inzwischen beendet oder etwas anderes gestartet? Dann nicht weiter
+                    if (Sprecher.modus == Modus.VIDEO && Sprecher.videoSeite == seite && aktuell == seite) abspielen(c, n.url)
+                }
+            } else abspielen(ctx, n.url)
         }
     }
 
     /** Wird ein Video außerhalb der Playlist gestartet, gehört es nicht mehr dazu */
     fun verlassen() {
+        countdownAbbrechen()
         aktuell = null
     }
 
@@ -34032,6 +34125,25 @@ fun VideoVorschau(bild: String, dauer: Long, modifier: Modifier, live: Boolean =
                     .background(if (live) Color(0xFFD32F2F) else Color.Black.copy(alpha = 0.75f)).padding(horizontal = 4.dp, vertical = 1.dp)
             )
         }
+    }
+}
+
+/** ⏱ Kärtchen „Als Nächstes … in 5 s“ mit ▶ Jetzt und ✕ Abbrechen (im Overlay und im Mini-Player) */
+@Composable
+fun NaechstesKarte(modifier: Modifier = Modifier, klein: Boolean = false) {
+    val (n, s) = VideoListe.countdown ?: return
+    val ctx = LocalContext.current
+    Row(
+        modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xEB101018)).padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (!klein) VideoVorschau(n.bild, n.dauer, Modifier.size(width = 88.dp, height = 50.dp))
+        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+            Text("Als Nächstes · in $s s", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
+            Text(n.titel, color = Color.White, style = MaterialTheme.typography.bodySmall, maxLines = if (klein) 1 else 2, overflow = TextOverflow.Ellipsis)
+        }
+        TextButton(onClick = { VideoListe.countdownJetzt(ctx) }) { Text("▶ Jetzt", color = Color.White) }
+        TextButton(onClick = { VideoListe.countdownAbbrechen() }) { Text("✕", color = Color.White) }
     }
 }
 AISNIP_EOF
@@ -34546,6 +34658,8 @@ object VideoOverlay {
         private set
     private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var aehnlichFuer = ""
+    /** Videos, deren „Ähnliche“ schon geholt wurden (für endloses Nachladen) */
+    private val erweitert = mutableSetOf<String>()
 
     /** Video öffnen – [liste] = Vorschläge darunter (leer = bei YouTube „Ähnliche Videos“) */
     fun oeffnen(
@@ -34558,6 +34672,7 @@ object VideoOverlay {
             listenTitel = titel
             this.mehr = mehr
             mehrDa = mehr != null
+            leer = 0
         } else if (this.liste.none { it.url == t.url }) {
             this.liste = emptyList()
             listenTitel = ""
@@ -34620,12 +34735,36 @@ object VideoOverlay {
             try {
                 val l = VideoModul.aehnlich(ctx, url).filter { !it.shorts }.map { it.alsTreffer() }
                 if (liste.isEmpty() && l.isNotEmpty()) {
-                    liste = l
+                    liste = l.filter { it.url != url }
                     listenTitel = "Ähnliche Videos"
+                    erweitert.clear()
+                    erweitert += url
+                    // Endlos: am Ende die Ähnlichen der gezeigten Videos nachladen
+                    mehr = { aehnlichMehr(ctx) }
+                    mehrDa = true
                 }
             } catch (_: Exception) {
             }
         }
+    }
+
+    private suspend fun aehnlichMehr(ctx: Context): List<VideoTreffer> {
+        val neu = mutableListOf<VideoTreffer>()
+        var versuche = 0
+        val max = if (imWlan(ctx)) 3 else 2
+        while (neu.size < (if (imWlan(ctx)) 30 else 15) && versuche < max) {
+            val quelle = liste.firstOrNull { it.url !in erweitert && istYoutube(it.url) } ?: break
+            erweitert += quelle.url
+            versuche++
+            val l = try {
+                VideoModul.aehnlich(ctx, quelle.url)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val schon = (liste + neu).map { it.url }.toSet() + Sprecher.videoSeite
+            neu += l.filter { !it.shorts && it.url !in schon }.map { it.alsTreffer() }.distinctBy { it.url }
+        }
+        return neu
     }
 
     suspend fun weitereLaden() {
@@ -34637,8 +34776,21 @@ object VideoOverlay {
         }
         val vorher = liste.size
         liste = (liste + neu).distinctBy { it.url }
-        if (liste.size == vorher) mehrDa = false
+        if (liste.size == vorher) {
+            // Zweimal nichts Neues → Ende
+            leer++
+            if (leer >= 2) mehrDa = false
+        } else leer = 0
     }
+
+    private var leer = 0
+}
+
+/** Im WLAN (nicht getaktet)? Dann wird mehr auf einmal nachgeladen */
+fun imWlan(ctx: Context): Boolean = try {
+    !(ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).isActiveNetworkMetered
+} catch (_: Exception) {
+    false
 }
 
 /** 🔆 Bildschirm anlassen, solange [an] (Video mit Bild läuft) */
@@ -34750,6 +34902,8 @@ private fun OverlayInhalt() {
                     VideoOverlay.starten(ctx, VideoOverlay.seite, Video.titel, Video.bild)
                 }
             }
+            // ⏱ Als Nächstes … in 5 s
+            NaechstesKarte(Modifier.align(Alignment.BottomCenter).padding(8.dp).fillMaxWidth())
         }
     }
 
@@ -34973,12 +35127,33 @@ private fun ListenBereich() {
             if (i >= 0) zustand.animateScrollToItem(i)
         }
         var laedt by remember { mutableStateOf(false) }
+        // ♾ Endlos: kurz vor dem Ende von selbst nachladen
+        val amEnde by remember {
+            androidx.compose.runtime.derivedStateOf {
+                val info = zustand.layoutInfo
+                (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 3
+            }
+        }
+        LaunchedEffect(amEnde, liste.size, VideoOverlay.mehrDa, laedt) {
+            if (amEnde && VideoOverlay.mehrDa && !laedt) {
+                laedt = true
+                VideoOverlay.weitereLaden()
+                laedt = false
+            }
+        }
         LazyColumn(state = zustand, modifier = Modifier.fillMaxSize()) {
             items(liste, key = { it.url }) { t ->
                 OverlayZeile(t, zeile, t.url == jetzt) {
                     VideoListe.verlassen()
                     VideoOverlay.oeffnen(ctx, t)
                 }
+            }
+            if (!VideoOverlay.mehrDa && liste.size > 5) item(key = "ende") {
+                Text(
+                    if (VideoOverlay.listenTitel == "Ähnliche Videos") "Keine weiteren ähnlichen Videos" else "Keine weiteren Videos zum Thema",
+                    color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.fillMaxWidth().padding(16.dp)
+                )
             }
             if (VideoOverlay.mehrDa) item(key = "mehr") {
                 Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
@@ -35058,8 +35233,12 @@ object HintergrundTon {
     private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var job: Job? = null
     private var umgeschaltet = false
+    /** App sichtbar? (für den ⏱ Countdown) */
+    var vorne = true
+        private set
 
     fun weg(ctx: Context) {
+        vorne = false
         if (!Einst.videoHgTon || Video.pip) return
         val c = ctx.applicationContext
         job?.cancel()
@@ -35073,6 +35252,7 @@ object HintergrundTon {
     }
 
     fun da(ctx: Context) {
+        vorne = true
         job?.cancel()
         if (umgeschaltet) {
             umgeschaltet = false
@@ -35595,6 +35775,7 @@ fun MiniPlayer(modifier: Modifier, oeffnen: () -> Unit) {
         modifier = modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
         Column {
+            NaechstesKarte(Modifier.fillMaxWidth().padding(6.dp), klein = true)
             val dauer = Sprecher.dauerMs
             if (dauer > 0) {
                 Box(Modifier.fillMaxWidth().height(2.dp).background(Color.White.copy(alpha = 0.2f))) {
