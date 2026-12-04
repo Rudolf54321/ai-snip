@@ -33,7 +33,8 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - 🎬 **Videos in der Karte:** ganzer Titel (bis 3 Zeilen), darunter „📺＋ Playlist“ und „▶ Als Nächstes“. Erst 4 Videos, „▾ Mehr anzeigen“ bis 10, dann „⟳ Weitere Videos laden“. Filter: Alle · 🆕 Aktuell · 🎯 Zum Ereignis · Hintergrund · Kurz.
 - 🔆 **Bildschirm bleibt an**, solange ein Video mit Bild läuft.
 - 🎧 **Im Hintergrund:** Beim ersten Video fragt AI Snip einmal, was beim Verlassen passieren soll – Bild-im-Bild oder im Hintergrund weiterhören. In der Statusleiste mit ⏮ Video · ⏪ · ⏯ · ⏩ · ⏭ Video, wenn die Playlist läuft. Minimiert schaltet YouTube nach 30 s auf „Nur Ton“ (spart Daten), zurück in der App kommt das Bild wieder.
-- 🧩 **Video-Modul 1.1** nötig für „Weitere laden“ und „Ähnliche Videos“ – AI Snip zeigt das Update unter 🎬 Video-Player an.
+- 🗣 **Microsoft-Stimmen gehen wieder:** Microsoft hat im Oktober 2026 den Zugang geändert (daher Fehler E201/403). Das neue Zugangsmerkmal rechnet jetzt das kostenlose Video-Modul (ab 1.2) – ohne Modul zeigen Einstellungen und Einrichtung einen Hinweis mit Installieren-Knopf.
+- 🧩 **Video-Modul 1.2** nötig für „Weitere laden“ und „Ähnliche Videos“ – AI Snip zeigt das Update unter 🎬 Video-Player an.
 
 ## Neu in AI Snip 3.28.3 – Aufgeräumte Filter & neue Stimmen
 
@@ -4387,7 +4388,7 @@ private fun SchrittStimme() {
     Karte {
         Text(
             when (a) {
-                "edge" -> "⭐ Empfehlung: sehr natürliche Stimmen, kostenlos und ohne Schlüssel. Fällt der Dienst aus, übernimmt automatisch die nächste Stimme."
+                "edge" -> "⭐ Empfehlung: sehr natürliche Stimmen, kostenlos und ohne Schlüssel (braucht das kostenlose Video-Modul). Fällt der Dienst aus, übernimmt automatisch die nächste Stimme."
                 "gemini" -> "Kostenlos über deinen Gemini-Schlüssel – das tägliche Sprach-Limit ist aber klein."
                 "azure" -> "Offizieller Microsoft-Weg mit eigenem Schlüssel (0,5 Mio. Zeichen im Monat frei). Der Lotse unten holt ihn mit dir."
                 "openai" -> "Kostet etwa 1,5 Cent pro Minute (eigener OpenAI-Schlüssel)."
@@ -4395,6 +4396,7 @@ private fun SchrittStimme() {
             },
             style = MaterialTheme.typography.bodySmall
         )
+        if (a == "edge") EdgeModulHinweis()
         if (a.isNotEmpty()) {
             Text("Stimme", style = MaterialTheme.typography.labelLarge)
             Chips(KiStimme.stimmen(a).map { (k, b) -> k to if (a == "edge" || a == "azure") b else "$k · $b" }, KiStimme.stimme()) {
@@ -11841,12 +11843,17 @@ object KiStimme {
     @Volatile
     private var uhrVersatz = 0L
 
-    /** Zugangsmerkmal wie im Edge-Browser: SHA-256 aus Windows-Zeit (auf 5 Min. gerundet) und Token */
-    private fun gec(): String {
-        val sek = (System.currentTimeMillis() + uhrVersatz) / 1000 + 11_644_473_600L
-        val ticks = (sek - sek % 300) * 10_000_000L
-        return MessageDigest.getInstance("SHA-256").digest("$ticks$EDGE_TOKEN".toByteArray()).joinToString("") { "%02X".format(it) }
-    }
+    /**
+     * Zugangsmerkmal wie im Edge-Browser. Seit Oktober 2026 nur noch „v2“ – das rechnet das Video-Modul (ab 1.2),
+     * weil der Rechenweg aus einem LGPL-Projekt stammt und so sauber getrennt bleibt.
+     */
+    private fun gec(): Pair<String, String> =
+        VideoModul.edgeMerkmal(App.ctx, (System.currentTimeMillis() + uhrVersatz) / 1000.0)
+            ?: throw AiFehler(
+                "E759",
+                if (VideoModul.da(App.ctx)) "Kostenlose Microsoft-Stimmen: bitte das Video-Modul auf 1.2 aktualisieren (Einstellungen → 🎬 Video-Player)"
+                else "Kostenlose Microsoft-Stimmen brauchen seit Oktober 2026 das kostenlose Video-Modul (Einstellungen → 🎬 Video-Player)"
+            )
 
     /** Kostenlose Microsoft-Stimme über die „Vorlesen“-Schnittstelle des Edge-Browsers (inoffiziell, ohne Schlüssel) */
     private fun edge(text: String): ByteArray = try {
@@ -11861,13 +11868,16 @@ object KiStimme {
     private fun edgeEinmal(text: String): ByteArray {
         val id = java.util.UUID.randomUUID().toString().replace("-", "")
         val major = EDGE_VERSION.substringBefore('.')
+        val (merkmal, version) = gec()
         val url = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=$EDGE_TOKEN" +
-            "&ConnectionId=$id&Sec-MS-GEC=${gec()}&Sec-MS-GEC-Version=1-$EDGE_VERSION"
+            "&ConnectionId=$id&Sec-MS-GEC=$merkmal&Sec-MS-GEC-Version=${version.ifBlank { "2-$EDGE_VERSION" }}"
+        val muid = java.util.UUID.randomUUID().toString().replace("-", "").uppercase()
         val anfrage = okhttp3.Request.Builder().url(url)
             .header("Pragma", "no-cache").header("Cache-Control", "no-cache")
             .header("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold")
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Safari/537.36 Edg/$major.0.0.0")
             .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Cookie", "muid=$muid;")
             .build()
         val ton = java.io.ByteArrayOutputStream()
         var uhrNeu = false
@@ -11935,7 +11945,7 @@ object KiStimme {
         if (ton.size() < 1000) {
             if (code == 403 && uhrNeu) throw EdgeUhr()
             throw when {
-                code == 403 -> AiFehler("E201", "Microsoft hat die kostenlose Stimme abgelehnt (HTTP 403) – vermutlich neue Edge-Version nötig")
+                code == 403 -> AiFehler("E201", "Microsoft hat die kostenlose Stimme abgelehnt (HTTP 403) – Zugang wohl erneut geändert, bitte Video-Modul aktualisieren oder melden")
                 code == 429 -> AiFehler("E202", "Microsoft-Stimme: zu viele Anfragen")
                 fehler is IOException -> AiFehler("E300", "Keine Verbindung zur Microsoft-Stimme (${fehler?.javaClass?.simpleName})")
                 else -> AiFehler("E486", "Microsoft-Stimme lieferte keinen Ton" + (if (code > 0) " (HTTP $code)" else ""))
@@ -24286,6 +24296,7 @@ fun KiStimmeKarte() {
             // Lotse bleibt sichtbar, auch wenn der Schlüssel gerade eingetippt wird
             val lotse = remember(a) { a == "azure" || !KiStimme.bereit(a) }
             if (lotse) StimmenSchluessel(a)
+            if (a == "edge") EdgeModulHinweis()
             Text(
                 when (a) {
                     "edge" -> "Kostenlos, ohne Schlüssel – die natürlichen Stimmen aus dem Edge-Browser. Inoffizieller Zugang: Sperrt Microsoft ihn, " +
@@ -25058,6 +25069,7 @@ val FEHLERCODES = listOf(
     "E755" to "Video-Modul: Download fehlgeschlagen",
     "E756" to "YouTube: Abspiel-Anleitung (DASH) unlesbar",
     "E757" to "Videos zum Thema: Suche fehlgeschlagen",
+    "E759" to "Microsoft-Stimme: Video-Modul fehlt oder ist zu alt (ab 1.2 nötig)",
     "E758" to "Video: keine Untertitel für „Worum geht's?“",
     "E495" to "Sichern / Wiederherstellen fehlgeschlagen",
     "E496" to "Wöchentliche Sicherung in Downloads fehlgeschlagen",
@@ -33064,6 +33076,35 @@ private fun ZeilenKnopf(text: String, an: Boolean, tun: () -> Unit) {
     )
 }
 
+/** 🗣 Microsoft-Stimmen (Edge) brauchen das Video-Modul ab 1.2 – sonst Hinweis mit Knopf */
+@Composable
+fun EdgeModulHinweis() {
+    val ctx = LocalContext.current
+    var stand by remember { mutableStateOf(VideoModul.version(ctx)) }
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycle) {
+        val b = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) stand = VideoModul.version(ctx)
+        }
+        lifecycle.lifecycle.addObserver(b)
+        onDispose { lifecycle.lifecycle.removeObserver(b) }
+    }
+    val v = stand
+    val ok = v != null && (v.split('.').mapNotNull { it.toIntOrNull() }.let { (it.getOrElse(0) { 0 } * 100 + it.getOrElse(1) { 0 }) >= 102 })
+    if (ok) return
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.tertiaryContainer).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            if (v == null) "🧩 Für die kostenlosen Microsoft-Stimmen brauchst du das kostenlose Video-Modul (Microsoft hat im Oktober 2026 den Zugang geändert)."
+            else "🧩 Video-Modul $v ist zu alt – für die Microsoft-Stimmen bitte auf 1.2 aktualisieren.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer
+        )
+        ModulInstallKnopf()
+    }
+}
+
 /** YouTube-Treffer brauchen das Modul */
 @Composable
 fun ModulHinweis() {
@@ -33643,6 +33684,18 @@ object VideoModul {
     private val TUER = Uri.parse("content://$PAKET")
     /** Diese Schnittstellen-Version versteht AI Snip */
     const val API = 1
+
+    /**
+     * 🗣 Zugangsmerkmal (Sec-MS-GEC v2) für die kostenlosen Microsoft-Stimmen – rechnet das Modul ab 1.2.
+     * null = Modul fehlt oder ist zu alt.
+     */
+    fun edgeMerkmal(ctx: Context, unixSek: Double): Pair<String, String>? = try {
+        val b = ctx.contentResolver.call(TUER, "edge", unixSek.toString(), null)
+        val o = JSONObject(b?.getString("json") ?: "{}")
+        if (o.optBoolean("ok") && o.optString("gec").contains('-')) o.optString("gec") to o.optString("version") else null
+    } catch (_: Exception) {
+        null
+    }
 
     /** Zuletzt bekannter Stand (für Statusanzeigen) */
     var stand by mutableStateOf<JSONObject?>(null)
