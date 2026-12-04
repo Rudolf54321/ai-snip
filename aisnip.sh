@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.29 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.30 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,15 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.30 – Der Reiter „Videos“
+
+- 📺 **Neuer Reiter „Videos“** unten (statt Verlauf): Feed · Abos · Playlists – und 🔎 Suche, sobald du oben etwas suchst. Der **Verlauf** wohnt jetzt als Chip 🕘 in „Gemerkt“.
+- 📺 **Feed deiner Abos** – ohne YouTube-Konto, nach Heute · Gestern · Diese Woche sortiert, mit Filtern (Ungesehen, deine Gruppen) und „✓ gesehen“. → wischen = ausblenden, ← wischen = in die Wiedergabe.
+- 📥 **Abos importieren** aus YouTube (Google Takeout), NewPipe oder PipePipe – oder direkt im Video „＋ Abonnieren“. Kanäle in Gruppen sortieren, 🔔 pro Kanal für neue Videos als Benachrichtigung.
+- 🎞 **Playlists:** „🕒 Später ansehen“ und beliebig viele eigene Listen. 🕒 an jedem Video, lange drücken = „In Playlist …“.
+- 🔎 **YouTube-Suche** mit Vorschlägen beim Tippen, Filtern (Diese Woche · Kurz · Lang · Live) und endlosem Weiterladen.
+- 👤 **Kanalseiten:** im Video „Kanal ansehen ›“ – mit Abonnieren, 🔔 und allen Videos.
+
 ## Neu in AI Snip 3.29 – Video-Overlay & „Worum geht's?“
 
 - ▶ **Video-Overlay:** Videos öffnen jetzt über der Seite – der Hintergrund wird unlesbar weichgezeichnet. Das Video sitzt ganz oben in voller Breite, darunter Titel und Knöpfe (📺＋ · 🎧 Nur Ton · 📝 Worum geht's? · ↗ Teilen) und bis ganz unten die Vorschläge mit großen Bildern – 5 auf einen Blick, ganz unten „⟳ Weitere Videos laden“. Ohne Liste zeigt YouTube „Ähnliche Videos“. Nach unten wischen = Mini-Player, gedreht = ganzer Bildschirm.
@@ -444,7 +453,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.29
+3.30
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -3596,6 +3605,8 @@ class App : Application() {
         Sicherung.planen(this)
         Briefing.planen(this)
         UpdateWorker.planen(this)
+        // 🔔 Neue Videos von Abos mit Glocke
+        if (getSharedPreferences("abos", MODE_PRIVATE).getString("liste", "").orEmpty().contains("\"glocke\":true")) AboWorker.planen(this)
     }
 }
 AISNIP_EOF
@@ -12579,6 +12590,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.draw.blur
+import androidx.compose.material.icons.filled.PlayArrow
 
 class MainActivity : FragmentActivity() {
 
@@ -12597,6 +12609,7 @@ class MainActivity : FragmentActivity() {
         Start.artikel = intent?.getStringExtra("artikel")
         Start.seite = intent?.getStringExtra("seite")
         Start.vorlesen = intent?.getBooleanExtra("vorlesen", false) == true
+        videoAnnehmen(intent)
         scanAnnehmen(intent)
         hoerlisteAnnehmen(intent)
         setContent {
@@ -12627,6 +12640,7 @@ class MainActivity : FragmentActivity() {
         intent.getStringExtra("artikel")?.let { Start.artikel = it }
         // Antippen der Video-Benachrichtigung: Overlay an der laufenden Stelle
         if (intent.getBooleanExtra("video", false)) VideoOverlay.zeigen()
+        videoAnnehmen(intent)
         intent.getStringExtra("seite")?.let {
             Start.vorlesen = intent.getBooleanExtra("vorlesen", false)
             Start.seite = it
@@ -12670,6 +12684,14 @@ class MainActivity : FragmentActivity() {
                 DevLog.log("E488", "Bild-in-Bild nicht möglich", e)
             }
         }
+    }
+
+    /** 🔔 Neues Video eines Abos angetippt → gleich im Overlay öffnen */
+    private fun videoAnnehmen(i: Intent?) {
+        val url = i?.getStringExtra("videoUrl") ?: return
+        i.removeExtra("videoUrl")
+        Video.auswahl(i.getStringExtra("videoTitel").orEmpty(), i.getStringExtra("videoBild").orEmpty())
+        VideoOverlay.oeffnenUrl(this, url)
     }
 
     override fun onStart() {
@@ -12815,6 +12837,18 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
     }
     Navi.zeigeArtikel = zeigeArtikel
     Navi.oeffne = oeffne
+    Navi.tab = { t ->
+        seite = "tabs"
+        stapel = emptyList()
+        tab = t
+    }
+    // 3.30: „Verlauf“ ist jetzt ein Chip in „Gemerkt“
+    LaunchedEffect(tab) {
+        if (tab == "verlauf") {
+            GemerktWahl.reiter = "verlauf"
+            tab = "gemerkt"
+        }
+    }
     val oeffneVideo: () -> Unit = { VideoOverlay.zeigen() }
     LaunchedEffect(Unit) { UpdateStand.pruefen() }
     // Aus einer Benachrichtigung (Stichwort-Alarm / Eilmeldung): direkt zum Artikel mit Zusammenfassung
@@ -12868,6 +12902,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
     val newsState = rememberLazyGridState()
     val gemerktState = rememberLazyListState()
     val verlaufState = rememberLazyListState()
+    val videosState = rememberLazyListState()
     val scansState = rememberLazyListState()
     val scrolls = remember { mutableMapOf<String, ScrollState>() }
     fun sc(k: String): ScrollState = scrolls.getOrPut(k) { ScrollState(0) }
@@ -12907,7 +12942,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                     Triple("news", "News", Icons.AutoMirrored.Filled.List),
                     Triple("scans", "Scans", KameraSymbol),
                     Triple("gemerkt", "Gemerkt", Icons.Default.Star),
-                    Triple("verlauf", "Verlauf", Icons.Default.DateRange)
+                    Triple("videos", "Videos", Icons.Default.PlayArrow)
                 )
                 // Zähler ungelesener Chat-Nachrichten für das Symbol „Chats“
                 val appCtx = LocalContext.current
@@ -12919,7 +12954,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                             when (k) {
                                 "news" -> newsState.animateScrollToItem(0)
                                 "gemerkt" -> gemerktState.animateScrollToItem(0)
-                                "verlauf" -> verlaufState.animateScrollToItem(0)
+                                "videos" -> videosState.animateScrollToItem(0)
                                 "scans" -> scansState.animateScrollToItem(0)
                                 else -> chatsState.animateScrollToItem(0)
                             }
@@ -12932,8 +12967,9 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                     Box(Modifier.fillMaxSize()) {
                         when (tab) {
                             "news" -> NewsScreen(oeffne, zeigeArtikel, newsState)
-                            "gemerkt" -> GemerktScreen(oeffne, zeigeArtikel, gemerktState)
-                            "verlauf" -> VerlaufScreen(oeffne, verlaufState, zeigeArtikel)
+                            "gemerkt" -> if (GemerktWahl.reiter == "verlauf") VerlaufScreen(oeffne, verlaufState, zeigeArtikel, imGemerkt = true)
+                            else GemerktScreen(oeffne, zeigeArtikel, gemerktState)
+                            "videos" -> VideosScreen(oeffne, videosState)
                             "scans" -> ScansScreen(oeffne, zeigeScan, scansState, zeigeSammlung)
                             else -> StartScreen(schnell, schnellErledigt, oeffne, chatsState)
                         }
@@ -12941,8 +12977,8 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                         val rand = Modifier.align(Alignment.CenterEnd)
                         when (tab) {
                             "news" -> SprungKnoepfe(newsState, rand, neu = FeedNeu.ungesehen.size, onNeu = { FeedNeu.nachOben?.invoke() })
-                            "gemerkt" -> SprungKnoepfe(gemerktState, rand)
-                            "verlauf" -> SprungKnoepfe(verlaufState, rand)
+                            "gemerkt" -> SprungKnoepfe(if (GemerktWahl.reiter == "verlauf") verlaufState else gemerktState, rand)
+                            "videos" -> SprungKnoepfe(videosState, rand)
                             "scans" -> SprungKnoepfe(scansState, rand)
                             else -> SprungKnoepfe(chatsState, rand, neuUnten = ChatNeu.unten, onNeuUnten = { ChatNeu.runter?.invoke() })
                         }
@@ -25105,6 +25141,8 @@ val FEHLERCODES = listOf(
     "E756" to "YouTube: Abspiel-Anleitung (DASH) unlesbar",
     "E757" to "Videos zum Thema: Suche fehlgeschlagen",
     "E759" to "Microsoft-Stimme: Video-Modul fehlt oder ist zu alt (ab 1.2 nötig)",
+    "E760" to "Video-Feed: Kanal-Feed nicht ladbar",
+    "E761" to "Abo-Import: Datei nicht lesbar oder ohne Kanäle",
     "E758" to "Video: keine Untertitel für „Worum geht's?“",
     "E495" to "Sichern / Wiederherstellen fehlgeschlagen",
     "E496" to "Wöchentliche Sicherung in Downloads fehlgeschlagen",
@@ -25969,6 +26007,11 @@ val HILFE = listOf(
         "🎬 Videos zum Thema: in jeder Karte über dem Originaltext aufklappen – tagesschau und YouTube, „Zum Ereignis“ und „Hintergrund“. Antippen = ansehen, 📺＋ = in die Playlist (lange drücken = als Nächstes), „📺＋ Alle“ nimmt alle zum Ereignis.",
         "🧩 Video-Modul „AI Snip Video“: kleine Zusatz-App mit offenem Quellcode, holt YouTube-Videos ohne Werbung. Installieren: Einstellungen → 🎬 Video-Player → „⬇ Video-Modul installieren“. Sperrt YouTube („kein Bot“), versucht das Modul es über Mobilfunk, dann mit Konto (am besten ein Zweitkonto) – „🔑 Kurz anmelden“ / „🤖 Captcha lösen“ erscheinen dann am Video.",
         "⏭ SponsorBlock: überspringt Sponsor, Eigenwerbung, Abo-Bitten (einstellbar unter 🎬 Video-Player). Nach dem Sprung kurz „↶“ = doch ansehen. „ohne Sponsor 8:40“ zeigt vorher die echte Länge.",
+        "📺 Reiter „Videos“ (unten): Feed · Abos · Playlists – und 🔎 Suche, sobald du oben etwas suchst. Der Verlauf ist jetzt ein Chip in „Gemerkt“.",
+        "📺 Feed: neue Videos deiner Abos, nach Tagen sortiert, ganz ohne YouTube-Konto. Filter: Alle · Ungesehen · deine Gruppen. → wischen = ausblenden, ← wischen = in die Wiedergabe, lange drücken = in eine Playlist.",
+        "📥 Abos importieren: aus YouTube (takeout.google.com → nur „YouTube und YouTube Music“ → Abos.csv oder das .zip), NewPipe oder PipePipe (Abos exportieren als .json oder Datenbank-Sicherung .zip). Oder im Video auf „＋ Abonnieren“ tippen bzw. „＋ Kanal“ mit @name.",
+        "🔔 Pro Kanal: Glocke an = neue Videos kommen als Benachrichtigung (stündlich geprüft). ⋮ = Gruppe (z. B. Nachrichten, Doku), auf YouTube öffnen, Abo entfernen.",
+        "🎞 Playlists: „🕒 Später ansehen“ und eigene Listen. ▶ spielt sie der Reihe nach in der 📺 Wiedergabe ab. 🕒 an jedem Video merkt es für später.",
         "▶ Video-Overlay: Videos öffnen über der aktuellen Seite – Hintergrund weichgezeichnet, Video ganz oben, darunter 📺 Playlist (aufklappbar, zu: „Als Nächstes“ mit ⏭) und die Vorschläge (5 auf einen Blick, ganz unten „⟳ Weitere Videos laden“). Nach unten wischen = Mini-Player, drehen = ganzer Bildschirm. Der Bildschirm bleibt an, solange ein Video mit Bild läuft.",
         "♾ Videos endlos: Im Overlay und nach „▾ Mehr anzeigen“ in der Karte lädt AI Snip am Ende von selbst weitere Videos – solange sie zum Thema passen (im WLAN mehr auf einmal). „Ähnliche Videos“ wachsen mit den Ähnlichen der gezeigten Videos weiter.",
         "⏱ Playlist-Countdown: Vor dem nächsten Video zeigt AI Snip kurz „Als Nächstes … in 5 s“ mit ▶ Jetzt und ✕ Abbrechen. Automatische Wiedergabe, Countdown und Dauer (3/5/10 s) schaltest du unter 🎬 Video-Player.",
@@ -27278,7 +27321,7 @@ fun GemerktScreen(
     val liste = remember(rev) { db.merkliste() }
     val pakete = remember(rev) { db.pakete() }
     val offenePakete = remember { mutableStateMapOf<Long, Boolean>() }
-    var reiter by remember { mutableStateOf("gemerkt") }
+    val reiter = GemerktWahl.reiter
 
     TabGeruest(
         titel = "Gemerkt", oeffneEinst = { oeffne("einstellungen") }, leisteZeigen = ganzOben(listState),
@@ -27290,14 +27333,8 @@ fun GemerktScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp + LocalLeisteFrei.current, bottom = untenFrei()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // ♡ Gemerkt | 🎧 Hörliste
-            item(key = "reiter") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = reiter == "gemerkt", onClick = { reiter = "gemerkt" }, label = { Text("♡ Gemerkt (${liste.size})") })
-                    FilterChip(selected = reiter == "hoer", onClick = { reiter = "hoer" }, label = { Text("🎧 Hörliste (${Hoerliste.liste.size})") })
-                    FilterChip(selected = reiter == "video", onClick = { reiter = "video" }, label = { Text("📺 Videos (${VideoListe.liste.size})") })
-                }
-            }
+            // ♡ Gemerkt | 🎧 Hörliste | 📺 Wiedergabe | 🕘 Verlauf
+            item(key = "reiter") { GemerktChips(liste.size) }
             if (reiter == "video") {
                 item(key = "videoliste") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -27396,7 +27433,11 @@ fun GemerktScreen(
 // ======================= Verlauf =======================
 
 @Composable
-fun VerlaufScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberLazyListState(), zeigeArtikel: (String) -> Unit = {}) {
+fun VerlaufScreen(
+    oeffne: (String) -> Unit, listState: LazyListState = rememberLazyListState(), zeigeArtikel: (String) -> Unit = {},
+    /** 3.30: Verlauf wohnt als Chip in „Gemerkt“ */
+    imGemerkt: Boolean = false
+) {
     ParallaxMelden(listState)
     val ctx = LocalContext.current
     val rev = Live.rev
@@ -27440,7 +27481,7 @@ fun VerlaufScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberL
     }
 
     TabGeruest(
-        titel = "Verlauf",
+        titel = if (imGemerkt) "Gemerkt" else "Verlauf",
         leisteZeigen = ganzOben(listState),
         oeffneEinst = { oeffne("einstellungen") },
         hinweis = hinweis,
@@ -27457,6 +27498,7 @@ fun VerlaufScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberL
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp + LocalLeisteFrei.current, bottom = untenFrei()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (imGemerkt) item(key = "reiter") { GemerktChips() }
             if (alle.isEmpty()) item(key = "leer") {
                 LeerHinweis("Noch kein Verlauf", "Hier erscheinen deine letzten Artikel-Zusammenfassungen und Überblicke.")
             }
@@ -33153,6 +33195,8 @@ import androidx.compose.foundation.layout.heightIn
 object Navi {
     var zeigeArtikel: (String) -> Unit = {}
     var oeffne: (String) -> Unit = {}
+    /** Reiter wechseln (z. B. „videos“ aus dem Overlay) */
+    var tab: (String) -> Unit = {}
 }
 
 /** Ein gefundenes Video ([dauer] in Sekunden, [quelle] „yt“ oder „ts“ = tagesschau) */
@@ -33468,6 +33512,7 @@ fun VideoBereich(a: ArtikelText) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 /** Eine Video-Zeile: Vorschau mit Dauer · ganzer Titel (bis 3 Zeilen) · Kanal · Alter · darunter die Aktionen */
 @Composable
 fun VideoZeile(t: VideoTreffer, zumEreignis: Boolean = false, tippen: () -> Unit = { videoOeffnen(t) }) {
@@ -33480,8 +33525,13 @@ fun VideoZeile(t: VideoTreffer, zumEreignis: Boolean = false, tippen: () -> Unit
     }
     val drin = VideoListe.enthaelt(t.url)
     val neu = t.datum > 0 && System.currentTimeMillis() - t.datum < 3 * 86_400_000L
+    var wahl by remember(t.url) { mutableStateOf(false) }
+    if (wahl) PlaylistWahlDialog(t.eintrag()) { wahl = false }
+    Playlists.laden(ctx)
+    val spaeter = Playlists.enthaelt(Playlists.SPAETER, t.url)
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { tippen() }.padding(vertical = 4.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).combinedClickable(onClick = { tippen() }, onLongClick = { wahl = true })
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.Top
     ) {
         VideoVorschau(t.bild, t.dauer, Modifier.size(width = 120.dp, height = 68.dp), t.live)
@@ -33503,6 +33553,9 @@ fun VideoZeile(t: VideoTreffer, zumEreignis: Boolean = false, tippen: () -> Unit
                 }
                 ZeilenKnopf("▶ Als Nächstes", false) {
                     VideoListe.dazu(ctx, VideoEintrag(t.url, t.titel, t.kanal, t.bild, t.dauer), alsNaechstes = true)
+                }
+                ZeilenKnopf(if (spaeter) "✓ 🕒" else "🕒", spaeter) {
+                    Playlists.umschalten(ctx, Playlists.SPAETER, t.eintrag())
                 }
                 val s = sb
                 if (s != null && s > 0 && t.dauer > 0) {
@@ -33914,6 +33967,13 @@ object VideoListe {
 
     fun enthaelt(url: String) = liste.any { it.url == url }
 
+    /** Ganze Playlist übernehmen (aus „Playlists“ abspielen) */
+    fun uebernehmen(ctx: Context, l: List<VideoEintrag>) {
+        laden(ctx)
+        countdownAbbrechen()
+        speichern(l.distinctBy { it.url })
+    }
+
     fun dazu(ctx: Context, e: VideoEintrag, alsNaechstes: Boolean = false) {
         laden(ctx)
         val ohne = liste.filter { it.url != e.url }
@@ -34303,6 +34363,14 @@ object VideoModul {
         if (merkmal.isBlank()) return@withContext Seite(emptyList(), "")
         val o = rufe(ctx, "weiter", merkmal)
         Seite(treffer(o), o.optString("weiter"))
+    }
+
+    /** Kanal: Name, Bild, Abonnenten und neueste Videos (Modul ab 1.1) */
+    class KanalInfo(val id: String, val name: String, val bild: String, val abonnenten: Long, val treffer: List<Treffer>, val weiter: String)
+
+    suspend fun kanal(ctx: Context, url: String): KanalInfo = withContext(Dispatchers.IO) {
+        val o = rufe(ctx, "kanal", url)
+        KanalInfo(o.optString("id"), o.optString("name"), o.optString("bild"), o.optLong("abonnenten", -1), treffer(o), o.optString("weiter"))
     }
 
     /** Ähnliche Videos (Modul ab 1.1) */
@@ -34993,6 +35061,32 @@ private fun InfoZeile() {
                 Sprecher.ausklingen(ctx)
             }
         }
+        // ＋ Abonnieren / Kanal ansehen
+        val kanalId = kanalIdAus(yt?.optString("kanalUrl").orEmpty())
+        if (kanalId != null) {
+            Abos.laden(ctx)
+            val hat = Abos.hat(kanalId)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                Text(
+                    if (hat) "✓ Abonniert" else "＋ Abonnieren", color = Color.White, style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .background(if (hat) Color.White.copy(alpha = 0.12f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
+                        .clickable {
+                            if (hat) Abos.entfernen(kanalId)
+                            else if (Abos.dazu(ctx, kanalId, kanal, "")) Toast.makeText(ctx, "✅ $kanal abonniert – neue Videos im 📺 Feed", Toast.LENGTH_SHORT).show()
+                        }.padding(horizontal = 12.dp, vertical = 5.dp)
+                )
+                Text(
+                    "Kanal ansehen ›", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                        VideosWahl.kanal = kanalId to kanal
+                        VideoOverlay.minimieren()
+                        Navi.tab("videos")
+                    }.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
         if (ganz && yt != null) {
             Text(
                 "📝 = Worum geht's? (KI-Zusammenfassung aus den Untertiteln, mit Fragen-Chat) · 🎧 = Nur Ton · 📺＋ = Playlist",
@@ -35210,6 +35304,10 @@ private fun OverlayZeile(t: VideoTreffer, hoehe: androidx.compose.ui.unit.Dp, la
                     menue = false
                     VideoListe.dazu(ctx, VideoEintrag(t.url, t.titel, t.kanal, t.bild, t.dauer))
                 })
+                androidx.compose.material3.DropdownMenuItem(text = { Text("🕒 Später ansehen") }, onClick = {
+                    menue = false
+                    Playlists.dazu(ctx, Playlists.SPAETER, t.eintrag())
+                })
                 androidx.compose.material3.DropdownMenuItem(text = { Text("↗ Teilen") }, onClick = {
                     menue = false
                     teilen(ctx, t.titel + "\n" + t.url)
@@ -35320,6 +35418,23 @@ object VideoText {
 object VideoVerlauf {
     private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences("videoverlauf", Context.MODE_PRIVATE)
 
+    /** Video-IDs schon gesehener Videos (für „✓ gesehen“ im Feed) */
+    var rev by mutableStateOf(0)
+        private set
+    private var ids: Set<String>? = null
+
+    fun gesehenIds(): Set<String> {
+        ids?.let { return it }
+        val s = try {
+            val a = org.json.JSONArray(sp(App.ctx).getString("liste", "[]"))
+            (0 until a.length()).mapNotNull { SponsorBlock.id(a.getJSONObject(it).optString("url")) }.toSet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+        ids = s
+        return s
+    }
+
     fun merken(ctx: Context, url: String, titel: String, j: JSONObject?, bild: String) {
         try {
             val a = JSONArray(sp(ctx).getString("liste", "[]"))
@@ -35335,8 +35450,1392 @@ object VideoVerlauf {
                 if (x.optString("url") != url) neu.put(x)
             }
             sp(ctx).edit().putString("liste", neu.toString()).apply()
+            ids = null
+            rev++
         } catch (_: Exception) {
         }
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/VideoReiter.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/VideoReiter.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+// =====================================================================
+// 📺 Reiter „Videos“: Feed · Abos · Playlists · Suche
+// =====================================================================
+
+/** Ein abonnierter Kanal ([zuletzt] = neuestes schon gemeldetes Video, für 🔔) */
+data class Abo(
+    val id: String, val name: String, val bild: String = "", val gruppe: String = "",
+    val glocke: Boolean = false, val zuletzt: Long = 0L
+)
+
+/** Kanal-ID „UC…“ aus einer Adresse */
+fun kanalIdAus(text: String): String? = Regex("UC[0-9A-Za-z_-]{22}").find(text)?.value
+
+fun kanalUrl(id: String) = "https://www.youtube.com/channel/$id"
+
+/** Welcher Unterreiter, Suchbegriff, offener Kanal – bleibt beim Reiterwechsel erhalten */
+object VideosWahl {
+    var reiter by mutableStateOf("feed")
+    var suche by mutableStateOf("")
+    var kanal by mutableStateOf<Pair<String, String>?>(null)
+    var feedFilter by mutableStateOf("alle")
+}
+
+/** Gemerkt-Chips: ♡ Gemerkt | 🎧 Hörliste | 📺 Videos | 🕘 Verlauf */
+object GemerktWahl {
+    var reiter by mutableStateOf("gemerkt")
+}
+
+// ---------------------------------------------------------------- Abos
+object Abos {
+    var liste by mutableStateOf<List<Abo>>(emptyList())
+        private set
+    private var geladen = false
+    private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences("abos", Context.MODE_PRIVATE)
+
+    fun laden(ctx: Context) {
+        if (geladen) return
+        geladen = true
+        liste = try {
+            val a = JSONArray(sp(ctx).getString("liste", "[]"))
+            (0 until a.length()).map { a.getJSONObject(it) }.map {
+                Abo(
+                    it.optString("id"), it.optString("name"), it.optString("bild"), it.optString("gruppe"),
+                    it.optBoolean("glocke"), it.optLong("zuletzt")
+                )
+            }.filter { it.id.isNotBlank() }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun speichern(neu: List<Abo>) {
+        liste = neu.sortedBy { it.name.lowercase() }
+        val a = JSONArray()
+        liste.forEach {
+            a.put(
+                JSONObject().put("id", it.id).put("name", it.name).put("bild", it.bild).put("gruppe", it.gruppe)
+                    .put("glocke", it.glocke).put("zuletzt", it.zuletzt)
+            )
+        }
+        sp(App.ctx).edit().putString("liste", a.toString()).apply()
+    }
+
+    fun hat(id: String?) = id != null && liste.any { it.id == id }
+
+    /** Neu abonnieren – true, wenn neu */
+    fun dazu(ctx: Context, id: String, name: String, bild: String = ""): Boolean {
+        laden(ctx)
+        if (hat(id)) return false
+        speichern(liste + Abo(id, name.ifBlank { id }, bild, zuletzt = System.currentTimeMillis()))
+        VideoFeed.vergessen()
+        return true
+    }
+
+    fun mehrere(ctx: Context, neu: List<Triple<String, String, String>>): Int {
+        laden(ctx)
+        val schon = liste.map { it.id }.toSet()
+        val dazu = neu.distinctBy { it.first }.filter { it.first !in schon }
+            .map { (id, n, b) -> Abo(id, n.ifBlank { id }, b, zuletzt = System.currentTimeMillis()) }
+        if (dazu.isNotEmpty()) {
+            speichern(liste + dazu)
+            VideoFeed.vergessen()
+        }
+        return dazu.size
+    }
+
+    fun entfernen(id: String) {
+        speichern(liste.filter { it.id != id })
+        VideoFeed.wegKanal(id)
+    }
+
+    fun aendern(id: String, f: (Abo) -> Abo) = speichern(liste.map { if (it.id == id) f(it) else it })
+
+    fun gruppen(): List<String> = liste.map { it.gruppe }.filter { it.isNotBlank() }.distinct().sorted()
+
+    // ---------- Import ----------
+    /** NewPipe / PipePipe (.json oder Sicherung .zip) und Google Takeout (.csv oder .zip) → Anzahl neu, gefunden */
+    suspend fun importieren(ctx: Context, uri: Uri): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw AiFehler("E761", "Datei nicht lesbar")
+        if (bytes.size > 80_000_000) throw AiFehler("E761", "Datei zu groß")
+        val gefunden = mutableListOf<Triple<String, String, String>>()
+        if (bytes.size > 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) {
+            java.util.zip.ZipInputStream(bytes.inputStream()).use { zip ->
+                while (true) {
+                    val e = zip.nextEntry ?: break
+                    val n = e.name.lowercase()
+                    when {
+                        n.endsWith(".json") || n.endsWith(".csv") -> gefunden += ausText(String(zip.readBytes()))
+                        n.endsWith(".db") || n.endsWith(".sqlite") -> {
+                            val f = File(ctx.cacheDir, "import_abos.db")
+                            f.outputStream().use { zip.copyTo(it) }
+                            gefunden += ausDatenbank(f)
+                            f.delete()
+                        }
+                    }
+                }
+            }
+        } else gefunden += ausText(String(bytes))
+        val eindeutig = gefunden.distinctBy { it.first }
+        if (eindeutig.isEmpty()) throw AiFehler("E761", "Keine YouTube-Kanäle in der Datei gefunden")
+        withContext(Dispatchers.Main) { mehrere(ctx, eindeutig) } to eindeutig.size
+    }
+
+    private fun ausText(t: String): List<Triple<String, String, String>> {
+        // NewPipe / PipePipe: {"subscriptions":[{"url":"…/channel/UC…","name":"…"}]}
+        try {
+            val a = JSONObject(t).optJSONArray("subscriptions")
+            if (a != null) return (0 until a.length()).mapNotNull { i ->
+                val x = a.getJSONObject(i)
+                kanalIdAus(x.optString("url"))?.let { Triple(it, x.optString("name"), x.optString("avatar_url")) }
+            }
+        } catch (_: Exception) {
+        }
+        // Google Takeout: Kanal-ID,Kanal-URL,Kanaltitel
+        return t.lines().mapNotNull { z ->
+            val id = kanalIdAus(z) ?: return@mapNotNull null
+            val teile = csv(z)
+            val name = teile.lastOrNull { it.isNotBlank() && kanalIdAus(it) == null && !it.startsWith("http") } ?: id
+            Triple(id, name, "")
+        }
+    }
+
+    private fun csv(z: String): List<String> {
+        val l = mutableListOf<String>()
+        val b = StringBuilder()
+        var inZ = false
+        for (c in z) {
+            when {
+                c == '"' -> inZ = !inZ
+                c == ',' && !inZ -> {
+                    l += b.toString().trim()
+                    b.clear()
+                }
+                else -> b.append(c)
+            }
+        }
+        l += b.toString().trim()
+        return l
+    }
+
+    private fun ausDatenbank(f: File): List<Triple<String, String, String>> = try {
+        val db = android.database.sqlite.SQLiteDatabase.openDatabase(f.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
+        db.use {
+            it.rawQuery("SELECT url, name, avatar_url FROM subscriptions", null).use { c ->
+                val l = mutableListOf<Triple<String, String, String>>()
+                while (c.moveToNext()) {
+                    val id = kanalIdAus(c.getString(0) ?: "") ?: continue
+                    l += Triple(id, c.getString(1) ?: "", c.getString(2) ?: "")
+                }
+                l
+            }
+        }
+    } catch (e: Exception) {
+        DevLog.log("E761", "Import: Datenbank nicht lesbar", e)
+        emptyList()
+    }
+
+    /** @Name, Kanal-Adresse oder UC-ID → (ID, Name, Bild) */
+    suspend fun aufloesen(ctx: Context, eingabe: String): Triple<String, String, String> {
+        val t = eingabe.trim()
+        val url = when {
+            t.startsWith("http") -> t
+            t.startsWith("@") -> "https://www.youtube.com/$t"
+            kanalIdAus(t) != null -> kanalUrl(kanalIdAus(t)!!)
+            else -> "https://www.youtube.com/@" + t.replace(" ", "")
+        }
+        if (VideoModul.da(ctx)) {
+            try {
+                val k = VideoModul.kanal(ctx, url)
+                if (k.id.isNotBlank()) return Triple(k.id, k.name, k.bild)
+            } catch (_: Exception) {
+            }
+        }
+        val id = kanalIdAus(url) ?: throw AiFehler("E761", "Kanal nicht gefunden – für @Namen braucht es das Video-Modul")
+        val name = try {
+            VideoFeed.rss(id).firstOrNull()?.kanal.orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        return Triple(id, name.ifBlank { id }, "")
+    }
+}
+
+// ---------------------------------------------------------------- Feed
+/** Feed aus den Abos – über YouTubes freie Kanal-Feeds (RSS), ganz ohne Konto und ohne Modul */
+object VideoFeed {
+    class FeedVideo(val t: VideoTreffer, val kanalId: String)
+
+    var videos by mutableStateOf<List<FeedVideo>>(emptyList())
+        private set
+    var laedt by mutableStateOf(false)
+        private set
+    var stand by mutableStateOf(0L)
+        private set
+    var fehlt by mutableStateOf(0)
+        private set
+    private var ausDatei = false
+
+    private fun datei(ctx: Context) = File(ctx.filesDir, "videofeed.json")
+    private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences("videofeed", Context.MODE_PRIVATE)
+
+    fun vergessen() {
+        stand = 0L
+    }
+
+    fun wegKanal(id: String) {
+        videos = videos.filter { it.kanalId != id }
+    }
+
+    /** Ausgeblendete Videos (nach rechts gewischt) */
+    var weg by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    fun ausblenden(ctx: Context, url: String) {
+        val id = SponsorBlock.id(url) ?: url
+        weg = (weg + id).toList().takeLast(2000).toSet()
+        sp(ctx).edit().putString("weg", weg.joinToString(",")).apply()
+    }
+
+    fun ausgeblendet(url: String) = (SponsorBlock.id(url) ?: url) in weg
+
+    suspend fun laden(ctx: Context, erzwingen: Boolean = false) {
+        Abos.laden(ctx)
+        if (!ausDatei) {
+            ausDatei = true
+            weg = sp(ctx).getString("weg", "").orEmpty().split(',').filter { it.isNotBlank() }.toSet()
+            withContext(Dispatchers.IO) { lesen(ctx) }?.let { if (videos.isEmpty()) videos = it }
+        }
+        if (laedt) return
+        if (!erzwingen && System.currentTimeMillis() - stand < 20 * 60_000L && videos.isNotEmpty()) return
+        val abos = Abos.liste
+        if (abos.isEmpty()) {
+            videos = emptyList()
+            return
+        }
+        laedt = true
+        val zaehler = java.util.concurrent.atomic.AtomicInteger(0)
+        val neu = withContext(Dispatchers.IO) {
+            val tor = Semaphore(6)
+            coroutineScope {
+                abos.map { a ->
+                    async {
+                        tor.withPermit {
+                            try {
+                                rss(a.id).map { FeedVideo(it, a.id) }
+                            } catch (_: Exception) {
+                                zaehler.incrementAndGet()
+                                emptyList()
+                            }
+                        }
+                    }
+                }.awaitAll().flatten()
+            }
+        }
+        val fehler = zaehler.get()
+        // Kanäle ohne Antwort: alte Videos behalten
+        val ohne = abos.map { it.id }.toSet() - neu.map { it.kanalId }.toSet()
+        videos = (neu + videos.filter { it.kanalId in ohne }).distinctBy { it.t.url }.sortedByDescending { it.t.datum }
+        fehlt = fehler
+        stand = System.currentTimeMillis()
+        laedt = false
+        if (fehler > 0) DevLog.log("E760", "Video-Feed: $fehler von ${abos.size} Kanälen ohne Antwort")
+        withContext(Dispatchers.IO) { schreiben(ctx) }
+    }
+
+    private fun schreiben(ctx: Context) = try {
+        val a = JSONArray()
+        videos.take(600).forEach { v ->
+            val t = v.t
+            a.put(
+                JSONObject().put("url", t.url).put("titel", t.titel).put("kanal", t.kanal).put("bild", t.bild)
+                    .put("datum", t.datum).put("k", v.kanalId)
+            )
+        }
+        datei(ctx).writeText(a.toString())
+    } catch (_: Exception) {
+    }
+
+    private fun lesen(ctx: Context): List<FeedVideo>? = try {
+        val a = JSONArray(datei(ctx).readText())
+        (0 until a.length()).map { a.getJSONObject(it) }.map {
+            FeedVideo(
+                VideoTreffer(it.optString("url"), it.optString("titel"), it.optString("kanal"), it.optString("bild"), 0, it.optLong("datum"), false, "yt"),
+                it.optString("k")
+            )
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun xml(s: String) = s.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">")
+
+    /** Die letzten ~15 Videos eines Kanals (Shorts weggelassen) */
+    fun rss(id: String): List<VideoTreffer> {
+        val (_, text) = Net.get("https://www.youtube.com/feeds/videos.xml?channel_id=$id", "E760", geduldig = false)
+        val kanal = xml(Regex("<author>\\s*<name>(.*?)</name>", RegexOption.DOT_MATCHES_ALL).find(text)?.groupValues?.get(1).orEmpty())
+        return Regex("<entry>(.*?)</entry>", RegexOption.DOT_MATCHES_ALL).findAll(text).mapNotNull { m ->
+            val e = m.groupValues[1]
+            val vid = Regex("<yt:videoId>(.*?)</yt:videoId>").find(e)?.groupValues?.get(1) ?: return@mapNotNull null
+            val link = Regex("<link rel=\"alternate\" href=\"(.*?)\"").find(e)?.groupValues?.get(1).orEmpty()
+            if (link.contains("/shorts/")) return@mapNotNull null
+            val titel = xml(Regex("<title>(.*?)</title>", RegexOption.DOT_MATCHES_ALL).find(e)?.groupValues?.get(1).orEmpty())
+            val datum = try {
+                java.time.OffsetDateTime.parse(Regex("<published>(.*?)</published>").find(e)?.groupValues?.get(1)).toInstant().toEpochMilli()
+            } catch (_: Exception) {
+                0L
+            }
+            val bild = Regex("<media:thumbnail url=\"(.*?)\"").find(e)?.groupValues?.get(1).orEmpty()
+            VideoTreffer("https://www.youtube.com/watch?v=$vid", titel, kanal, bild, 0L, datum, false, "yt")
+        }.toList()
+    }
+}
+
+// ---------------------------------------------------------------- Playlists
+/** Mehrere Playlists – „🕒 Später ansehen“ ist immer dabei. Abspielen übernimmt sie in die 📺 Wiedergabe. */
+object Playlists {
+    class Pl(val id: String, val name: String, val videos: List<VideoEintrag>)
+
+    const val SPAETER = "spaeter"
+    var liste by mutableStateOf<List<Pl>>(emptyList())
+        private set
+    private var geladen = false
+    private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences("playlists", Context.MODE_PRIVATE)
+
+    fun laden(ctx: Context) {
+        if (geladen) return
+        geladen = true
+        val l = try {
+            val a = JSONArray(sp(ctx).getString("liste", "[]"))
+            (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
+                val v = o.optJSONArray("videos") ?: JSONArray()
+                Pl(o.optString("id"), o.optString("name"), (0 until v.length()).map { v.getJSONObject(it) }.map {
+                    VideoEintrag(it.optString("url"), it.optString("titel"), it.optString("kanal"), it.optString("bild"), it.optLong("dauer"))
+                })
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        liste = if (l.none { it.id == SPAETER }) listOf(Pl(SPAETER, "🕒 Später ansehen", emptyList())) + l else l
+    }
+
+    private fun speichern(neu: List<Pl>) {
+        liste = neu
+        val a = JSONArray()
+        neu.forEach { p ->
+            val v = JSONArray()
+            p.videos.forEach { v.put(JSONObject().put("url", it.url).put("titel", it.titel).put("kanal", it.kanal).put("bild", it.bild).put("dauer", it.dauer)) }
+            a.put(JSONObject().put("id", p.id).put("name", p.name).put("videos", v))
+        }
+        sp(App.ctx).edit().putString("liste", a.toString()).apply()
+    }
+
+    fun enthaelt(id: String, url: String) = liste.firstOrNull { it.id == id }?.videos?.any { it.url == url } == true
+
+    fun dazu(ctx: Context, id: String, e: VideoEintrag) {
+        laden(ctx)
+        speichern(liste.map { if (it.id == id) Pl(it.id, it.name, it.videos.filter { v -> v.url != e.url } + e) else it })
+        Toast.makeText(ctx, "In „" + (liste.firstOrNull { it.id == id }?.name ?: "Playlist") + "“", Toast.LENGTH_SHORT).show()
+    }
+
+    fun entfernen(id: String, url: String) = speichern(liste.map { if (it.id == id) Pl(it.id, it.name, it.videos.filter { v -> v.url != url }) else it })
+
+    fun umschalten(ctx: Context, id: String, e: VideoEintrag) {
+        laden(ctx)
+        if (enthaelt(id, e.url)) entfernen(id, e.url) else dazu(ctx, id, e)
+    }
+
+    fun neu(ctx: Context, name: String): String {
+        laden(ctx)
+        val id = "pl" + System.currentTimeMillis()
+        speichern(liste + Pl(id, name.trim().ifBlank { "Playlist" }, emptyList()))
+        return id
+    }
+
+    fun umbenennen(id: String, name: String) = speichern(liste.map { if (it.id == id) Pl(it.id, name.trim().ifBlank { it.name }, it.videos) else it })
+    fun loeschen(id: String) {
+        if (id != SPAETER) speichern(liste.filter { it.id != id })
+    }
+
+    /** In die 📺 Wiedergabe übernehmen und abspielen (ab [ab]) */
+    fun abspielen(ctx: Context, p: Pl, ab: String? = null) {
+        if (p.videos.isEmpty()) return
+        VideoListe.uebernehmen(ctx, p.videos)
+        val start = p.videos.firstOrNull { it.url == ab } ?: p.videos.first()
+        VideoListe.waehlen(start.url)
+        VideoOverlay.oeffnen(ctx, VideoTreffer(start.url, start.titel, start.kanal, start.bild, start.dauer, 0, false, "yt"))
+    }
+}
+
+fun VideoTreffer.eintrag() = VideoEintrag(url, titel, kanal, bild, dauer)
+
+// ---------------------------------------------------------------- 🔔 Neue Videos melden
+/** Stündlich: neue Videos von Kanälen mit 🔔 als Benachrichtigung (antippen = Video öffnen) */
+class AboWorker(ctx: Context, params: androidx.work.WorkerParameters) : androidx.work.CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result {
+        val ctx = applicationContext
+        withContext(Dispatchers.Main) { Abos.laden(ctx) }
+        val mitGlocke = Abos.liste.filter { it.glocke }
+        if (mitGlocke.isEmpty()) return Result.success()
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return Result.success()
+        val nm = androidx.core.app.NotificationManagerCompat.from(ctx)
+        nm.createNotificationChannel(
+            androidx.core.app.NotificationChannelCompat.Builder("abos", androidx.core.app.NotificationManagerCompat.IMPORTANCE_DEFAULT)
+                .setName("Neue Videos (🔔 Abos)").build()
+        )
+        for (a in mitGlocke) {
+            val l = try {
+                VideoFeed.rss(a.id)
+            } catch (_: Exception) {
+                continue
+            }
+            val neu = l.filter { it.datum > a.zuletzt }.sortedBy { it.datum }.takeLast(3)
+            if (neu.isEmpty()) continue
+            for (v in neu) {
+                val i = android.content.Intent(ctx, MainActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra("videoUrl", v.url).putExtra("videoTitel", v.titel).putExtra("videoBild", v.bild)
+                val nr = 3000 + (v.url.hashCode() and 0xFFFF)
+                val pi = android.app.PendingIntent.getActivity(ctx, nr, i, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+                try {
+                    nm.notify(
+                        nr,
+                        androidx.core.app.NotificationCompat.Builder(ctx, "abos")
+                            .setSmallIcon(R.drawable.ic_tile)
+                            .setContentTitle("📺 " + a.name)
+                            .setContentText(v.titel)
+                            .setContentIntent(pi)
+                            .setAutoCancel(true)
+                            .setGroup("abos")
+                            .build()
+                    )
+                } catch (_: SecurityException) {
+                }
+            }
+            val max = neu.maxOf { it.datum }
+            withContext(Dispatchers.Main) { Abos.aendern(a.id) { it.copy(zuletzt = maxOf(it.zuletzt, max)) } }
+        }
+        return Result.success()
+    }
+
+    companion object {
+        fun planen(ctx: Context) {
+            try {
+                val req = androidx.work.PeriodicWorkRequestBuilder<AboWorker>(1, java.util.concurrent.TimeUnit.HOURS)
+                    .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
+                    .build()
+                androidx.work.WorkManager.getInstance(ctx)
+                    .enqueueUniquePeriodicWork("aisnip_abos", androidx.work.ExistingPeriodicWorkPolicy.KEEP, req)
+            } catch (e: Exception) {
+                DevLog.log("E760", "Abo-Prüfung nicht planbar", e)
+            }
+        }
+    }
+}
+
+// =====================================================================
+// Oberfläche
+// =====================================================================
+
+@Composable
+fun VideosScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberLazyListState()) {
+    ParallaxMelden(listState)
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        Abos.laden(ctx)
+        Playlists.laden(ctx)
+        VideoListe.laden(ctx)
+        VideoFeed.laden(ctx)
+    }
+    TabGeruest(
+        titel = "Videos", oeffneEinst = { oeffne("einstellungen") }, leisteZeigen = ganzOben(listState),
+        aktionen = {
+            IconButton(onClick = {
+                VideosWahl.reiter = "feed"
+                scope.launch { VideoFeed.laden(ctx, erzwingen = true) }
+            }) { Icon(Icons.Default.Refresh, contentDescription = "Feed aktualisieren") }
+        }
+    ) { pad ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp + LocalLeisteFrei.current, bottom = untenFrei()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item(key = "suchfeld") { SuchFeld() }
+            item(key = "reiter") { UnterReiter() }
+            if (!VideoModul.da(ctx)) item(key = "modul") { ModulHinweis() }
+            val k = VideosWahl.kanal
+            when {
+                k != null -> kanalSeite(k.first, k.second)
+                VideosWahl.reiter == "abos" -> aboListe()
+                VideosWahl.reiter == "playlists" -> playlistsListe()
+                VideosWahl.reiter == "suche" && VideosWahl.suche.isNotBlank() -> suchListe(listState)
+                else -> feedListe()
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnterReiter() {
+    val akzent = MaterialTheme.colorScheme.primary
+    val reiter = listOf("feed" to "Feed", "abos" to "Abos", "playlists" to "Playlists") +
+        if (VideosWahl.suche.isNotBlank()) listOf("suche" to "🔎 Suche") else emptyList()
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)).padding(3.dp)
+    ) {
+        reiter.forEach { (k, t) ->
+            val an = VideosWahl.reiter == k && VideosWahl.kanal == null
+            Box(
+                Modifier.weight(1f).clip(RoundedCornerShape(50)).background(if (an) akzent else Color.Transparent)
+                    .clickable {
+                        VideosWahl.kanal = null
+                        VideosWahl.reiter = k
+                    }.padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    t, style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                    color = if (an) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+/** 🔎 Suchfeld mit Vorschlägen beim Tippen */
+@Composable
+private fun SuchFeld() {
+    val ctx = LocalContext.current
+    val fokus = LocalFocusManager.current
+    var text by remember { mutableStateOf(VideosWahl.suche) }
+    var vorschlaege by remember { mutableStateOf<List<String>>(emptyList()) }
+    var tippt by remember { mutableStateOf(false) }
+    LaunchedEffect(text) {
+        if (!tippt || text.length < 2 || !VideoModul.da(ctx)) {
+            vorschlaege = emptyList()
+            return@LaunchedEffect
+        }
+        delay(300)
+        vorschlaege = VideoModul.vorschlaege(ctx, text).take(6)
+    }
+    fun suchen(q: String) {
+        val s = q.trim()
+        if (s.isBlank()) return
+        text = s
+        tippt = false
+        vorschlaege = emptyList()
+        fokus.clearFocus()
+        VideosWahl.kanal = null
+        VideosWahl.suche = s
+        VideosWahl.reiter = "suche"
+    }
+    Column {
+        OutlinedTextField(
+            value = text,
+            onValueChange = {
+                text = it
+                tippt = true
+            },
+            placeholder = { Text("YouTube durchsuchen …") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            trailingIcon = {
+                if (text.isNotEmpty()) IconButton(onClick = {
+                    text = ""
+                    vorschlaege = emptyList()
+                    if (VideosWahl.reiter == "suche") VideosWahl.reiter = "feed"
+                    VideosWahl.suche = ""
+                }) { Text("✕") }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(50),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { suchen(text) }),
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (vorschlaege.isNotEmpty()) {
+            Card(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                vorschlaege.forEach { v ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { suchen(v) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("🔎", fontSize = 13.sp)
+                        Text(v, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(start = 10.dp))
+                        Text("↖", modifier = Modifier.clickable { text = "$v " })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Schimmernde Platzhalter, solange geladen wird */
+@Composable
+fun VideoPlatzhalter(anzahl: Int = 4) {
+    val t = rememberInfiniteTransition(label = "schimmer")
+    val a by t.animateFloat(0.25f, 0.6f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "a")
+    val farbe = MaterialTheme.colorScheme.onSurface.copy(alpha = a * 0.25f)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        repeat(anzahl) {
+            Row {
+                Box(Modifier.size(width = 120.dp, height = 68.dp).clip(RoundedCornerShape(8.dp)).background(farbe))
+                Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(4.dp)).background(farbe))
+                    Box(Modifier.fillMaxWidth(0.7f).height(12.dp).clip(RoundedCornerShape(4.dp)).background(farbe))
+                    Box(Modifier.fillMaxWidth(0.4f).height(10.dp).clip(RoundedCornerShape(4.dp)).background(farbe))
+                }
+            }
+        }
+    }
+}
+
+private fun tagGruppe(ms: Long): String {
+    if (ms <= 0) return "Älter"
+    val heute = java.time.LocalDate.now()
+    val d = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+    return when {
+        d == heute -> "Heute"
+        d == heute.minusDays(1) -> "Gestern"
+        d.isAfter(heute.minusDays(7)) -> "Diese Woche"
+        d.isAfter(heute.minusDays(31)) -> "Diesen Monat"
+        else -> "Älter"
+    }
+}
+
+// ---------- Feed ----------
+private fun LazyListScope.feedListe() {
+    item(key = "feedkopf") { FeedKopf() }
+    if (Abos.liste.isEmpty()) {
+        item(key = "feedleer") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LeerHinweis(
+                    "Noch keine Abos",
+                    "Importiere deine Abos aus YouTube (Google Takeout), NewPipe oder PipePipe – oder tippe bei einem Video auf „＋ Abonnieren“."
+                )
+                FilledTonalButton(onClick = { VideosWahl.reiter = "abos" }, modifier = Modifier.fillMaxWidth()) { Text("📥 Abos importieren") }
+            }
+        }
+        return
+    }
+    if (VideoFeed.videos.isEmpty() && VideoFeed.laedt) {
+        item(key = "feedlaedt") { VideoPlatzhalter(5) }
+        return
+    }
+    val f = VideosWahl.feedFilter
+    val gesehen = VideoVerlauf.gesehenIds()
+    val gruppeVon = Abos.liste.associate { it.id to it.gruppe }
+    val l = VideoFeed.videos.filter { v ->
+        !VideoFeed.ausgeblendet(v.t.url) && when {
+            f == "alle" -> true
+            f == "neu" -> (SponsorBlock.id(v.t.url) ?: "") !in gesehen
+            f.startsWith("g:") -> gruppeVon[v.kanalId] == f.removePrefix("g:")
+            else -> true
+        }
+    }
+    if (l.isEmpty()) {
+        item(key = "feedfilterleer") { Text("Keine Videos für diesen Filter.", style = MaterialTheme.typography.bodySmall) }
+        return
+    }
+    val treffer = l.map { it.t }
+    var letzte = ""
+    l.forEach { v ->
+        val g = tagGruppe(v.t.datum)
+        if (g != letzte) {
+            letzte = g
+            item(key = "tag_" + g) {
+                Text(g, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+            }
+        }
+        item(key = "f_" + v.t.url) {
+            FeedZeile(v.t, (SponsorBlock.id(v.t.url) ?: "") in gesehen, treffer)
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun FeedKopf() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    if (Abos.liste.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            (listOf("alle" to "Alle", "neu" to "Ungesehen") + Abos.gruppen().map { "g:$it" to it }).forEach { (k, n) ->
+                FilterChip(selected = VideosWahl.feedFilter == k, onClick = { VideosWahl.feedFilter = k }, label = { Text(n) })
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                when {
+                    VideoFeed.laedt -> "⏳ Lädt ${Abos.liste.size} Kanäle …"
+                    VideoFeed.stand > 0 -> "${Abos.liste.size} Kanäle · aktualisiert ${vorZeit(VideoFeed.stand)}" +
+                        (if (VideoFeed.fehlt > 0) " · ${VideoFeed.fehlt} ohne Antwort" else "")
+                    else -> "${Abos.liste.size} Kanäle"
+                },
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f)
+            )
+            if (VideoFeed.laedt) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            else TextButton(onClick = { scope.launch { VideoFeed.laden(ctx, erzwingen = true) } }) { Text("⟳") }
+        }
+        Text("→ wischen = ausblenden · ← wischen = 📺 Playlist · lange drücken = mehr", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun FeedZeile(t: VideoTreffer, gesehen: Boolean, liste: List<VideoTreffer>) {
+    val ctx = LocalContext.current
+    WischWeg(
+        onWeg = { VideoFeed.ausblenden(ctx, t.url) }, text = "Ausblenden",
+        onLinks = { VideoListe.dazu(ctx, t.eintrag()) }, linksText = "📺 In die Playlist", linksFarbe = MaterialTheme.colorScheme.primary
+    ) {
+        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)).padding(6.dp)) {
+            Box(Modifier.alpha(if (gesehen) 0.5f else 1f)) {
+                VideoZeile(t) {
+                    VideoListe.verlassen()
+                    VideoOverlay.oeffnen(ctx, t, liste, "Feed")
+                }
+            }
+            if (gesehen) Text(
+                "✓ gesehen", style = MaterialTheme.typography.labelSmall, color = Color.White,
+                modifier = Modifier.padding(start = 4.dp, top = 4.dp).clip(RoundedCornerShape(4.dp)).background(Color.Black.copy(alpha = 0.6f))
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+            )
+        }
+    }
+}
+
+// ---------- Abos ----------
+private fun LazyListScope.aboListe() {
+    item(key = "abokopf") { AboKopf() }
+    val gruppen = Abos.liste.groupBy { it.gruppe }.toSortedMap(compareBy { if (it.isBlank()) "￿" else it.lowercase() })
+    gruppen.forEach { (g, l) ->
+        if (gruppen.size > 1) item(key = "ag_$g") {
+            Text(g.ifBlank { "Ohne Gruppe" } + " · ${l.size}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+        }
+        l.forEach { a -> item(key = "a_" + a.id) { AboZeile(a) } }
+    }
+}
+
+@Composable
+private fun AboKopf() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var meldung by remember { mutableStateOf("") }
+    var hinzufuegen by remember { mutableStateOf(false) }
+    var hilfe by remember { mutableStateOf(false) }
+    val waehlen = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            meldung = "⏳ Wird importiert …"
+            scope.launch {
+                meldung = try {
+                    val (neu, gesamt) = Abos.importieren(ctx, uri)
+                    VideoFeed.laden(ctx, erzwingen = true)
+                    "✅ $neu neue Kanäle importiert ($gesamt in der Datei)"
+                } catch (e: Exception) {
+                    DevLog.log("E761", "Abo-Import fehlgeschlagen", e)
+                    "❌ " + fehlerText(e)
+                }
+            }
+        }
+    }
+    // Fehlende Kanalbilder nach und nach holen (Modul)
+    LaunchedEffect(Abos.liste.size) {
+        if (!VideoModul.da(ctx)) return@LaunchedEffect
+        for (a in Abos.liste.filter { it.bild.isBlank() }.take(40)) {
+            val k = try {
+                VideoModul.kanal(ctx, kanalUrl(a.id))
+            } catch (_: Exception) {
+                break
+            }
+            if (k.bild.isNotBlank()) Abos.aendern(a.id) { it.copy(bild = k.bild, name = it.name.ifBlank { k.name }) }
+            delay(400)
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = { waehlen.launch(arrayOf("*/*")) }) { Text("📥 Importieren") }
+            OutlinedButton(onClick = { hinzufuegen = true }) { Text("＋ Kanal") }
+            TextButton(onClick = { hilfe = !hilfe }) { Text("❔") }
+        }
+        if (hilfe || Abos.liste.isEmpty()) {
+            Text(
+                "• YouTube: takeout.google.com → nur „YouTube und YouTube Music“ → Abos → die Datei „Abos.csv“ (oder das ganze .zip) wählen.\n" +
+                    "• NewPipe / PipePipe: Abos → ⋮ → „Exportieren nach“ (.json) – oder Einstellungen → Sicherung → „Datenbank exportieren“ (.zip).",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        if (meldung.isNotBlank()) Text(meldung, style = MaterialTheme.typography.bodySmall)
+        if (Abos.liste.isNotEmpty()) Text(
+            "${Abos.liste.size} Kanäle · 🔔 = neue Videos melden · antippen = Kanal ansehen",
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    if (hinzufuegen) {
+        var eingabe by remember { mutableStateOf("") }
+        var sucht by remember { mutableStateOf(false) }
+        var fehler by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { hinzufuegen = false },
+            title = { Text("＋ Kanal abonnieren") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(eingabe, { eingabe = it }, singleLine = true, placeholder = { Text("@kanalname oder Kanal-Adresse") })
+                    if (fehler.isNotBlank()) Text(fehler, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !sucht && eingabe.isNotBlank(), onClick = {
+                    sucht = true
+                    scope.launch {
+                        try {
+                            val (id, name, bild) = Abos.aufloesen(ctx, eingabe)
+                            if (Abos.dazu(ctx, id, name, bild)) Toast.makeText(ctx, "✅ $name abonniert", Toast.LENGTH_SHORT).show()
+                            hinzufuegen = false
+                            VideoFeed.laden(ctx, erzwingen = true)
+                        } catch (e: Exception) {
+                            fehler = fehlerText(e)
+                        }
+                        sucht = false
+                    }
+                }) { Text(if (sucht) "⏳ …" else "Abonnieren") }
+            },
+            dismissButton = { TextButton(onClick = { hinzufuegen = false }) { Text("Abbrechen") } }
+        )
+    }
+}
+
+@Composable
+private fun KanalBild(bild: String, name: String, groesse: androidx.compose.ui.unit.Dp = 40.dp) {
+    Box(
+        Modifier.size(groesse).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bild.isNotBlank()) AsyncImage(model = bild, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        else Text(name.take(1).uppercase(), color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun AboZeile(a: Abo) {
+    val ctx = LocalContext.current
+    var menue by remember { mutableStateOf(false) }
+    var gruppeDialog by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { VideosWahl.kanal = a.id to a.name }.padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        KanalBild(a.bild, a.name)
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            Text(a.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val neu = VideoFeed.videos.firstOrNull { it.kanalId == a.id }?.t
+            if (neu != null) Text(
+                vorZeit(neu.datum) + " · " + neu.titel, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(onClick = {
+            Abos.aendern(a.id) { it.copy(glocke = !it.glocke, zuletzt = System.currentTimeMillis()) }
+            if (!a.glocke) {
+                AboWorker.planen(ctx)
+                Toast.makeText(ctx, "🔔 Neue Videos von ${a.name} werden gemeldet", Toast.LENGTH_SHORT).show()
+            }
+        }) { Text(if (a.glocke) "🔔" else "🔕", fontSize = 18.sp) }
+        Box {
+            IconButton(onClick = { menue = true }) { Text("⋮", fontSize = 18.sp) }
+            DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+                DropdownMenuItem(text = { Text("📁 Gruppe …") }, onClick = { menue = false; gruppeDialog = true })
+                DropdownMenuItem(text = { Text("↗ Auf YouTube öffnen") }, onClick = { menue = false; oeffneUrl(ctx, kanalUrl(a.id)) })
+                DropdownMenuItem(text = { Text("✕ Abo entfernen") }, onClick = { menue = false; Abos.entfernen(a.id) })
+            }
+        }
+    }
+    if (gruppeDialog) {
+        var neu by remember { mutableStateOf(a.gruppe) }
+        AlertDialog(
+            onDismissRequest = { gruppeDialog = false },
+            title = { Text("Gruppe für ${a.name}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (Abos.gruppen() + listOf("")).forEach { g ->
+                            FilterChip(selected = neu == g, onClick = { neu = g }, label = { Text(g.ifBlank { "Ohne" }) })
+                        }
+                    }
+                    OutlinedTextField(neu, { neu = it }, singleLine = true, placeholder = { Text("Neue Gruppe, z. B. Nachrichten") })
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    Abos.aendern(a.id) { it.copy(gruppe = neu.trim()) }
+                    gruppeDialog = false
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { gruppeDialog = false }) { Text("Abbrechen") } }
+        )
+    }
+}
+
+// ---------- Kanal ----------
+private fun LazyListScope.kanalSeite(id: String, name: String) {
+    item(key = "kanal_$id") { KanalAnsicht(id, name) }
+}
+
+@Composable
+private fun KanalAnsicht(id: String, name: String) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var info by remember(id) { mutableStateOf<VideoModul.KanalInfo?>(null) }
+    var videos by remember(id) { mutableStateOf<List<VideoTreffer>>(emptyList()) }
+    var weiter by remember(id) { mutableStateOf("") }
+    var laedt by remember(id) { mutableStateOf(true) }
+    var mehrLaedt by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(id) {
+        laedt = true
+        if (VideoModul.da(ctx)) {
+            try {
+                val k = VideoModul.kanal(ctx, kanalUrl(id))
+                info = k
+                videos = k.treffer.filter { !it.shorts }.map { it.alsTreffer() }
+                weiter = k.weiter
+            } catch (_: Exception) {
+            }
+        }
+        if (videos.isEmpty()) videos = try {
+            withContext(Dispatchers.IO) { VideoFeed.rss(id) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        laedt = false
+    }
+    val abo = Abos.liste.firstOrNull { it.id == id }
+    val titel = info?.name?.ifBlank { null } ?: name
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        TextButton(onClick = { VideosWahl.kanal = null }) { Text("← Zurück") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            KanalBild(info?.bild ?: abo?.bild.orEmpty(), titel, 56.dp)
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(titel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                val ab = info?.abonnenten ?: -1L
+                if (ab > 0) Text(zahlKurz(ab) + " Abonnenten", style = MaterialTheme.typography.labelSmall)
+            }
+            if (abo != null) {
+                IconButton(onClick = { Abos.aendern(id) { it.copy(glocke = !it.glocke, zuletzt = System.currentTimeMillis()) }; AboWorker.planen(ctx) }) {
+                    Text(if (abo.glocke) "🔔" else "🔕", fontSize = 18.sp)
+                }
+                OutlinedButton(onClick = { Abos.entfernen(id) }) { Text("✓ Abonniert") }
+            } else {
+                FilledTonalButton(onClick = { Abos.dazu(ctx, id, titel, info?.bild.orEmpty()) }) { Text("＋ Abonnieren") }
+            }
+        }
+        if (laedt) VideoPlatzhalter(4)
+        videos.forEach { t ->
+            VideoZeile(t) {
+                VideoListe.verlassen()
+                VideoOverlay.oeffnen(ctx, t, videos, titel)
+            }
+        }
+        if (weiter.isNotBlank()) {
+            TextButton(enabled = !mehrLaedt, onClick = {
+                mehrLaedt = true
+                scope.launch {
+                    try {
+                        val s = VideoModul.weiter(ctx, weiter)
+                        videos = (videos + s.treffer.filter { !it.shorts }.map { it.alsTreffer() }).distinctBy { it.url }
+                        weiter = s.weiter
+                    } catch (_: Exception) {
+                        weiter = ""
+                    }
+                    mehrLaedt = false
+                }
+            }, modifier = Modifier.fillMaxWidth()) { Text(if (mehrLaedt) "⏳ Lädt …" else "⟳ Weitere Videos laden") }
+        }
+    }
+}
+
+private fun zahlKurz(n: Long): String = when {
+    n >= 1_000_000 -> "%.1f Mio.".format(n / 1_000_000.0)
+    n >= 1_000 -> "%.0f Tsd.".format(n / 1_000.0)
+    else -> n.toString()
+}
+
+// ---------- Playlists ----------
+private fun LazyListScope.playlistsListe() {
+    item(key = "pl_jetzt") { WiedergabeKarte() }
+    Playlists.liste.forEach { p -> item(key = "pl_" + p.id) { PlaylistKarte(p) } }
+    item(key = "pl_neu") { NeuePlaylist() }
+}
+
+@Composable
+private fun WiedergabeKarte() {
+    val ctx = LocalContext.current
+    var offen by remember { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().clickable { offen = !offen }, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("📺 Wiedergabe", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        "${VideoListe.liste.size} Videos · läuft der Reihe nach", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (VideoListe.liste.isNotEmpty()) TextButton(onClick = {
+                    val e = VideoListe.liste.first()
+                    VideoListe.waehlen(e.url)
+                    VideoOverlay.oeffnen(ctx, VideoTreffer(e.url, e.titel, e.kanal, e.bild, e.dauer, 0, false, "yt"))
+                }) { Text("▶") }
+                KlappPfeil(offen, MaterialTheme.colorScheme.onSurface)
+            }
+            Aufklappen(offen) {
+                VideoListeListe(dunkel = false) { s -> VideoOverlay.oeffnenUrl(ctx, s.removePrefix("video:")) }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PlaylistKarte(p: Playlists.Pl) {
+    val ctx = LocalContext.current
+    var offen by remember { mutableStateOf(false) }
+    var menue by remember { mutableStateOf(false) }
+    var umbenennen by remember { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().clickable { offen = !offen }, verticalAlignment = Alignment.CenterVertically) {
+                val erstes = p.videos.firstOrNull()
+                VideoVorschau(erstes?.bild.orEmpty(), 0, Modifier.size(width = 72.dp, height = 40.dp))
+                Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                    Text(p.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "${p.videos.size} Videos" + (p.videos.sumOf { it.dauer }.takeIf { it > 0 }?.let { " · ≈ ${(it + 30) / 60} Min." } ?: ""),
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (p.videos.isNotEmpty()) TextButton(onClick = { Playlists.abspielen(ctx, p) }) { Text("▶") }
+                Box {
+                    IconButton(onClick = { menue = true }) { Text("⋮", fontSize = 18.sp) }
+                    DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+                        DropdownMenuItem(text = { Text("✏ Umbenennen") }, onClick = { menue = false; umbenennen = true })
+                        if (p.id != Playlists.SPAETER) DropdownMenuItem(text = { Text("🗑 Löschen") }, onClick = { menue = false; Playlists.loeschen(p.id) })
+                    }
+                }
+            }
+            Aufklappen(offen) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (p.videos.isEmpty()) Text(
+                        if (p.id == Playlists.SPAETER) "Tippe bei einem Video auf 🕒 – es wartet dann hier." else "Lange auf ein Video drücken → „In Playlist …“",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    p.videos.forEach { e ->
+                        WischWeg(onWeg = { Playlists.entfernen(p.id, e.url) }, text = "Entfernen") {
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface)
+                                    .clickable { Playlists.abspielen(ctx, p, e.url) }.padding(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                VideoVorschau(e.bild, e.dauer, Modifier.size(width = 96.dp, height = 54.dp))
+                                Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                    Text(e.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(e.kanal, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (umbenennen) {
+        var n by remember { mutableStateOf(p.name) }
+        AlertDialog(
+            onDismissRequest = { umbenennen = false },
+            title = { Text("Playlist umbenennen") },
+            text = { OutlinedTextField(n, { n = it }, singleLine = true) },
+            confirmButton = { TextButton(onClick = { Playlists.umbenennen(p.id, n); umbenennen = false }) { Text("OK") } },
+            dismissButton = { TextButton(onClick = { umbenennen = false }) { Text("Abbrechen") } }
+        )
+    }
+}
+
+@Composable
+private fun NeuePlaylist() {
+    val ctx = LocalContext.current
+    var offen by remember { mutableStateOf(false) }
+    OutlinedButton(onClick = { offen = true }, modifier = Modifier.fillMaxWidth()) { Text("＋ Neue Playlist") }
+    if (offen) {
+        var n by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { offen = false },
+            title = { Text("Neue Playlist") },
+            text = { OutlinedTextField(n, { n = it }, singleLine = true, placeholder = { Text("z. B. Doku-Abend") }) },
+            confirmButton = { TextButton(onClick = { Playlists.neu(ctx, n); offen = false }) { Text("Anlegen") } },
+            dismissButton = { TextButton(onClick = { offen = false }) { Text("Abbrechen") } }
+        )
+    }
+}
+
+/** „In Playlist …“ – Auswahl aller Playlists (lange drücken auf ein Video) */
+@Composable
+fun PlaylistWahlDialog(e: VideoEintrag, schliessen: () -> Unit) {
+    val ctx = LocalContext.current
+    Playlists.laden(ctx)
+    var neu by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = schliessen,
+        title = { Text("In Playlist …") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(e.titel, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { VideoListe.dazu(ctx, e); schliessen() }.padding(10.dp)
+                ) { Text("📺 Wiedergabe (läuft der Reihe nach)") }
+                Playlists.liste.forEach { p ->
+                    val drin = p.videos.any { it.url == e.url }
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { Playlists.umschalten(ctx, p.id, e); schliessen() }.padding(10.dp)
+                    ) { Text((if (drin) "✓ " else "") + p.name) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(neu, { neu = it }, singleLine = true, placeholder = { Text("Neue Playlist") }, modifier = Modifier.weight(1f))
+                    TextButton(enabled = neu.isNotBlank(), onClick = {
+                        val id = Playlists.neu(ctx, neu)
+                        Playlists.dazu(ctx, id, e)
+                        schliessen()
+                    }) { Text("＋") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = schliessen) { Text("Fertig") } }
+    )
+}
+
+// ---------- Suche ----------
+private object SuchStand {
+    var anfrage by mutableStateOf("")
+    var treffer by mutableStateOf<List<VideoTreffer>>(emptyList())
+    var weiter by mutableStateOf("")
+    var laedt by mutableStateOf(false)
+    var fehler by mutableStateOf<String?>(null)
+    var filter by mutableStateOf("alle")
+    var runde by mutableStateOf(0)
+}
+
+private fun LazyListScope.suchListe(listState: LazyListState) {
+    item(key = "suchkopf") { SuchKopf(listState) }
+    val l = suchGefiltert()
+    if (SuchStand.laedt && SuchStand.treffer.isEmpty()) {
+        item(key = "suchlaedt") { VideoPlatzhalter(5) }
+        return
+    }
+    l.forEach { t ->
+        item(key = "s_" + t.url) { SuchZeile(t, l) }
+    }
+    if (SuchStand.weiter.isNotBlank()) item(key = "suchmehr") {
+        Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
+            if (SuchStand.laedt) CircularProgressIndicator(Modifier.size(24.dp)) else Text("⟳", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    } else if (SuchStand.treffer.isNotEmpty()) item(key = "suchende") {
+        Text("Keine weiteren Treffer", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(8.dp))
+    }
+}
+
+private fun suchGefiltert(): List<VideoTreffer> {
+    val jetzt = System.currentTimeMillis()
+    return SuchStand.treffer.filter {
+        when (SuchStand.filter) {
+            "neu" -> it.datum > 0 && jetzt - it.datum < 7 * 86_400_000L
+            "kurz" -> it.dauer in 1..240
+            "lang" -> it.dauer > 1200
+            "live" -> it.live
+            else -> true
+        }
+    }
+}
+
+private suspend fun suchMehr(ctx: Context) {
+    if (SuchStand.laedt || SuchStand.weiter.isBlank()) return
+    SuchStand.laedt = true
+    try {
+        val s = VideoModul.weiter(ctx, SuchStand.weiter)
+        SuchStand.treffer = (SuchStand.treffer + s.treffer.filter { !it.shorts }.map { it.alsTreffer() }).distinctBy { it.url }
+        SuchStand.weiter = s.weiter
+    } catch (_: Exception) {
+        SuchStand.weiter = ""
+    }
+    SuchStand.laedt = false
+}
+
+@Composable
+private fun SuchKopf(listState: LazyListState) {
+    val ctx = LocalContext.current
+    val q = VideosWahl.suche
+    LaunchedEffect(q, SuchStand.runde) {
+        if (q.isBlank() || q == SuchStand.anfrage) return@LaunchedEffect
+        SuchStand.anfrage = q
+        SuchStand.treffer = emptyList()
+        SuchStand.weiter = ""
+        SuchStand.fehler = null
+        if (!VideoModul.da(ctx)) return@LaunchedEffect
+        SuchStand.laedt = true
+        try {
+            val s = VideoModul.sucheSeite(ctx, q, 30)
+            SuchStand.treffer = s.treffer.filter { !it.shorts }.map { it.alsTreffer() }
+            SuchStand.weiter = s.weiter
+        } catch (e: Exception) {
+            SuchStand.fehler = fehlerText(e)
+        }
+        SuchStand.laedt = false
+    }
+    // ♾ Am Ende von selbst weiterladen
+    val amEnde by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 3
+        }
+    }
+    LaunchedEffect(amEnde, SuchStand.treffer.size) {
+        if (amEnde && SuchStand.weiter.isNotBlank()) suchMehr(ctx)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("alle" to "Alle", "neu" to "🆕 Diese Woche", "kurz" to "Kurz < 4 Min.", "lang" to "Lang > 20 Min.", "live" to "🔴 Live").forEach { (k, n) ->
+                FilterChip(selected = SuchStand.filter == k, onClick = { SuchStand.filter = k }, label = { Text(n) })
+            }
+        }
+        SuchStand.fehler?.let {
+            Text("⚠ $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            SperrKnoepfe(VideoModul.letzterFehler) {
+                SuchStand.anfrage = ""
+                SuchStand.runde++
+            }
+        }
+        if (!SuchStand.laedt && SuchStand.treffer.isNotEmpty() && suchGefiltert().isEmpty()) {
+            Text("Keine Treffer für diesen Filter.", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun SuchZeile(t: VideoTreffer, liste: List<VideoTreffer>) {
+    val ctx = LocalContext.current
+    VideoZeile(t) {
+        VideoListe.verlassen()
+        VideoOverlay.oeffnen(ctx, t, liste, "Suche") {
+            suchMehr(ctx)
+            suchGefiltert()
+        }
+    }
+}
+
+/** Chips oben in „Gemerkt“ – auch der Verlauf wohnt jetzt hier */
+@Composable
+fun GemerktChips(anzahlGemerkt: Int? = null) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(selected = GemerktWahl.reiter == "gemerkt", onClick = { GemerktWahl.reiter = "gemerkt" },
+            label = { Text("♡ Gemerkt" + (anzahlGemerkt?.let { " ($it)" } ?: "")) })
+        FilterChip(selected = GemerktWahl.reiter == "hoer", onClick = { GemerktWahl.reiter = "hoer" }, label = { Text("🎧 Hörliste (${Hoerliste.liste.size})") })
+        FilterChip(selected = GemerktWahl.reiter == "video", onClick = { GemerktWahl.reiter = "video" }, label = { Text("📺 Wiedergabe (${VideoListe.liste.size})") })
+        FilterChip(selected = GemerktWahl.reiter == "verlauf", onClick = { GemerktWahl.reiter = "verlauf" }, label = { Text("🕘 Verlauf") })
     }
 }
 AISNIP_EOF
