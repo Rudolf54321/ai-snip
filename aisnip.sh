@@ -30,8 +30,10 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - 📖 **Titel im Video antippen:** ganzer Titel, Beschreibung, Aufrufe und Likes – und darunter die **💬 Kommentare**.
 - 🤖 **Kommentare mit KI:** Fragefeld oben (an das Video, die Kommentare oder beides), Zusammenfassen in Kurz/Mittel/Ausführlich, Stimmung, häufigste Fragen, Pro & Contra, Korrekturen der Zuschauer. Die KI sieht im Hintergrund bis zu 3.000 Kommentare, angezeigt werden je 10. #Nummern antippen = Kommentar ansehen.
 - 🔴 **Live-Chat** bei Livestreams (und als Aufzeichnung): mitlesen ohne Konto, Spam gefiltert, Fragen markiert – KI „Was ist gerade los?“, Übersetzen, Antwortvorschläge.
+- 🖼 **Vorschaubild beim Spulen:** Ziehst du den Pin durch das Video, zeigt eine Blase ein kleines Bild der Stelle mit Zeit und Kapitel. Finger nach oben wegziehen = Feinsuche. Auch beim Doppeltippen ±10 s kurz zu sehen.
+- ➖ **Schmalere Zeitleiste ganz unten** – verdeckt kaum noch etwas vom Video, bleibt aber mit dem Finger gut greifbar. Kapitel als Lücken, SponsorBlock-Abschnitte grün.
 - 🎨 **Kanalfarben:** jeder Kanal mit eigener Farbe in allen Video-Karten – selbst wählbar unter Abos → ⋮.
-- 🧩 Braucht **Video-Modul 1.3** (Einstellungen → 🔄 Updates).
+- 🧩 Braucht **Video-Modul 1.4** (Einstellungen → 🔄 Updates).
 
 ## Neu in AI Snip 3.30 – Der Reiter „Videos“
 
@@ -17910,6 +17912,8 @@ object Sprecher {
 
     // ---------- Video ----------
     var videoSeite by mutableStateOf("")
+    /** Abgespielte Videodatei (nicht YouTube) – für Vorschaubilder */
+    var videoQuelle = ""
     var videoBreite by mutableIntStateOf(16)
     var videoHoehe by mutableIntStateOf(9)
     var videoFehler by mutableStateOf<String?>(null)
@@ -18417,6 +18421,9 @@ object Sprecher {
         index = 0
         bild = null
         videoSeite = seite
+        // Für Vorschaubilder der Zeitleiste: Videodatei (andere Seiten) bzw. YouTube-Storyboards
+        videoQuelle = if (yt == null) quelle else ""
+        VorschauBilder.vorbereiten(c, seite, yt)
         videoFehler = null
         posMs = if (weiterBei >= 0) weiterBei else Fortschritt.pos(c, seite)
         Fortschritt.weiterAb = if (weiterBei < 0 && posMs > 5_000) seite to posMs else null
@@ -26073,6 +26080,7 @@ val HILFE = listOf(
         "🎬 Videos zum Thema: in jeder Karte über dem Originaltext aufklappen – tagesschau und YouTube, „Zum Ereignis“ und „Hintergrund“. Antippen = ansehen, 📺＋ = in die Playlist (lange drücken = als Nächstes), „📺＋ Alle“ nimmt alle zum Ereignis.",
         "🧩 Video-Modul „AI Snip Video“: kleine Zusatz-App mit offenem Quellcode, holt YouTube-Videos ohne Werbung. Installieren: Einstellungen → 🎬 Video-Player → „⬇ Video-Modul installieren“. Sperrt YouTube („kein Bot“), versucht das Modul es über Mobilfunk, dann mit Konto (am besten ein Zweitkonto) – „🔑 Kurz anmelden“ / „🤖 Captcha lösen“ erscheinen dann am Video.",
         "⏭ SponsorBlock: überspringt Sponsor, Eigenwerbung, Abo-Bitten (einstellbar unter 🎬 Video-Player). Nach dem Sprung kurz „↶“ = doch ansehen. „ohne Sponsor 8:40“ zeigt vorher die echte Länge.",
+        "🖼 Zeitleiste: Die dünne Linie ganz unten im Video lässt sich trotzdem gut greifen. Beim Ziehen zeigt eine Blase ein kleines Bild der Stelle, Zeit und Kapitel; grüne Stücke = SponsorBlock, kleine Lücken = Kapitel. Finger beim Ziehen nach oben wegziehen = Feinsuche (5× langsamer). Antippen = direkt dorthin springen. Bilder bei YouTube ab Video-Modul 1.4.",
         "📖 Im Video den Titel antippen: ganzer Titel, Beschreibung, Aufrufe und Likes – darunter 💬 Kommentare (aufklappbar) bzw. bei Livestreams der 🔴 Live-Chat. Nochmal antippen = zurück zu den Vorschlägen.",
         "💬 Kommentare mit KI: Oben das Fragefeld (Fragen an 🎬 Video · 💬 Kommentare · Beides), darunter Schnellknöpfe (Zusammenfassen in Kurz/Mittel/Ausführlich, Stimmung, häufigste Fragen, Pro & Contra, Korrekturen). Angezeigt werden 10 Kommentare, „▾ 10 weitere“ lädt nach – die KI sieht im Hintergrund viel mehr (Anzeige „KI kennt …“, „Alle auswerten“ = bis 3.000). Nummern wie #12 in der Antwort antippen = Kommentar ansehen. Lange drücken auf einen Kommentar = Kopieren, Übersetzen, KI fragen.",
         "🔴 Live-Chat: mitlesen ohne Konto (auch die Aufzeichnung vergangener Livestreams, passend zur Videostelle). Spam wird gefiltert, Fragen sind markiert. KI: „Was ist gerade los?“, Übersetzen, Antwortvorschläge (antippen = kopieren und YouTube öffnen).",
@@ -38752,6 +38760,14 @@ fun VideoSpieler(
     var serieZeit by remember { mutableLongStateOf(0L) }
     var tempoVorher by remember { mutableStateOf<Float?>(null) }
     var ziehMs by remember { mutableStateOf<Float?>(null) }
+    /** Doppeltippen: kurz das Bild der neuen Stelle */
+    var sprungMs by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(sprungMs) {
+        if (sprungMs != null) {
+            delay(1_200)
+            sprungMs = null
+        }
+    }
 
     fun zeige(text: String, seite: Int) {
         hinweis = text
@@ -38764,7 +38780,9 @@ fun VideoSpieler(
         serieAnzahl = if (serieSeite == seite && jetzt - serieZeit < 900) serieAnzahl + 1 else 1
         serieSeite = seite
         serieZeit = jetzt
-        Sprecher.suche(Sprecher.posMs + seite * 10_000L)
+        val ziel = (Sprecher.posMs + seite * 10_000L).coerceIn(0L, if (Sprecher.dauerMs > 0) Sprecher.dauerMs else Long.MAX_VALUE)
+        Sprecher.suche(ziel)
+        sprungMs = ziel
         zeige(if (seite < 0) "⏪ ${serieAnzahl * 10} s" else "${serieAnzahl * 10} s ⏩", seite)
     }
 
@@ -38888,6 +38906,9 @@ fun VideoSpieler(
             ) { Text(h, fontSize = 18.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
         }
 
+        // ---- Doppeltippen: Vorschaubild der neuen Stelle ----
+        SprungVorschau(sprungMs, Modifier.align(Alignment.TopCenter).padding(top = 10.dp))
+
         // ---- ⏭ SponsorBlock: „Sponsor übersprungen“ mit ↶ ----
         Sprecher.sbHinweis?.let { (text, _) ->
             Surface(
@@ -38961,27 +38982,9 @@ fun VideoSpieler(
                         }
                     }
                 }
-                // unten: Zeit, Leiste, Tempo, Vollbild
-                Column(Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(horizontal = 10.dp)) {
-                    val dauer = Sprecher.dauerMs.toFloat()
-                    if (dauer > 0f) {
-                        Slider(
-                            value = (ziehMs ?: Sprecher.posMs.toFloat()).coerceIn(0f, dauer),
-                            onValueChange = { ziehMs = it; beruehrt = System.currentTimeMillis() },
-                            onValueChangeFinished = {
-                                ziehMs?.let { Sprecher.suche(it.toLong()) }
-                                ziehMs = null
-                            },
-                            valueRange = 0f..dauer,
-                            colors = SliderDefaults.colors(
-                                thumbColor = MaterialTheme.colorScheme.primary,
-                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                            ),
-                            modifier = Modifier.height(28.dp)
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                // unten: Zeit, Tempo, Vollbild – darunter ganz am Rand die schmale Zeitleiste
+                Column(Modifier.fillMaxWidth().align(Alignment.BottomCenter)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp)) {
                         Text(
                             Sprecher.zeit(ziehMs?.toLong() ?: Sprecher.posMs) + " / " + Sprecher.zeit(Sprecher.dauerMs),
                             color = Color.White, style = MaterialTheme.typography.labelMedium
@@ -38991,6 +38994,15 @@ fun VideoSpieler(
                             Text(tempoText(Einst.tempo), color = Color.White)
                         }
                         TextButton(onClick = onVollbild) { Text(if (vollbild) "⛶ ✕" else "⛶", color = Color.White, fontSize = 18.sp) }
+                    }
+                    // Dünne Linie, aber große Greif-Fläche · Ziehen = Vorschaubild · nach oben wegziehen = Feinsuche
+                    Zeitleiste(Modifier.padding(horizontal = 4.dp), vollbild) { m, _ ->
+                        beruehrt = System.currentTimeMillis()
+                        if (m != null) ziehMs = m.toFloat()
+                        else {
+                            ziehMs?.let { Sprecher.suche(it.toLong()) }
+                            ziehMs = null
+                        }
                     }
                 }
             }
@@ -39096,6 +39108,310 @@ fun MiniPlayer(modifier: Modifier, oeffnen: () -> Unit) {
 fun vollbildUmschalten(activity: Activity?, an: Boolean) {
     activity?.requestedOrientation =
         if (an) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/VideoZeitleiste.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/VideoZeitleiste.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+// =====================================================================
+// 🖼 Vorschaubilder für die Zeitleiste
+// YouTube: Storyboards (kleine Bilder-Raster, vom Modul ab 1.4). Andere Videos: Bild aus der Videodatei.
+// =====================================================================
+object VorschauBilder {
+    private class Satz(val urls: List<String>, val w: Int, val h: Int, val x: Int, val y: Int, val anzahl: Int, val dauer: Long)
+
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var satz: Satz? = null
+    private var fuer = ""
+    private var job: Job? = null
+    /** Seite des Rasters → Bild */
+    private val seiten = mutableStateMapOf<Int, ImageBitmap>()
+    /** Andere Videos: 5-Sekunden-Schritt → Bild */
+    private val einzel = mutableStateMapOf<Long, ImageBitmap>()
+    private var einzelJob: Job? = null
+
+    /** Beim Start eines Videos: passende Storyboards wählen und im Hintergrund laden */
+    fun vorbereiten(ctx: Context, seite: String, yt: org.json.JSONObject?) {
+        if (seite == fuer) return
+        fuer = seite
+        job?.cancel()
+        einzelJob?.cancel()
+        seiten.clear()
+        einzel.clear()
+        satz = null
+        val a = yt?.optJSONArray("storyboards") ?: return
+        val alle = (0 until a.length()).map { a.getJSONObject(it) }.mapNotNull { o ->
+            val u = o.optJSONArray("urls") ?: return@mapNotNull null
+            Satz(
+                (0 until u.length()).map { u.getString(it) }, o.optInt("w"), o.optInt("h"), o.optInt("x", 1).coerceAtLeast(1),
+                o.optInt("y", 1).coerceAtLeast(1), o.optInt("anzahl"), o.optLong("dauer")
+            )
+        }.filter { it.urls.isNotEmpty() && it.w > 0 && it.anzahl > 0 && it.dauer > 0 }
+        if (alle.isEmpty()) return
+        // Im WLAN die schärfsten, im Mobilfunk mittlere (bis ~160 px breit)
+        val s = if (imWlan(ctx)) alle.maxBy { it.w } else (alle.filter { it.w <= 180 }.maxByOrNull { it.w } ?: alle.minBy { it.w })
+        satz = s
+        val c = ctx.applicationContext
+        job = bereich.launch {
+            for ((i, u) in s.urls.withIndex()) {
+                if (fuer != seite) break
+                laden(c, u)?.let { seiten[i] = it }
+            }
+        }
+    }
+
+    private suspend fun laden(ctx: Context, url: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        try {
+            val r = ctx.imageLoader.execute(ImageRequest.Builder(ctx).data(url).allowHardware(false).build())
+            ((r as? SuccessResult)?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.asImageBitmap()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Bildausschnitt für [ms]: (Bild, Quelle-Versatz, Quelle-Größe) – null = (noch) keins */
+    fun ausschnitt(ms: Long): Triple<ImageBitmap, IntOffset, IntSize>? {
+        val s = satz
+        if (s != null) {
+            val nr = (ms / s.dauer).toInt().coerceIn(0, s.anzahl - 1)
+            val proSeite = s.x * s.y
+            val seite = nr / proSeite
+            val bild = seiten[seite] ?: return null
+            val inSeite = nr % proSeite
+            // Manche Raster sind kleiner als angegeben – an der echten Bildgröße ausrichten
+            val w = minOf(s.w, bild.width / s.x)
+            val h = minOf(s.h, bild.height / s.y)
+            return Triple(bild, IntOffset((inSeite % s.x) * w, (inSeite / s.x) * h), IntSize(w, h))
+        }
+        val e = einzel[ms / 5_000] ?: return null
+        return Triple(e, IntOffset.Zero, IntSize(e.width, e.height))
+    }
+
+    /** Andere Videos: Bild aus der Videodatei holen (etwas langsamer, darum erst wenn der Finger kurz ruht) */
+    fun einzelHolen(ms: Long) {
+        if (satz != null) return
+        val quelle = Sprecher.videoQuelle
+        if (quelle.isBlank() || einzel.containsKey(ms / 5_000)) return
+        einzelJob?.cancel()
+        einzelJob = bereich.launch {
+            delay(150)
+            val b = withContext(Dispatchers.IO) {
+                val r = android.media.MediaMetadataRetriever()
+                try {
+                    r.setDataSource(quelle, mapOf("User-Agent" to Net.UA))
+                    r.getScaledFrameAtTime((ms / 5_000) * 5_000_000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 256, 144)
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    try {
+                        r.release()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            if (b != null) einzel[ms / 5_000] = b.asImageBitmap()
+        }
+    }
+
+    fun hat() = satz != null || Sprecher.videoQuelle.isNotBlank()
+}
+
+/** Kapitel und SponsorBlock-Hinweis für eine Stelle */
+private fun kapitelBei(ms: Long): String = Sprecher.videoKapitel.lastOrNull { it.first <= ms }?.second.orEmpty()
+private fun sponsorBei(ms: Long): String? = Sprecher.sbAbschnitte.firstOrNull { ms in it.start..it.ende }?.let { "⏭ " + SponsorBlock.name(it.art) }
+
+/** Das kleine Vorschaubild */
+@Composable
+fun VorschauBild(ms: Long, breite: Dp) {
+    LaunchedEffect(ms / 5_000) { VorschauBilder.einzelHolen(ms) }
+    val a = VorschauBilder.ausschnitt(ms)
+    Box(
+        Modifier.width(breite).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp)).background(Color(0xFF222222))
+    ) {
+        if (a != null) {
+            Canvas(Modifier.fillMaxSize()) {
+                drawImage(
+                    a.first, srcOffset = a.second, srcSize = a.third,
+                    dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
+                )
+            }
+        }
+    }
+}
+
+/** Blase über dem Pin: Bild, Zeit, Kapitel, „Feinsuche“, SponsorBlock */
+@Composable
+fun VorschauBlase(ms: Long, fein: Boolean, breite: Dp) {
+    Column(
+        Modifier.clip(RoundedCornerShape(10.dp)).background(Color.Black.copy(alpha = 0.78f)).padding(4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (VorschauBilder.hat()) VorschauBild(ms, breite)
+        Text(
+            Sprecher.zeit(ms) + " / " + Sprecher.zeit(Sprecher.dauerMs), color = Color.White,
+            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 3.dp)
+        )
+        val k = kapitelBei(ms)
+        if (k.isNotBlank()) Text(k, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(breite))
+        sponsorBei(ms)?.let { Text(it, color = Color(0xFF69F0AE), style = MaterialTheme.typography.labelSmall) }
+        if (fein) Text("🔍 Feinsuche", color = Color(0xFFFFD54F), style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+/**
+ * Schmale Zeitleiste ganz unten: dünne Linie (gut sichtbar, verdeckt kaum etwas), aber 36 dp hohe Greif-Fläche.
+ * Kapitel als kleine Lücken, SponsorBlock grün. Ziehen = Vorschau; Finger nach oben wegziehen = Feinsuche.
+ * [ziehen] meldet die Stelle beim Ziehen (null = losgelassen, dann wird gesprungen).
+ */
+@Composable
+fun Zeitleiste(modifier: Modifier, vollbild: Boolean, ziehen: (Long?, Boolean) -> Unit) {
+    val dauer = Sprecher.dauerMs
+    if (dauer <= 0) return
+    val akzent = MaterialTheme.colorScheme.primary
+    val dichte = LocalDensity.current
+    var breitePx by remember { mutableIntStateOf(1) }
+    var zieht by remember { mutableStateOf(false) }
+    var ms by remember { mutableFloatStateOf(0f) }
+    var fein by remember { mutableStateOf(false) }
+    val feinGrenze = with(dichte) { 48.dp.toPx() }
+    val blasenBreite = if (vollbild) 220.dp else 160.dp
+    Box(modifier.fillMaxWidth().height(36.dp)) {
+        // Vorschau-Blase über dem Finger, immer ganz im Bild (ragt nach oben, ohne das Layout zu verschieben)
+        if (zieht) {
+            val blasePx = with(dichte) { (blasenBreite + 8.dp).toPx() }
+            val x = (ms / dauer * breitePx - blasePx / 2).coerceIn(0f, (breitePx - blasePx).coerceAtLeast(0f))
+            Box(
+                Modifier.align(Alignment.BottomStart)
+                    .wrapContentHeight(Alignment.Bottom, unbounded = true)
+                    .wrapContentWidth(Alignment.Start, unbounded = true)
+                    .offset { IntOffset(x.roundToInt(), -with(dichte) { 44.dp.roundToPx() }) }
+            ) {
+                VorschauBlase(ms.toLong(), fein, blasenBreite)
+            }
+        }
+        Canvas(
+            Modifier
+                .fillMaxSize()
+                .onSizeChanged { breitePx = it.width.coerceAtLeast(1) }
+                .pointerInput(dauer) {
+                    detectTapGestures { o ->
+                        val ziel = (o.x / breitePx * dauer).toLong().coerceIn(0, dauer)
+                        ziehen(ziel, false)
+                        ziehen(null, false)
+                    }
+                }
+                .pointerInput(dauer) {
+                    detectDragGestures(
+                        onDragStart = { o ->
+                            zieht = true
+                            fein = false
+                            ms = (o.x / breitePx * dauer).coerceIn(0f, dauer.toFloat())
+                            ziehen(ms.toLong(), false)
+                        },
+                        onDragEnd = {
+                            zieht = false
+                            ziehen(null, false)
+                        },
+                        onDragCancel = {
+                            zieht = false
+                            ziehen(null, false)
+                        }
+                    ) { c, d ->
+                        c.consume()
+                        // Finger weit nach oben weggezogen = Feinsuche (5× langsamer)
+                        fein = c.position.y < -feinGrenze
+                        ms = (ms + d.x / breitePx * dauer * (if (fein) 0.2f else 1f)).coerceIn(0f, dauer.toFloat())
+                        ziehen(ms.toLong(), fein)
+                    }
+                }
+        ) {
+            val y = size.height - 10.dp.toPx()
+            val dick = if (zieht) 5.dp.toPx() else 3.dp.toPx()
+            val w = size.width
+            fun xVon(t: Long) = (t.toFloat() / dauer * w).coerceIn(0f, w)
+            // Hintergrund mit Kapitel-Lücken
+            val starts = (listOf(0L) + Sprecher.videoKapitel.map { it.first }.filter { it in 1 until dauer }).distinct().sorted()
+            val luecke = 2.dp.toPx()
+            starts.forEachIndexed { i, s ->
+                val ende = starts.getOrNull(i + 1) ?: dauer
+                drawLine(Color.White.copy(alpha = 0.3f), Offset(xVon(s) + if (i > 0) luecke / 2 else 0f, y), Offset(xVon(ende) - if (i < starts.lastIndex) luecke / 2 else 0f, y), dick)
+            }
+            // Gesehener Teil
+            val pos = if (zieht) ms.toLong() else Sprecher.posMs
+            drawLine(akzent, Offset(0f, y), Offset(xVon(pos), y), dick, cap = StrokeCap.Round)
+            // SponsorBlock-Abschnitte grün
+            Sprecher.sbAbschnitte.forEach { a -> drawLine(Color(0xFF00C853), Offset(xVon(a.start), y), Offset(xVon(a.ende), y), dick) }
+            // Pin
+            drawCircle(akzent, radius = if (zieht) 9.dp.toPx() else 6.dp.toPx(), center = Offset(xVon(pos), y))
+        }
+    }
+}
+
+/** Doppeltippen ±10 s: kurz das Vorschaubild der neuen Stelle */
+@Composable
+fun SprungVorschau(ms: Long?, modifier: Modifier) {
+    if (ms == null || !VorschauBilder.hat()) return
+    Box(modifier) { VorschauBlase(ms, false, 120.dp) }
 }
 AISNIP_EOF
 
