@@ -37194,6 +37194,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -37437,6 +37438,9 @@ object VideoFeed {
         private set
     var fehlt by mutableStateOf(0)
         private set
+    /** Beim Aktualisieren: so viele Kanäle sind schon geladen (für „12/28“) */
+    var fertig by mutableStateOf(0)
+        private set
     private var ausDatei = false
 
     private fun datei(ctx: Context) = File(ctx.filesDir, "videofeed.json")
@@ -37513,7 +37517,9 @@ object VideoFeed {
             return
         }
         laedt = true
+        fertig = 0
         val zaehler = java.util.concurrent.atomic.AtomicInteger(0)
+        val geschafft = java.util.concurrent.atomic.AtomicInteger(0)
         val neu = withContext(Dispatchers.IO) {
             val tor = Semaphore(6)
             coroutineScope {
@@ -37525,6 +37531,8 @@ object VideoFeed {
                             } catch (_: Exception) {
                                 zaehler.incrementAndGet()
                                 emptyList()
+                            } finally {
+                                fertig = geschafft.incrementAndGet()
                             }
                         }
                     }
@@ -37796,7 +37804,7 @@ fun VideosScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberLa
             IconButton(onClick = {
                 VideosWahl.reiter = "feed"
                 scope.launch { VideoFeed.laden(ctx, erzwingen = true) }
-            }) { Icon(Icons.Default.Refresh, contentDescription = "Feed aktualisieren") }
+            }) { DrehSymbol(VideoFeed.laedt, 24.dp) }
         }
     ) { pad ->
         LazyColumn(
@@ -38008,7 +38016,7 @@ private fun LazyListScope.feedListe() {
             }
         }
         item(key = "f_" + v.t.url) {
-            FeedZeile(v.t, v.kanalId, treffer, VideoFeed.istNeu(v.t.url))
+            FeedZeile(v.t, v.kanalId, treffer, VideoFeed.istNeu(v.t.url), i % 2 == 1)
         }
         if (i == letzteNeue && i < l.lastIndex) item(key = "bis_hier_neu") { BisHierNeu() }
     }
@@ -38035,18 +38043,14 @@ private fun FeedKopf() {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 when {
-                    VideoFeed.laedt -> "⏳ Lädt ${Abos.liste.size} Kanäle …"
+                    VideoFeed.laedt -> "Lädt ${Abos.liste.size} Kanäle …"
                     VideoFeed.stand > 0 -> "${Abos.liste.size} Kanäle · aktualisiert ${vorZeit(VideoFeed.stand)}" +
                         (if (VideoFeed.fehlt > 0) " · ${VideoFeed.fehlt} ohne Antwort" else "")
                     else -> "${Abos.liste.size} Kanäle"
                 },
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f)
             )
-            if (VideoFeed.laedt) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-            else Text(
-                "⟳", color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.clip(CircleShape).clickable { scope.launch { VideoFeed.laden(ctx, erzwingen = true) } }.padding(horizontal = 8.dp, vertical = 2.dp)
-            )
+            FeedAktualisieren { scope.launch { VideoFeed.laden(ctx, erzwingen = true) } }
             Text(
                 "ⓘ", color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.clip(CircleShape).clickable { VideosWahl.hilfe = !VideosWahl.hilfe }.padding(horizontal = 8.dp, vertical = 2.dp)
@@ -38064,7 +38068,7 @@ private fun FeedKopf() {
 }
 
 @Composable
-private fun FeedZeile(t: VideoTreffer, kanalId: String, liste: List<VideoTreffer>, neu: Boolean) {
+private fun FeedZeile(t: VideoTreffer, kanalId: String, liste: List<VideoTreffer>, neu: Boolean, dunkel: Boolean) {
     val ctx = LocalContext.current
     val akzent = MaterialTheme.colorScheme.primary
     WischWeg(
@@ -38072,7 +38076,7 @@ private fun FeedZeile(t: VideoTreffer, kanalId: String, liste: List<VideoTreffer
         onLinks = { VideoListe.dazu(ctx, t.eintrag()) }, linksText = "📺 In die Wiedergabe", linksFarbe = akzent
     ) {
         // Dezent getönte Fläche – 🆕 neu: kräftiger getönt mit Farbstreifen links
-        KachelFlaeche(neu) {
+        KachelFlaeche(neu, dunkel) {
             VideoKachel(t, kanalId, ausblenden = { VideoFeed.ausblenden(ctx, t.url) }) {
                 VideoListe.verlassen()
                 VideoOverlay.oeffnen(ctx, t, liste, "Feed")
@@ -38316,8 +38320,8 @@ private fun KanalAnsicht(id: String, name: String) {
             }
         }
         if (laedt) VideoPlatzhalter(4)
-        videos.forEach { t ->
-            KachelFlaeche(false) {
+        videos.forEachIndexed { i, t ->
+            KachelFlaeche(false, i % 2 == 1) {
                 VideoKachel(t, id) {
                     VideoListe.verlassen()
                     VideoOverlay.oeffnen(ctx, t, videos, titel)
@@ -38519,8 +38523,8 @@ private fun LazyListScope.suchListe(listState: LazyListState) {
         item(key = "suchlaedt") { VideoPlatzhalter(5) }
         return
     }
-    l.forEach { t ->
-        item(key = "s_" + t.url) { SuchZeile(t, l) }
+    l.forEachIndexed { i, t ->
+        item(key = "s_" + t.url) { SuchZeile(t, l, i % 2 == 1) }
     }
     if (SuchStand.weiter.isNotBlank()) item(key = "suchmehr") {
         Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
@@ -38608,9 +38612,9 @@ private fun SuchKopf(listState: LazyListState) {
 }
 
 @Composable
-private fun SuchZeile(t: VideoTreffer, liste: List<VideoTreffer>) {
+private fun SuchZeile(t: VideoTreffer, liste: List<VideoTreffer>, dunkel: Boolean) {
     val ctx = LocalContext.current
-    KachelFlaeche(false) {
+    KachelFlaeche(false, dunkel) {
         VideoKachel(t) {
             VideoListe.verlassen()
             VideoOverlay.oeffnen(ctx, t, liste, "Suche") {
@@ -38635,15 +38639,55 @@ fun GemerktChips(anzahlGemerkt: Int? = null) {
 
 /** Dezent getönte Fläche um ein Video (🆕 neu: kräftiger, mit Farbstreifen links) – mit Luft zum nächsten */
 @Composable
-fun KachelFlaeche(neu: Boolean, inhalt: @Composable () -> Unit) {
+fun KachelFlaeche(neu: Boolean, dunkel: Boolean = false, inhalt: @Composable () -> Unit) {
     val akzent = MaterialTheme.colorScheme.primary
+    // Im Wechsel hell / dunkel – so sind die Videos klar getrennt
+    val grund = when {
+        neu -> akzent.copy(alpha = if (dunkel) 0.10f else 0.18f)
+        dunkel -> Color.Black.copy(alpha = 0.22f)
+        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)
+    }
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 5.dp).height(androidx.compose.foundation.layout.IntrinsicSize.Min)
+        Modifier.fillMaxWidth().padding(vertical = 1.dp).height(androidx.compose.foundation.layout.IntrinsicSize.Min)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (neu) akzent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .background(grund)
     ) {
         if (neu) Box(Modifier.width(4.dp).fillMaxHeight().background(akzent))
         Box(Modifier.weight(1f).padding(8.dp)) { inhalt() }
+    }
+}
+
+/** ⟳ dreht sich, solange geladen wird */
+@Composable
+private fun DrehSymbol(dreht: Boolean, groesse: androidx.compose.ui.unit.Dp, farbe: Color = androidx.compose.material3.LocalContentColor.current) {
+    val winkel = if (dreht) {
+        val t = rememberInfiniteTransition(label = "drehen")
+        t.animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = androidx.compose.animation.core.LinearEasing)), label = "w").value
+    } else 0f
+    Icon(
+        Icons.Default.Refresh, contentDescription = "Feed aktualisieren", tint = farbe,
+        modifier = Modifier.size(groesse).graphicsLayer { rotationZ = winkel }
+    )
+}
+
+/** Großer Aktualisieren-Knopf: beim Laden dreht er sich und zählt mit („12/28“) */
+@Composable
+private fun FeedAktualisieren(tun: () -> Unit) {
+    val akzent = MaterialTheme.colorScheme.primary
+    val laedt = VideoFeed.laedt
+    Row(
+        Modifier.clip(RoundedCornerShape(50))
+            .background(akzent.copy(alpha = if (laedt) 0.25f else 0.15f))
+            .clickable(enabled = !laedt) { tun() }
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        DrehSymbol(laedt, 22.dp, akzent)
+        androidx.compose.animation.AnimatedContent(
+            targetState = if (laedt) "${VideoFeed.fertig}/${Abos.liste.size}" else "Aktualisieren", label = "zaehler"
+        ) { t ->
+            Text(t, color = akzent, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 6.dp))
+        }
     }
 }
 AISNIP_EOF
