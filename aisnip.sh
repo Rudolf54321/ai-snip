@@ -34786,13 +34786,6 @@ object VideoOverlay {
     private var leer = 0
 }
 
-/** Im WLAN (nicht getaktet)? Dann wird mehr auf einmal nachgeladen */
-fun imWlan(ctx: Context): Boolean = try {
-    !(ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).isActiveNetworkMetered
-} catch (_: Exception) {
-    false
-}
-
 /** 🔆 Bildschirm anlassen, solange [an] (Video mit Bild läuft) */
 @Composable
 fun BildschirmAn(an: Boolean) {
