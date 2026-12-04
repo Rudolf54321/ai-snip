@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.28.3 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.29 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,16 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.29 – Video-Overlay & „Worum geht's?“
+
+- ▶ **Video-Overlay:** Videos öffnen jetzt über der Seite – der Hintergrund wird unlesbar weichgezeichnet. Das Video sitzt ganz oben in voller Breite, darunter Titel und Knöpfe (📺＋ · 🎧 Nur Ton · 📝 Worum geht's? · ↗ Teilen) und bis ganz unten die Vorschläge mit großen Bildern – 5 auf einen Blick, ganz unten „⟳ Weitere Videos laden“. Ohne Liste zeigt YouTube „Ähnliche Videos“. Nach unten wischen = Mini-Player, gedreht = ganzer Bildschirm.
+- 📺 **Playlist unter dem Video:** aufklappbar – zugeklappt „Als Nächstes: …“ mit ⏭, aufgeklappt gleiten die Vorschläge nach unten.
+- 📝 **Worum geht's?** Die KI fasst das Video aus den Untertiteln zusammen – mit Kurz/Mittel/Ausführlich, Vorlesen, 🎧 Hörliste und „Frag das Video“-Chat (Antworten mit Zeitmarken).
+- 🎬 **Videos in der Karte:** ganzer Titel (bis 3 Zeilen), darunter „📺＋ Playlist“ und „▶ Als Nächstes“. Erst 4 Videos, „▾ Mehr anzeigen“ bis 10, dann „⟳ Weitere Videos laden“. Filter: Alle · 🆕 Aktuell · 🎯 Zum Ereignis · Hintergrund · Kurz.
+- 🔆 **Bildschirm bleibt an**, solange ein Video mit Bild läuft.
+- 🎧 **Im Hintergrund:** Beim ersten Video fragt AI Snip einmal, was beim Verlassen passieren soll – Bild-im-Bild oder im Hintergrund weiterhören. In der Statusleiste mit ⏮ Video · ⏪ · ⏯ · ⏩ · ⏭ Video, wenn die Playlist läuft. Minimiert schaltet YouTube nach 30 s auf „Nur Ton“ (spart Daten), zurück in der App kommt das Bild wieder.
+- 🧩 **Video-Modul 1.1** nötig für „Weitere laden“ und „Ähnliche Videos“ – AI Snip zeigt das Update unter 🎬 Video-Player an.
+
 ## Neu in AI Snip 3.28.3 – Aufgeräumte Filter & neue Stimmen
 
 - ⚙ **Filter in einer Zeile:** Oben im Feed steht jetzt eine schmale Zeile mit dem, was gilt – z. B. „Ungelesen · ⚽ Sport · 🔒 2 🔎“. Aktive Filter sind farbig, ✕ setzt zurück. Antippen klappt sie weich auf: Ansicht (Alle/Ungelesen), Themen mehrzeilig (nichts mehr abgeschnitten) und 🔒 Bezahlschranke als eigener Block mit „Alternativen · Ausblenden · Zeigen“, Stand der Suche, „👁 Ansehen“ und „📶 Nur im WLAN“. Der Feed beginnt dadurch deutlich weiter oben.
@@ -430,7 +440,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.28.3
+3.29
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -3797,6 +3807,9 @@ object ArtikelLeser {
 
     suspend fun lade(url: String): ArtikelText = if (url.startsWith("scan:")) {
         scanArtikel(url) ?: throw AiFehler("E723", "Scan nicht gefunden – vielleicht gelöscht")
+    } else if (url.startsWith("ytsub:")) {
+        // 📝 „Worum geht's?“ – Untertitel eines YouTube-Videos
+        VideoText.artikel(App.ctx, url.removePrefix("ytsub:"))
     } else if (url.startsWith("alt:")) {
         // 🧩 Alle freien Alternativen zu einem Bezahlartikel zusammen
         Alternativen.artikel(App.ctx, url.removePrefix("alt:"))
@@ -8250,6 +8263,12 @@ object Einst {
     var videoAutoWeiter by BoolP("video_auto_weiter", true)
     var sbAn by BoolP("sb_an", true)
     var sbArten by StrP("sb_arten", "sponsor,selfpromo,interaction")
+    /** 3.29: Video beim Verlassen der App: "pip" (Bild-im-Bild) · "ton" (im Hintergrund weiterhören) · "" = einmal fragen */
+    var videoVerlassen by StrP("video_verlassen", "")
+    /** 📺 Playlist-Leiste im Video-Overlay aufgeklappt */
+    var videoListeOffen by BoolP("video_liste_offen", false)
+    /** Minimiert: nach 30 s bei YouTube auf „Nur Ton“ (spart Daten) */
+    var videoHgTon by BoolP("video_hg_ton", true)
     var videoMerken by BoolP("video_merken", true)
     var videoBenachrichtigung by BoolP("video_benachrichtigung", true)
     // 3.3: Standard-Auflösung (0 = Auto, sonst Zeilen wie 480)
@@ -10991,7 +11010,7 @@ object Schlaf {
 @Composable
 fun HoerKnopf(url: String, titel: String, quelle: String, bild: String, farbe: Color = Color.Unspecified) {
     val ctx = LocalContext.current
-    if (!url.startsWith("http") && !url.startsWith("scan:")) return
+    if (!url.startsWith("http") && !url.startsWith("scan:") && !url.startsWith("ytsub:")) return
     val drin = Hoerliste.enthaelt(url)
     Box(
         Modifier
@@ -12534,6 +12553,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.draw.blur
 
 class MainActivity : FragmentActivity() {
 
@@ -12558,7 +12578,15 @@ class MainActivity : FragmentActivity() {
             AiSnipTheme {
                 // Die App bleibt unter dem Sperrbildschirm erhalten – nach dem Entsperren ist man an derselben Stelle
                 Box(Modifier.fillMaxSize()) {
-                    AppRoot(schnell, { schnell = false }, startTab) { startTab = null }
+                    // ▶ Video-Overlay offen: Hintergrund unlesbar weichzeichnen
+                    Box(
+                        Modifier.fillMaxSize().then(
+                            if (VideoOverlay.offen && !Video.pip) Modifier.blur(28.dp) else Modifier
+                        )
+                    ) {
+                        AppRoot(schnell, { schnell = false }, startTab) { startTab = null }
+                    }
+                    VideoOverlayAnsicht()
                     if (!entsperrt) {
                         SperrScreen(onZurueck = { moveTaskToBack(true) }) { entsperren() }
                     }
@@ -12572,6 +12600,8 @@ class MainActivity : FragmentActivity() {
         if (intent.getBooleanExtra("schnell", false)) schnell = true
         intent.getStringExtra("tab")?.let { startTab = it }
         intent.getStringExtra("artikel")?.let { Start.artikel = it }
+        // Antippen der Video-Benachrichtigung: Overlay an der laufenden Stelle
+        if (intent.getBooleanExtra("video", false)) VideoOverlay.zeigen()
         intent.getStringExtra("seite")?.let {
             Start.vorlesen = intent.getBooleanExtra("vorlesen", false)
             Start.seite = it
@@ -12603,7 +12633,8 @@ class MainActivity : FragmentActivity() {
     /** Home-Taste während ein Video läuft: als kleines Fenster weiterspielen (Bild-in-Bild). */
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (Video.sichtbar && Sprecher.modus == Modus.VIDEO && Sprecher.spricht) {
+        // „🎧 Im Hintergrund weiterhören“ gewählt: kein Bild-im-Bild, Steuerung in der Statusleiste
+        if (Video.sichtbar && Sprecher.modus == Modus.VIDEO && Sprecher.spricht && Einst.videoVerlassen != "ton" && !Sprecher.nurTon) {
             try {
                 val w = Sprecher.videoBreite.coerceAtLeast(1)
                 val h = Sprecher.videoHoehe.coerceAtLeast(1)
@@ -12614,6 +12645,17 @@ class MainActivity : FragmentActivity() {
                 DevLog.log("E488", "Bild-in-Bild nicht möglich", e)
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        HintergrundTon.da(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Minimiert: nach 30 s bei YouTube auf „Nur Ton“
+        HintergrundTon.weg(this)
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
@@ -12728,7 +12770,10 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
         oeffne("sammlung")
     }
     val zeigeArtikel: (String) -> Unit = {
-        if (it.startsWith("neues:")) {
+        if (it.startsWith("video:")) {
+            // Videos öffnen im Overlay (Hintergrund weichgezeichnet)
+            VideoOverlay.oeffnenUrl(App.ctx, it.removePrefix("video:"))
+        } else if (it.startsWith("neues:")) {
             // Gemerkte „Was ist neu“-Karte
             Neuigkeiten.fokus = it.removePrefix("neues:").substringBefore('|').takeIf { n -> n != "alle" }
             oeffne("neues_alle")
@@ -12744,10 +12789,8 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
         }
     }
     Navi.zeigeArtikel = zeigeArtikel
-    val oeffneVideo: () -> Unit = {
-        artikelUrl = Sprecher.videoSeite
-        oeffne("video")
-    }
+    Navi.oeffne = oeffne
+    val oeffneVideo: () -> Unit = { VideoOverlay.zeigen() }
     LaunchedEffect(Unit) { UpdateStand.pruefen() }
     // Aus einer Benachrichtigung (Stichwort-Alarm / Eilmeldung): direkt zum Artikel mit Zusammenfassung
     val startArtikel = Start.artikel
@@ -12924,6 +12967,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
         val scanSeite = seite == "scannen" || seite == "scankamera" || seite == "serie"
         LaunchedEffect(seite) { SpielerSicht.trotzdem = false }
         val leisteZeigen = Sprecher.textId != null && !Sprecher.schliesst && !Video.pip && seite != "video" && seite != "videoeinst" &&
+            !VideoOverlay.offen &&
             (!scanSeite || SpielerSicht.trotzdem)
         val mini = Sprecher.modus == Modus.VIDEO && Einst.videoMini
         androidx.compose.animation.AnimatedVisibility(
@@ -19005,6 +19049,8 @@ class VorleseService : Service() {
             "weiter" -> Sprecher.weiter(this)
             "vor" -> Sprecher.vor(this)
             "zurueck" -> Sprecher.zurueck(this)
+            "videoVor" -> VideoListe.naechster(this)
+            "videoZurueck" -> VideoListe.vorheriger(this)
             "stopp" -> {
                 Sprecher.beenden(this)
                 return START_NOT_STICKY
@@ -19074,10 +19120,35 @@ class VorleseService : Service() {
             )
             // Antippen öffnet AI Snip – bei Artikeln und Scans direkt beim vorgelesenen Text
             val ziel = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            Sprecher.textId?.takeIf { it.startsWith("http") || it.startsWith("scan:") }?.let { ziel.putExtra("artikel", it) }
+            Sprecher.textId?.takeIf { it.startsWith("http") || it.startsWith("scan:") || it.startsWith("ytsub:") }?.let { ziel.putExtra("artikel", it) }
+            if (Sprecher.modus == Modus.VIDEO) ziel.putExtra("video", true)
             val oeffnen = PendingIntent.getActivity(ctx, 3, ziel, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val video = Sprecher.modus == Modus.VIDEO
             val sitzung = Sprecher.sitzung(ctx)
+            // 📺 Playlist läuft: ⏮ Video · −10 s · ⏯ · +10 s · ⏭ Video
+            if (video && VideoListe.aktiv()) {
+                return NotificationCompat.Builder(ctx, KANAL)
+                    .setSmallIcon(R.drawable.ic_tile)
+                    .setContentTitle(Sprecher.titel.ifBlank { "Video" })
+                    .setContentText((VideoListe.position()?.let { (nr, m) -> "📺 $nr/$m · " } ?: "") + Sprecher.status())
+                    .setLargeIcon(Sprecher.bild)
+                    .setContentIntent(oeffnen)
+                    .setOngoing(Sprecher.spricht)
+                    .setDeleteIntent(aktion(ctx, "stopp", 14))
+                    .setSilent(true)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .addAction(android.R.drawable.ic_media_previous, "Video zurück", aktion(ctx, "videoZurueck", 15))
+                    .addAction(android.R.drawable.ic_media_rew, "−10 s", aktion(ctx, "zurueck", 12))
+                    .addAction(
+                        if (Sprecher.spricht) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                        if (Sprecher.spricht) "Pause" else "Weiter",
+                        aktion(ctx, if (Sprecher.spricht) "pause" else "weiter", 10)
+                    )
+                    .addAction(android.R.drawable.ic_media_ff, "+10 s", aktion(ctx, "vor", 13))
+                    .addAction(android.R.drawable.ic_media_next, "Nächstes Video", aktion(ctx, "videoVor", 16))
+                    .setStyle(MedienStil().setMediaSession(sitzung.sessionToken).setShowActionsInCompactView(0, 2, 4))
+                    .build()
+            }
             return NotificationCompat.Builder(ctx, KANAL)
                 .setSmallIcon(R.drawable.ic_tile)
                 .setContentTitle(Sprecher.titel.ifBlank { if (video) "Video" else "Zusammenfassung" })
@@ -23168,7 +23239,7 @@ fun ArtikelAnsicht(
                     if (e != null && !fasst) karte = true
                     else teilen(ctx, a.titel + (if (a.url.startsWith("http")) "\n" + a.url else ""))
                 }))
-                if (a.url.startsWith("http") || istScan) {
+                if (a.url.startsWith("http") || istScan || a.url.startsWith("ytsub:")) {
                     val drin = Hoerliste.enthaelt(a.url)
                     add(Aktion(if (drin) "🎧✓" else "🎧", "Hörliste", farbe = 0xFFAB47BC, tun = {
                         if (drin) Hoerliste.entfernen(a.url) else {
@@ -24987,6 +25058,7 @@ val FEHLERCODES = listOf(
     "E755" to "Video-Modul: Download fehlgeschlagen",
     "E756" to "YouTube: Abspiel-Anleitung (DASH) unlesbar",
     "E757" to "Videos zum Thema: Suche fehlgeschlagen",
+    "E758" to "Video: keine Untertitel für „Worum geht's?“",
     "E495" to "Sichern / Wiederherstellen fehlgeschlagen",
     "E496" to "Wöchentliche Sicherung in Downloads fehlgeschlagen",
     "E455" to "Offline-Kopie eines gemerkten Artikels nicht möglich",
@@ -25163,6 +25235,9 @@ fun VideoPlayerKarte() {
             style = MaterialTheme.typography.bodySmall
         )
         Schalter("📺 Playlist: automatisch das nächste Video", Einst.videoAutoWeiter) { Einst.videoAutoWeiter = it }
+        Text("Wenn du AI Snip verlässt, während ein Video läuft", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
+        Chips(listOf("pip" to "▣ Bild-im-Bild", "ton" to "🎧 Im Hintergrund weiterhören", "" to "Fragen"), Einst.videoVerlassen) { Einst.videoVerlassen = it }
+        Schalter("🎧 Minimiert: YouTube nach 30 s nur als Ton (spart Daten)", Einst.videoHgTon) { Einst.videoHgTon = it }
         Text("🎬 YouTube ohne Werbung (Video-Modul)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
         VideoModulKarte()
         SponsorBlockWahl()
@@ -25840,6 +25915,9 @@ val HILFE = listOf(
         "🎬 Videos zum Thema: in jeder Karte über dem Originaltext aufklappen – tagesschau und YouTube, „Zum Ereignis“ und „Hintergrund“. Antippen = ansehen, 📺＋ = in die Playlist (lange drücken = als Nächstes), „📺＋ Alle“ nimmt alle zum Ereignis.",
         "🧩 Video-Modul „AI Snip Video“: kleine Zusatz-App mit offenem Quellcode, holt YouTube-Videos ohne Werbung. Installieren: Einstellungen → 🎬 Video-Player → „⬇ Video-Modul installieren“. Sperrt YouTube („kein Bot“), versucht das Modul es über Mobilfunk, dann mit Konto (am besten ein Zweitkonto) – „🔑 Kurz anmelden“ / „🤖 Captcha lösen“ erscheinen dann am Video.",
         "⏭ SponsorBlock: überspringt Sponsor, Eigenwerbung, Abo-Bitten (einstellbar unter 🎬 Video-Player). Nach dem Sprung kurz „↶“ = doch ansehen. „ohne Sponsor 8:40“ zeigt vorher die echte Länge.",
+        "▶ Video-Overlay: Videos öffnen über der aktuellen Seite – Hintergrund weichgezeichnet, Video ganz oben, darunter 📺 Playlist (aufklappbar, zu: „Als Nächstes“ mit ⏭) und die Vorschläge (5 auf einen Blick, ganz unten „⟳ Weitere Videos laden“). Nach unten wischen = Mini-Player, drehen = ganzer Bildschirm. Der Bildschirm bleibt an, solange ein Video mit Bild läuft.",
+        "📝 Worum geht's? (im Video-Overlay): KI-Zusammenfassung aus den Untertiteln – mit Kurz/Mittel/Ausführlich, Vorlesen, Hörliste und Fragen-Chat wie bei Artikeln. Geht nur bei Videos mit Untertiteln.",
+        "🎧 App verlassen während ein Video läuft: Bild-im-Bild oder im Hintergrund weiterhören (Steuerung in der Statusleiste mit ⏮ ⏪ ⏯ ⏩ ⏭, bei Playlist auch ganzes Video vor/zurück). Minimiert schaltet YouTube nach 30 s auf „Nur Ton“ – zurück in der App kommt das Bild wieder (Einstellungen → 🎬 Video-Player).",
         "📺 Video-Playlist: Gemerkt → 📺 Videos oder im Player „📺 Playlist“. Automatisch weiter, ⏮/⏭ Video, Gesehene entfernen. 🎧 Nur Ton = YouTube-Video nur hören (spart Daten, läuft gesperrt). Kapitel unter dem Video antippen = springen.",
         "Steuerung liegt auf dem Video: einmal tippen = ein-/ausblenden. ⏪ ▶ ⏩ in der Mitte, unten Zeitleiste, Tempo und ⛶ Vollbild, oben ▣ Bild-im-Bild und ⚙ Player-Einstellungen.",
         "Gesten: Doppeltippen links/rechts = 10 s zurück/vor (weiter tippen = 20 s, 30 s …). Rechts wischen = Lautstärke, links = Helligkeit. Gedrückt halten = 2×. Nach unten wischen = Mini-Player.",
@@ -32651,6 +32729,7 @@ import java.util.concurrent.ConcurrentHashMap
 /** Öffnen von Seiten aus Stellen ohne eigenen Navigations-Zugriff (wird in MainActivity gesetzt) */
 object Navi {
     var zeigeArtikel: (String) -> Unit = {}
+    var oeffne: (String) -> Unit = {}
 }
 
 /** Ein gefundenes Video ([dauer] in Sekunden, [quelle] „yt“ oder „ts“ = tagesschau) */
@@ -32666,8 +32745,12 @@ data class VideoTreffer(
 object VideoSuche {
     class Ergebnis(
         val ereignis: List<VideoTreffer>, val hintergrund: List<VideoTreffer>,
-        val ytFehlt: Boolean, val fehler: String?, val fehlerArt: String = ""
-    )
+        val ytFehlt: Boolean, val fehler: String?, val fehlerArt: String = "",
+        /** Nachgeladene („⟳ Weitere Videos laden“) und Merkmal für die nächste Seite */
+        val weitere: List<VideoTreffer> = emptyList(), val weiter: String = ""
+    ) {
+        val alle: List<VideoTreffer> get() = (ereignis + hintergrund + weitere).distinctBy { it.url }
+    }
 
     private val zwischen = ConcurrentHashMap<String, Ergebnis>()
 
@@ -32708,9 +32791,12 @@ object VideoSuche {
         var ytFehlt = false
         var fehler: String? = null
         var art = ""
+        var weiter = ""
         if (VideoModul.da(ctx)) {
             try {
-                alle += VideoModul.suche(ctx, kern, 15)
+                val seite = VideoModul.sucheSeite(ctx, kern, 20)
+                weiter = seite.weiter
+                alle += seite.treffer
                     .filter { !it.shorts && (it.live || it.dauer in 30..4 * 3600) }
                     .map { VideoTreffer(it.url, it.titel, it.kanal, it.bild, it.dauer, it.datum, it.live, "yt") }
             } catch (e: AiFehler) {
@@ -32718,8 +32804,8 @@ object VideoSuche {
                 art = VideoModul.letzterFehler
             }
         } else ytFehlt = true
-        val kandidaten = alle.distinctBy { it.url }.distinctBy { it.titel.lowercase().take(50) }.take(20)
-        if (kandidaten.isEmpty()) return@withContext Ergebnis(emptyList(), emptyList(), ytFehlt, fehler, art)
+        val kandidaten = alle.distinctBy { it.url }.distinctBy { it.titel.lowercase().take(50) }.take(24)
+        if (kandidaten.isEmpty()) return@withContext Ergebnis(emptyList(), emptyList(), ytFehlt, fehler, art, weiter = weiter)
         val passend = try {
             Ai.gleichesThema(titel, a.text.take(300), kandidaten.map { it.titel + " (" + it.kanal + ")" })
         } catch (_: Exception) {
@@ -32729,9 +32815,25 @@ object VideoSuche {
         val ereignis = passend.map { kandidaten[it] }
             .sortedWith(compareBy<VideoTreffer> { rang(it.kanal) / 10 }.thenByDescending { if (it.datum > 0) it.datum else jetzt - 86_400_000L })
             .take(8)
-        val hintergrund = kandidaten.filter { it !in ereignis }.filter { aehnlich(titel, it.titel) >= 0.25 }
-            .sortedBy { rang(it.kanal) }.take(4)
-        Ergebnis(ereignis, hintergrund, ytFehlt, fehler, art).also { if (fehler == null) zwischen[schluessel] = it }
+        val hintergrund = kandidaten.filter { it !in ereignis }.filter { aehnlich(titel, it.titel) >= 0.2 }
+            .sortedBy { rang(it.kanal) }
+        Ergebnis(ereignis, hintergrund, ytFehlt, fehler, art, weiter = weiter).also { if (fehler == null) zwischen[schluessel] = it }
+    }
+
+    /** ⟳ Weitere Videos laden – nächste Seite der YouTube-Suche (Modul ab 1.1) */
+    suspend fun mehr(ctx: Context, a: ArtikelText): Ergebnis? = withContext(Dispatchers.IO) {
+        val schluessel = a.url.ifBlank { a.titel }
+        val e = zwischen[schluessel] ?: return@withContext null
+        if (e.weiter.isBlank()) return@withContext e
+        val seite = try {
+            VideoModul.weiter(ctx, e.weiter)
+        } catch (_: Exception) {
+            return@withContext Ergebnis(e.ereignis, e.hintergrund, e.ytFehlt, "Für „Weitere laden“ bitte das Video-Modul aktualisieren", "", e.weitere, "")
+        }
+        val schon = e.alle.map { it.url }.toSet()
+        val neu = seite.treffer.filter { !it.shorts && (it.live || it.dauer in 30..4 * 3600) && it.url !in schon }
+            .map { VideoTreffer(it.url, it.titel, it.kanal, it.bild, it.dauer, it.datum, it.live, "yt") }
+        Ergebnis(e.ereignis, e.hintergrund, e.ytFehlt, null, "", e.weitere + neu, seite.weiter).also { zwischen[schluessel] = it }
     }
 
     /** tagesschau-Suche (frei, direkte Videodateien) – Format kann sich ändern, darum sehr vorsichtig gelesen */
@@ -32775,21 +32877,26 @@ fun vorZeit(ms: Long): String {
 
 /** Video öffnen (Video-Seite mit Bild) – gehört dann nicht zur Playlist */
 fun videoOeffnen(t: VideoTreffer) {
-    Video.auswahl(t.titel, t.bild)
-    Navi.zeigeArtikel("video:" + t.url)
+    VideoOverlay.oeffnen(App.ctx, t)
 }
 
 /**
  * 🎬 Zeile „Videos zum Thema ▾“ über dem Originaltext – sucht erst beim Aufklappen (spart Daten und KI).
+ * Erst 4 Videos, „▾ Mehr anzeigen“ bis 10, dann „⟳ Weitere Videos laden“. Filter: Alle · 🆕 Aktuell · 🎯 Zum Ereignis · Hintergrund · Kurz.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VideoBereich(a: ArtikelText) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val schluessel = a.url.ifBlank { a.titel }
     var offen by remember(schluessel) { mutableStateOf(false) }
     var erg by remember(schluessel) { mutableStateOf(VideoSuche.gemerkt(schluessel)) }
     var sucht by remember(schluessel) { mutableStateOf(false) }
     var runde by remember(schluessel) { mutableIntStateOf(0) }
+    var filter by remember(schluessel) { mutableStateOf("alle") }
+    var zeigen by remember(schluessel) { mutableIntStateOf(4) }
+    var laedtMehr by remember(schluessel) { mutableStateOf(false) }
     LaunchedEffect(offen, runde) {
         if (offen && erg == null) {
             sucht = true
@@ -32798,7 +32905,17 @@ fun VideoBereich(a: ArtikelText) {
         }
     }
     val e = erg
-    val anzahl = (e?.ereignis?.size ?: 0) + (e?.hintergrund?.size ?: 0)
+    val alle = e?.alle.orEmpty()
+    val ereignisUrls = e?.ereignis?.map { it.url }?.toSet().orEmpty()
+    val jetzt = System.currentTimeMillis()
+    fun aktuell(t: VideoTreffer) = t.datum > 0 && jetzt - t.datum < 7 * 86_400_000L
+    val gefiltert = when (filter) {
+        "aktuell" -> alle.filter { aktuell(it) }.sortedByDescending { it.datum }
+        "ereignis" -> alle.filter { it.url in ereignisUrls }
+        "hintergrund" -> alle.filter { it.url !in ereignisUrls }
+        "kurz" -> alle.filter { it.dauer in 1..599 }
+        else -> alle
+    }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -32811,8 +32928,9 @@ fun VideoBereich(a: ArtikelText) {
                         when {
                             sucht -> "⏳ wird gesucht …"
                             e == null -> "Antippen – sucht passende Videos (werbefrei)"
-                            anzahl == 0 -> "Keine passenden Videos gefunden"
-                            else -> "$anzahl Videos" + (VideoListe.liste.size.takeIf { it > 0 }?.let { " · 📺 Playlist $it" } ?: "")
+                            alle.isEmpty() -> "Keine passenden Videos gefunden"
+                            else -> "${alle.size} Videos" + (e.ereignis.size.takeIf { it > 0 }?.let { " · 🎯 $it zum Ereignis" } ?: "") +
+                                (VideoListe.liste.size.takeIf { it > 0 }?.let { " · 📺 $it" } ?: "")
                         },
                         style = MaterialTheme.typography.labelSmall
                     )
@@ -32836,32 +32954,50 @@ fun VideoBereich(a: ArtikelText) {
                             runde++
                         }
                     }
-                    if (e.ereignis.isNotEmpty()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "Zum Ereignis", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = {
-                                e.ereignis.forEach { t ->
-                                    if (!VideoListe.enthaelt(t.url)) VideoListe.dazu(ctx, VideoEintrag(t.url, t.titel, t.kanal, t.bild, t.dauer))
-                                }
-                            }) { Text("📺＋ Alle") }
+                    if (alle.isNotEmpty()) {
+                        // Filter
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                "alle" to "Alle", "aktuell" to "🆕 Aktuell", "ereignis" to "🎯 Zum Ereignis",
+                                "hintergrund" to "Hintergrund", "kurz" to "Kurz < 10 Min."
+                            ).forEach { (k, n) ->
+                                FilterChip(selected = filter == k, onClick = { filter = k; zeigen = 4 }, label = { Text(n) })
+                            }
                         }
-                        e.ereignis.forEach { VideoZeile(it) }
-                    }
-                    if (e.hintergrund.isNotEmpty()) {
-                        Text(
-                            "Hintergrund", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        e.hintergrund.forEach { VideoZeile(it) }
-                    }
-                    if (anzahl > 0) {
-                        Text(
-                            "Antippen = ansehen · 📺＋ = in die Playlist (lange drücken = als Nächstes)",
-                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (gefiltert.isEmpty()) {
+                            Text("Keine Videos für diesen Filter.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        gefiltert.take(zeigen).forEach { t ->
+                            VideoZeile(t, zumEreignis = t.url in ereignisUrls) {
+                                VideoListe.verlassen()
+                                VideoOverlay.oeffnen(ctx, t, gefiltert, "Zum Thema") {
+                                    VideoSuche.mehr(ctx, a)?.also { erg = it }?.alle.orEmpty()
+                                }
+                            }
+                        }
+                        when {
+                            gefiltert.size > zeigen && zeigen < 10 -> TextButton(
+                                onClick = { zeigen = 10 }, modifier = Modifier.fillMaxWidth()
+                            ) { Text("▾ Mehr anzeigen (${minOf(gefiltert.size, 10)})") }
+                            gefiltert.size > zeigen -> TextButton(
+                                onClick = { zeigen += 10 }, modifier = Modifier.fillMaxWidth()
+                            ) { Text("▾ Noch ${minOf(gefiltert.size - zeigen, 10)} anzeigen") }
+                            e.weiter.isNotBlank() -> TextButton(
+                                enabled = !laedtMehr,
+                                onClick = {
+                                    laedtMehr = true
+                                    scope.launch {
+                                        VideoSuche.mehr(ctx, a)?.let { erg = it }
+                                        zeigen += 10
+                                        laedtMehr = false
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(if (laedtMehr) "⏳ Lädt …" else "⟳ Weitere Videos laden") }
+                        }
+                        if (zeigen > 4) {
+                            TextButton(onClick = { zeigen = 4 }, modifier = Modifier.fillMaxWidth()) { Text("▴ Weniger") }
+                        }
                     }
                 }
             }
@@ -32869,10 +33005,9 @@ fun VideoBereich(a: ArtikelText) {
     }
 }
 
-/** Eine Video-Zeile: Vorschau mit Dauer, Titel, Kanal · Alter · SponsorBlock, 📺＋ */
-@OptIn(ExperimentalFoundationApi::class)
+/** Eine Video-Zeile: Vorschau mit Dauer · ganzer Titel (bis 3 Zeilen) · Kanal · Alter · darunter die Aktionen */
 @Composable
-fun VideoZeile(t: VideoTreffer) {
+fun VideoZeile(t: VideoTreffer, zumEreignis: Boolean = false, tippen: () -> Unit = { videoOeffnen(t) }) {
     val ctx = LocalContext.current
     var sb by remember(t.url) { mutableStateOf<Long?>(null) }
     LaunchedEffect(t.url) {
@@ -32881,42 +33016,52 @@ fun VideoZeile(t: VideoTreffer) {
         }
     }
     val drin = VideoListe.enthaelt(t.url)
+    val neu = t.datum > 0 && System.currentTimeMillis() - t.datum < 3 * 86_400_000L
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { videoOeffnen(t) }.padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { tippen() }.padding(vertical = 4.dp),
+        verticalAlignment = Alignment.Top
     ) {
         VideoVorschau(t.bild, t.dauer, Modifier.size(width = 120.dp, height = 68.dp), t.live)
-        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-            Text(t.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(t.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Text(
-                listOf(t.kanal, vorZeit(t.datum)).filter { it.isNotBlank() }.joinToString(" · "),
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1
+                listOf(
+                    if (zumEreignis) "🎯" else "", t.kanal, (if (neu) "🆕 " else "") + vorZeit(t.datum)
+                ).filter { it.isNotBlank() }.joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            val s = sb
-            if (s != null && s > 0 && t.dauer > 0) {
-                Text(
-                    "⏭ ohne Sponsor " + dauerText(t.dauer - s / 1000),
-                    style = MaterialTheme.typography.labelSmall, color = Color(0xFF43A047), fontWeight = FontWeight.Bold
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                ZeilenKnopf(if (drin) "✓ Playlist" else "📺＋ Playlist", drin) {
+                    if (drin) {
+                        VideoListe.entfernen(t.url)
+                        Toast.makeText(ctx, "Aus der Playlist entfernt", Toast.LENGTH_SHORT).show()
+                    } else VideoListe.dazu(ctx, VideoEintrag(t.url, t.titel, t.kanal, t.bild, t.dauer))
+                }
+                ZeilenKnopf("▶ Als Nächstes", false) {
+                    VideoListe.dazu(ctx, VideoEintrag(t.url, t.titel, t.kanal, t.bild, t.dauer), alsNaechstes = true)
+                }
+                val s = sb
+                if (s != null && s > 0 && t.dauer > 0) {
+                    Text(
+                        "⏭ " + dauerText(t.dauer - s / 1000),
+                        style = MaterialTheme.typography.labelSmall, color = Color(0xFF43A047), fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
-        Text(
-            if (drin) "✓" else "📺＋", fontSize = 15.sp,
-            color = if (drin) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .combinedClickable(
-                    onClick = {
-                        if (drin) {
-                            VideoListe.entfernen(t.url)
-                            Toast.makeText(ctx, "Aus der Playlist entfernt", Toast.LENGTH_SHORT).show()
-                        } else VideoListe.dazu(ctx, VideoEintrag(t.url, t.titel, t.kanal, t.bild, t.dauer))
-                    },
-                    onLongClick = { VideoListe.dazu(ctx, VideoEintrag(t.url, t.titel, t.kanal, t.bild, t.dauer), alsNaechstes = true) }
-                )
-                .padding(10.dp)
-        )
     }
+}
+
+@Composable
+private fun ZeilenKnopf(text: String, an: Boolean, tun: () -> Unit) {
+    Text(
+        text, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
+        color = if (an) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+        modifier = Modifier.clip(RoundedCornerShape(50))
+            .background(if (an) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+            .clickable { tun() }.padding(horizontal = 9.dp, vertical = 4.dp)
+    )
 }
 
 /** YouTube-Treffer brauchen das Modul */
@@ -33218,6 +33363,7 @@ object VideoStart {
                 b = j.optString("bild").ifBlank { b }
                 Video.auswahl(t, b)
                 Sprecher.videoStart(c, seite, yt, t, b, j, nurTon)
+                VideoVerlauf.merken(c, yt, t, j, b)
             } else {
                 Video.auswahl(t, b)
                 Sprecher.videoStart(c, seite, direkt!!, t, b)
@@ -33306,6 +33452,8 @@ object VideoListe {
     fun waehlen(url: String) {
         val e = liste.firstOrNull { it.url == url } ?: return
         aktuell = url
+        // Aus der Playlist gestartet: Leiste im Overlay aufgeklappt
+        Einst.videoListeOffen = true
         Video.auswahl(e.titel, e.bild)
     }
 
@@ -33573,6 +33721,44 @@ object VideoModul {
         }
     }
 
+    /** Eine Seite Treffer + Merkmal für „Weitere laden“ (leer = keine weiteren) */
+    class Seite(val treffer: List<Treffer>, val weiter: String)
+
+    private fun treffer(o: JSONObject): List<Treffer> {
+        val a = o.optJSONArray("treffer") ?: JSONArray()
+        return (0 until a.length()).map { i ->
+            val t = a.getJSONObject(i)
+            Treffer(
+                t.optString("url"), t.optString("titel"), t.optString("kanal"), t.optLong("dauer"), t.optString("bild"),
+                t.optLong("datum"), t.optBoolean("live"), t.optBoolean("shorts"), t.optLong("aufrufe")
+            )
+        }
+    }
+
+    /** Ab Modul 1.1 (API 2): Suche mit Fortsetzung */
+    suspend fun sucheSeite(ctx: Context, anfrage: String, max: Int = 20): Seite = withContext(Dispatchers.IO) {
+        val o = rufe(ctx, "suche", anfrage, max)
+        Seite(treffer(o), o.optString("weiter"))
+    }
+
+    suspend fun weiter(ctx: Context, merkmal: String): Seite = withContext(Dispatchers.IO) {
+        if (merkmal.isBlank()) return@withContext Seite(emptyList(), "")
+        val o = rufe(ctx, "weiter", merkmal)
+        Seite(treffer(o), o.optString("weiter"))
+    }
+
+    /** Ähnliche Videos (Modul ab 1.1) */
+    suspend fun aehnlich(ctx: Context, url: String): List<Treffer> = withContext(Dispatchers.IO) { treffer(rufe(ctx, "aehnlich", url)) }
+
+    suspend fun vorschlaege(ctx: Context, text: String): List<String> = withContext(Dispatchers.IO) {
+        try {
+            val a = rufe(ctx, "vorschlaege", text).optJSONArray("vorschlaege") ?: JSONArray()
+            (0 until a.length()).map { a.getString(it) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     /** Videoadressen eines YouTube-Videos (gemerkt für 4 Stunden – die Adressen laufen später ab) */
     private val zwischen = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, JSONObject>>()
 
@@ -33777,6 +33963,739 @@ object SponsorBlock {
             bis = maxOf(bis, a.ende)
         }
         return s
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/VideoOverlay.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/VideoOverlay.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.app.Activity
+import android.content.Context
+import android.content.res.Configuration
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Treffer aus dem Modul → Video-Zeile */
+fun VideoModul.Treffer.alsTreffer() = VideoTreffer(url, titel, kanal, bild, dauer, datum, live, "yt")
+
+/**
+ * ▶ Video-Overlay – für die ganze App gleich (Karten, Playlist, Feed, später Videos-Reiter):
+ * Hintergrund weichgezeichnet, Video ganz oben in voller Breite, darunter die Playlist (aufklappbar)
+ * und eine Liste mit Vorschlägen (5 auf einen Blick). Gedreht = ganzer Bildschirm.
+ */
+object VideoOverlay {
+    var offen by mutableStateOf(false)
+        private set
+    /** Was gerade geladen wird / zuletzt geöffnet wurde */
+    var seite by mutableStateOf("")
+        private set
+    var liste by mutableStateOf<List<VideoTreffer>>(emptyList())
+        private set
+    var listenTitel by mutableStateOf("")
+        private set
+    private var mehr: (suspend () -> List<VideoTreffer>)? = null
+    var mehrDa by mutableStateOf(false)
+        private set
+    var laedt by mutableStateOf(false)
+        private set
+    var fehler by mutableStateOf<String?>(null)
+        private set
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var aehnlichFuer = ""
+
+    /** Video öffnen – [liste] = Vorschläge darunter (leer = bei YouTube „Ähnliche Videos“) */
+    fun oeffnen(
+        ctx: Context, t: VideoTreffer, liste: List<VideoTreffer> = emptyList(), titel: String = "Zum Thema",
+        mehr: (suspend () -> List<VideoTreffer>)? = null
+    ) {
+        if (t.titel.isNotBlank()) Video.auswahl(t.titel, t.bild)
+        if (liste.isNotEmpty()) {
+            this.liste = liste
+            listenTitel = titel
+            this.mehr = mehr
+            mehrDa = mehr != null
+        } else if (this.liste.none { it.url == t.url }) {
+            this.liste = emptyList()
+            listenTitel = ""
+            this.mehr = null
+            mehrDa = false
+        }
+        offen = true
+        starten(ctx, t.url, t.titel.ifBlank { Video.titel }, t.bild.ifBlank { Video.bild })
+    }
+
+    fun oeffnenUrl(ctx: Context, url: String) =
+        oeffnen(ctx, VideoTreffer(url, Video.titel, "", Video.bild, 0, 0, false, if (istYoutube(url)) "yt" else "seite"))
+
+    /** Läuft schon ein Video: Overlay wieder zeigen (Mini-Player, Benachrichtigung) */
+    fun zeigen() {
+        if (Sprecher.modus == Modus.VIDEO && Sprecher.videoSeite.isNotEmpty()) {
+            seite = Sprecher.videoSeite
+            offen = true
+        }
+    }
+
+    /** Nach unten wischen / Zurück: zum Mini-Player verkleinern (läuft weiter) */
+    fun minimieren() {
+        offen = false
+    }
+
+    fun starten(ctx: Context, url: String, titel: String, bild: String) {
+        val c = ctx.applicationContext
+        seite = url
+        fehler = null
+        if (Sprecher.modus == Modus.VIDEO && Sprecher.videoSeite == url) {
+            aehnlichLaden(c, url)
+            return
+        }
+        laedt = true
+        bereich.launch {
+            val r = VideoStart.laden(c, url, titel, bild)
+            laedt = false
+            when {
+                r == null -> {}
+                r == "YT_APP" -> offen = false
+                r.startsWith("E483") -> {
+                    Toast.makeText(c, "Mehrere Videos auf der Seite – öffne im Browser", Toast.LENGTH_SHORT).show()
+                    oeffneUrl(c, url)
+                    offen = false
+                }
+                else -> {
+                    fehler = r
+                    DevLog.log(r.substringBefore(':').ifBlank { "E487" }, "Video: " + r.substringAfter(": ") + " – $url")
+                }
+            }
+            aehnlichLaden(c, url)
+        }
+    }
+
+    private fun aehnlichLaden(ctx: Context, url: String) {
+        if (liste.isNotEmpty() || !istYoutube(url) || aehnlichFuer == url || !VideoModul.da(ctx)) return
+        aehnlichFuer = url
+        bereich.launch {
+            try {
+                val l = VideoModul.aehnlich(ctx, url).filter { !it.shorts }.map { it.alsTreffer() }
+                if (liste.isEmpty() && l.isNotEmpty()) {
+                    liste = l
+                    listenTitel = "Ähnliche Videos"
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    suspend fun weitereLaden() {
+        val m = mehr ?: return
+        val neu = try {
+            m()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val vorher = liste.size
+        liste = (liste + neu).distinctBy { it.url }
+        if (liste.size == vorher) mehrDa = false
+    }
+}
+
+/** 🔆 Bildschirm anlassen, solange [an] (Video mit Bild läuft) */
+@Composable
+fun BildschirmAn(an: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(an) {
+        view.keepScreenOn = an
+        onDispose { view.keepScreenOn = false }
+    }
+}
+
+/** Läuft gerade ein Video mit Bild? */
+fun videoMitBild() = Sprecher.modus == Modus.VIDEO && Sprecher.spricht && !Sprecher.nurTon
+
+@Composable
+fun VideoOverlayAnsicht() {
+    val offen = VideoOverlay.offen && !Video.pip
+    AnimatedVisibility(
+        visible = offen,
+        enter = slideInVertically(tween(320)) { it / 3 } + fadeIn(tween(250)),
+        exit = slideOutVertically(tween(280)) { it / 2 } + fadeOut(tween(220))
+    ) {
+        OverlayInhalt()
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun OverlayInhalt() {
+    val ctx = LocalContext.current
+    val activity = ctx as? Activity
+    val quer = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    BackHandler {
+        if (quer) vollbildUmschalten(activity, false) else VideoOverlay.minimieren()
+    }
+    BildschirmAn(videoMitBild())
+    // Video sichtbar: beim Verlassen ggf. Bild-im-Bild
+    DisposableEffect(Unit) {
+        Video.sichtbar = true
+        onDispose {
+            Video.sichtbar = false
+            activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+    // Gedreht: ganzer Bildschirm ohne Statusleiste
+    DisposableEffect(quer) {
+        val fenster = activity?.window
+        val steuerung = fenster?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        if (quer && steuerung != null) {
+            steuerung.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            steuerung.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { steuerung?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+    // Einmal fragen: was passiert beim Verlassen der App?
+    var frage by remember { mutableStateOf(Einst.videoVerlassen.isBlank()) }
+    if (frage && !quer) {
+        AlertDialog(
+            onDismissRequest = { frage = false; Einst.videoVerlassen = "pip" },
+            title = { Text("Wenn du AI Snip verlässt …") },
+            text = { Text("… während ein Video läuft – was soll passieren? (Später änderbar unter 🎬 Video-Player)") },
+            confirmButton = {
+                TextButton(onClick = { frage = false; Einst.videoVerlassen = "pip" }) { Text("▣ Bild-im-Bild") }
+            },
+            dismissButton = {
+                TextButton(onClick = { frage = false; Einst.videoVerlassen = "ton" }) { Text("🎧 Im Hintergrund weiterhören") }
+            }
+        )
+    }
+
+    val laeuft = Sprecher.modus == Modus.VIDEO && Sprecher.videoSeite.isNotEmpty() && !VideoOverlay.laedt
+    val fehlerText = VideoOverlay.fehler ?: Sprecher.videoFehler?.takeIf { Sprecher.videoSeite == VideoOverlay.seite }
+
+    @Composable
+    fun Bild(modifier: Modifier, vollbild: Boolean) {
+        Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+            when {
+                VideoOverlay.laedt -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = Color.White)
+                    Text("Video wird geladen …", color = Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 8.dp))
+                }
+                fehlerText != null -> Column(
+                    Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("⚠ " + fehlerText.substringAfter(": "), color = Color.White, style = MaterialTheme.typography.bodySmall)
+                    if (VideoModul.letzterFehler == "bot" || VideoModul.letzterFehler == "captcha") {
+                        SperrKnoepfe(VideoModul.letzterFehler) {
+                            VideoModul.vergessen(VideoOverlay.seite)
+                            VideoOverlay.starten(ctx, VideoOverlay.seite, Video.titel, Video.bild)
+                        }
+                    }
+                    TextButton(onClick = { oeffneUrl(ctx, VideoOverlay.seite) }) { Text("Im Browser öffnen", color = Color.White) }
+                }
+                laeuft -> VideoSpieler(
+                    Modifier.fillMaxSize(), vollbild = vollbild,
+                    onVollbild = { vollbildUmschalten(activity, !vollbild) },
+                    onKlein = {
+                        if (vollbild) vollbildUmschalten(activity, false)
+                        VideoOverlay.minimieren()
+                    },
+                    onEinst = {
+                        VideoOverlay.minimieren()
+                        Navi.oeffne("videoeinst")
+                    },
+                    onBack = if (vollbild) ({ vollbildUmschalten(activity, false) }) else null
+                )
+                else -> VideoStartbild(Video.bild, videoFortschritt(ctx, VideoOverlay.seite), Modifier.fillMaxSize()) {
+                    VideoOverlay.starten(ctx, VideoOverlay.seite, Video.titel, Video.bild)
+                }
+            }
+        }
+    }
+
+    if (quer) {
+        Bild(Modifier.fillMaxSize(), vollbild = true)
+        return
+    }
+
+    var zug by remember { mutableFloatStateOf(0f) }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.55f))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+            .statusBarsPadding()
+    ) {
+        // ---- Video ganz oben – nach unten wischen = Mini-Player ----
+        Bild(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .graphicsLayer { translationY = zug.coerceAtLeast(0f) * 0.5f }
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { zug = 0f },
+                        onDragEnd = {
+                            if (zug > 160f) VideoOverlay.minimieren()
+                            zug = 0f
+                        },
+                        onDragCancel = { zug = 0f }
+                    ) { c, d ->
+                        if (zug + d > 0f) c.consume()
+                        zug += d
+                    }
+                },
+            vollbild = false
+        )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .background(Brush.verticalGradient(listOf(Color(0xF2201D2B), Color(0xFA14121B))))
+                .navigationBarsPadding()
+        ) {
+            InfoZeile()
+            VideoExtrasKurz()
+            PlaylistLeiste()
+            ListenBereich()
+        }
+    }
+}
+
+/** Titel (antippen = ganz), Kanal, Symbole 📺＋ 🎧 📝 ↗ ✕ */
+@Composable
+private fun InfoZeile() {
+    val ctx = LocalContext.current
+    var ganz by remember(Sprecher.videoSeite) { mutableStateOf(false) }
+    val yt = Sprecher.ytDaten
+    val url = Sprecher.videoSeite.ifBlank { VideoOverlay.seite }
+    val titel = Sprecher.titel.takeIf { Sprecher.videoSeite.isNotEmpty() }?.ifBlank { null } ?: Video.titel
+    val kanal = yt?.optString("kanal").orEmpty()
+    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).clickable { ganz = !ganz }) {
+                Text(
+                    titel.ifBlank { "Video" }, color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                    maxLines = if (ganz) 6 else 1, overflow = TextOverflow.Ellipsis
+                )
+                val dauer = yt?.optLong("dauer") ?: 0L
+                Text(
+                    listOf(kanal, dauerText(dauer), yt?.optLong("datum")?.let { vorZeit(it) }.orEmpty()).filter { it.isNotBlank() }.joinToString(" · "),
+                    color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall, maxLines = 1
+                )
+            }
+            val drin = VideoListe.enthaelt(url)
+            Symbol(if (drin) "✓" else "📺＋") {
+                if (drin) VideoListe.entfernen(url)
+                else VideoListe.dazu(ctx, VideoEintrag(url, titel, kanal, Video.bild, yt?.optLong("dauer") ?: 0L))
+            }
+            if (yt != null) {
+                Symbol(if (Sprecher.nurTon) "🎬" else "🎧") { Sprecher.nurTonSetzen(ctx, !Sprecher.nurTon) }
+                Symbol("📝") {
+                    if ((yt.optJSONArray("untertitel")?.length() ?: 0) == 0) {
+                        Toast.makeText(ctx, "Dieses Video hat keine Untertitel – keine Zusammenfassung möglich", Toast.LENGTH_LONG).show()
+                    } else {
+                        VideoOverlay.minimieren()
+                        Navi.zeigeArtikel("ytsub:" + (yt.optString("url").ifBlank { url }))
+                    }
+                }
+            }
+            Symbol("↗") { teilen(ctx, titel + "\n" + (yt?.optString("url")?.ifBlank { null } ?: url)) }
+            Symbol("✕") {
+                VideoOverlay.minimieren()
+                Sprecher.ausklingen(ctx)
+            }
+        }
+        if (ganz && yt != null) {
+            Text(
+                "📝 = Worum geht's? (KI-Zusammenfassung aus den Untertiteln, mit Fragen-Chat) · 🎧 = Nur Ton · 📺＋ = Playlist",
+                color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun Symbol(text: String, tun: () -> Unit) {
+    Box(
+        Modifier.size(40.dp).clip(CircleShape).clickable { tun() },
+        contentAlignment = Alignment.Center
+    ) { Text(text, fontSize = if (text.length > 2) 13.sp else 18.sp, color = Color.White) }
+}
+
+/** SponsorBlock-Hinweis kompakt */
+@Composable
+private fun VideoExtrasKurz() {
+    val h = Sprecher.sbHinweis ?: return
+    Row(
+        Modifier.padding(horizontal = 12.dp, vertical = 2.dp).clip(RoundedCornerShape(50)).background(Color(0xFF43A047).copy(alpha = 0.3f))
+            .padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(h.first, color = Color.White, style = MaterialTheme.typography.labelMedium)
+        TextButton(onClick = { Sprecher.sbZurueck() }) { Text("↶", color = Color.White, fontSize = 16.sp) }
+    }
+}
+
+/** 📺 Playlist – aufklappbar unter dem Video; zu: „Als Nächstes“ mit ⏭ */
+@Composable
+private fun PlaylistLeiste() {
+    val ctx = LocalContext.current
+    VideoListe.laden(ctx)
+    val l = VideoListe.liste
+    if (l.isEmpty()) return
+    val akzent = MaterialTheme.colorScheme.primary
+    val pos = VideoListe.position()
+    val naechstes = l.getOrNull((l.indexOfFirst { it.url == VideoListe.aktuell }) + 1)?.takeIf { VideoListe.aktiv() }
+    val offen = Einst.videoListeOffen
+    val maxH = (LocalConfiguration.current.screenHeightDp * 0.4f).dp
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.07f))
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clickable { Einst.videoListeOffen = !offen }.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "📺 Playlist" + (pos?.let { (nr, m) -> " · $nr/$m" } ?: " · ${l.size}") + " · ≈ ${(VideoListe.sekunden() + 30) / 60} Min.",
+                    color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold
+                )
+                if (!offen && naechstes != null) {
+                    Text(
+                        "Als Nächstes: " + naechstes.titel, color = Color.White.copy(alpha = 0.6f),
+                        style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (!offen && naechstes != null) {
+                VideoVorschau(naechstes.bild, naechstes.dauer, Modifier.size(width = 56.dp, height = 32.dp))
+                Box(Modifier.size(36.dp).clip(CircleShape).clickable { VideoListe.naechster(ctx) }, contentAlignment = Alignment.Center) {
+                    Text("⏭", color = Color.White, fontSize = 16.sp)
+                }
+            }
+            KlappPfeil(offen, Color.White, 22.dp)
+        }
+        Aufklappen(offen, abstand = 0.dp) {
+            Column(Modifier.heightIn(max = maxH).verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
+                VideoListeListe(dunkel = true) { s -> VideoOverlay.oeffnenUrl(ctx, s.removePrefix("video:")) }
+            }
+        }
+        if (offen) Box(Modifier.fillMaxWidth().height(1.dp).background(akzent.copy(alpha = 0.3f)))
+    }
+}
+
+/** Reiter „Zum Thema | 📑 Kapitel“ und die Liste – 5 Videos auf einen Blick, ganz unten „Weitere laden“ */
+@Composable
+private fun ListenBereich() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val kapitel = Sprecher.videoKapitel
+    var reiter by remember { mutableStateOf("liste") }
+    if (kapitel.isEmpty()) reiter = "liste"
+    val akzent = MaterialTheme.colorScheme.primary
+    val liste = VideoOverlay.liste
+    if (liste.isEmpty() && kapitel.isEmpty()) {
+        Text(
+            if (istYoutube(VideoOverlay.seite) && VideoModul.da(ctx)) "Vorschläge werden geladen …" else "",
+            color = Color.White.copy(alpha = 0.5f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp)
+        )
+        return
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp).clip(RoundedCornerShape(50))
+            .background(Color.White.copy(alpha = 0.08f)).padding(3.dp)
+    ) {
+        (listOf("liste" to VideoOverlay.listenTitel.ifBlank { "Zum Thema" }) + if (kapitel.isNotEmpty()) listOf("kapitel" to "📑 Kapitel") else emptyList())
+            .forEach { (k, t) ->
+                val an = reiter == k
+                Box(
+                    Modifier.weight(1f).clip(RoundedCornerShape(50)).background(if (an) akzent else Color.Transparent)
+                        .clickable { reiter = k }.padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(t, color = if (an) MaterialTheme.colorScheme.onPrimary else Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelLarge)
+                }
+            }
+    }
+    if (reiter == "kapitel") {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) { VideoExtras(dunkel = true) }
+        return
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Fünf Zeilen auf einen Blick
+        val zeile = (maxHeight / 5).coerceIn(76.dp, 124.dp)
+        val zustand = rememberLazyListState()
+        val jetzt = Sprecher.videoSeite
+        LaunchedEffect(jetzt, liste.size) {
+            val i = liste.indexOfFirst { it.url == jetzt }
+            if (i >= 0) zustand.animateScrollToItem(i)
+        }
+        var laedt by remember { mutableStateOf(false) }
+        LazyColumn(state = zustand, modifier = Modifier.fillMaxSize()) {
+            items(liste, key = { it.url }) { t ->
+                OverlayZeile(t, zeile, t.url == jetzt) {
+                    VideoListe.verlassen()
+                    VideoOverlay.oeffnen(ctx, t)
+                }
+            }
+            if (VideoOverlay.mehrDa) item(key = "mehr") {
+                Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                    if (laedt) CircularProgressIndicator(Modifier.size(28.dp), color = Color.White)
+                    else TextButton(onClick = {
+                        laedt = true
+                        scope.launch {
+                            VideoOverlay.weitereLaden()
+                            laedt = false
+                        }
+                    }) { Text("⟳ Weitere Videos laden", color = Color.White) }
+                }
+            }
+        }
+    }
+}
+
+/** Eine Vorschlags-Zeile: großes Bild, Titel (2 Zeilen), Kanal · Alter, 📺＋ – lange drücken = Menü */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun OverlayZeile(t: VideoTreffer, hoehe: androidx.compose.ui.unit.Dp, laeuft: Boolean, tippen: () -> Unit) {
+    val ctx = LocalContext.current
+    val akzent = MaterialTheme.colorScheme.primary
+    var menue by remember { mutableStateOf(false) }
+    val bildH = hoehe - 12.dp
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(hoehe)
+            .background(if (laeuft) akzent.copy(alpha = 0.22f) else Color.Transparent)
+            .combinedClickable(onClick = tippen, onLongClick = { menue = true })
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        VideoVorschau(t.bild, t.dauer, Modifier.height(bildH).width(bildH * 16f / 9f), t.live)
+        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+            Text(
+                (if (laeuft) "▶ " else "") + t.titel, color = Color.White, style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (laeuft) FontWeight.Bold else FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
+            val neu = t.datum > 0 && System.currentTimeMillis() - t.datum < 3 * 86_400_000L
+            Text(
+                listOf(t.kanal, (if (neu) "🆕 " else "") + vorZeit(t.datum)).filter { it.isNotBlank() }.joinToString(" · "),
+                color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+        val drin = VideoListe.enthaelt(t.url)
+        Box {
+            Text(
+                if (drin) "✓" else "📺＋", color = Color.White, fontSize = 14.sp,
+                modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                    if (drin) VideoListe.entfernen(t.url) else VideoListe.dazu(ctx, VideoEintrag(t.url, t.titel, t.kanal, t.bild, t.dauer))
+                }.padding(8.dp)
+            )
+            androidx.compose.material3.DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+                androidx.compose.material3.DropdownMenuItem(text = { Text("▶ Als Nächstes") }, onClick = {
+                    menue = false
+                    VideoListe.dazu(ctx, VideoEintrag(t.url, t.titel, t.kanal, t.bild, t.dauer), alsNaechstes = true)
+                })
+                androidx.compose.material3.DropdownMenuItem(text = { Text("📺 In die Playlist") }, onClick = {
+                    menue = false
+                    VideoListe.dazu(ctx, VideoEintrag(t.url, t.titel, t.kanal, t.bild, t.dauer))
+                })
+                androidx.compose.material3.DropdownMenuItem(text = { Text("↗ Teilen") }, onClick = {
+                    menue = false
+                    teilen(ctx, t.titel + "\n" + t.url)
+                })
+            }
+        }
+    }
+}
+
+/**
+ * 🎧 App minimiert: nach 30 Sekunden bei YouTube auf „Nur Ton“ (spart Daten) – zurück in der App kommt das Bild wieder.
+ */
+object HintergrundTon {
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var job: Job? = null
+    private var umgeschaltet = false
+
+    fun weg(ctx: Context) {
+        if (!Einst.videoHgTon || Video.pip) return
+        val c = ctx.applicationContext
+        job?.cancel()
+        job = bereich.launch {
+            delay(30_000)
+            if (Sprecher.modus == Modus.VIDEO && Sprecher.ytDaten != null && !Sprecher.nurTon && Sprecher.spricht && !Video.pip) {
+                umgeschaltet = true
+                Sprecher.nurTonSetzen(c, true)
+            }
+        }
+    }
+
+    fun da(ctx: Context) {
+        job?.cancel()
+        if (umgeschaltet) {
+            umgeschaltet = false
+            if (Sprecher.nurTon && Sprecher.modus == Modus.VIDEO) Sprecher.nurTonSetzen(ctx.applicationContext, false)
+        }
+    }
+}
+
+/**
+ * 📝 „Worum geht's?“ – Untertitel eines YouTube-Videos als Text („ytsub:<url>“), mit Zeitmarken [mm:ss].
+ * Damit funktionieren Zusammenfassung (Kurz/Mittel/Ausführlich), Vorlesen, Hörliste und „Frag das Video“ wie bei Artikeln.
+ */
+object VideoText {
+    private fun mmss(s: Int) = "%d:%02d".format(s / 60, s % 60)
+
+    fun ausVtt(vtt: String): String {
+        val out = StringBuilder()
+        val zuletzt = ArrayDeque<String>()
+        var zeit = 0
+        var marke = -60
+        for (roh in vtt.lines()) {
+            val m = Regex("^(?:(\\d+):)?(\\d{2}):(\\d{2})[.,]\\d{3}\\s+-->").find(roh.trim())
+            if (m != null) {
+                zeit = (m.groupValues[1].toIntOrNull() ?: 0) * 3600 + m.groupValues[2].toInt() * 60 + m.groupValues[3].toInt()
+                continue
+            }
+            val t = roh.replace(Regex("<[^>]+>"), "").replace("&amp;", "&").replace("&nbsp;", " ").trim()
+            if (t.isEmpty() || t == "WEBVTT" || t.startsWith("Kind:") || t.startsWith("Language:") || t.startsWith("NOTE") ||
+                t.startsWith("Style") || t.matches(Regex("\\d+"))
+            ) continue
+            // Automatische Untertitel wiederholen Zeilen – doppelte weglassen
+            if (t in zuletzt) continue
+            zuletzt.addLast(t)
+            if (zuletzt.size > 4) zuletzt.removeFirst()
+            if (zeit - marke >= 30) {
+                out.append("\n[").append(mmss(zeit)).append("] ")
+                marke = zeit
+            }
+            out.append(t).append(' ')
+        }
+        return out.toString().trim()
+    }
+
+    suspend fun artikel(ctx: Context, url: String): ArtikelText = withContext(Dispatchers.IO) {
+        val j = VideoModul.streams(ctx, url)
+        val ut = j.optJSONArray("untertitel") ?: JSONArray()
+        val alle = (0 until ut.length()).map { ut.getJSONObject(it) }
+        val sprache = when (Einst.sprache.lowercase().take(3)) { "eng" -> "en"; "tür" -> "tr"; "rus", "рус" -> "ru"; "chi", "中文" -> "zh"; else -> "de" }
+        val wahl = alle.sortedWith(
+            compareByDescending<JSONObject> { it.optString("sprache").startsWith(sprache) }
+                .thenBy { it.optBoolean("auto") }
+                .thenByDescending { it.optString("sprache").startsWith("en") }
+        ).firstOrNull() ?: throw AiFehler("E758", "Dieses Video hat keine Untertitel – eine Zusammenfassung ist nicht möglich")
+        var link = wahl.optString("url")
+        link = if (link.contains("fmt=")) link.replace(Regex("fmt=[^&]+"), "fmt=vtt") else "$link&fmt=vtt"
+        val (_, roh) = Net.get(link, "E758")
+        val text = ausVtt(roh).take(60_000)
+        if (text.length < 200) throw AiFehler("E758", "Die Untertitel dieses Videos sind leer")
+        val kanal = j.optString("kanal")
+        ArtikelText(
+            j.optString("titel").ifBlank { "Video" },
+            "▶ " + kanal.ifBlank { "YouTube" } + " · Untertitel" + (if (wahl.optBoolean("auto")) " (automatisch)" else ""),
+            "ytsub:$url",
+            "Abschrift eines YouTube-Videos (" + dauerText(j.optLong("dauer")) + ") mit Zeitmarken [mm:ss]:\n" + text,
+            false,
+            bild = j.optString("bild")
+        )
+    }
+}
+
+/** Gesehene Videos & Kanäle merken – für „Weiterschauen“ und Abos im kommenden Videos-Reiter */
+object VideoVerlauf {
+    private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences("videoverlauf", Context.MODE_PRIVATE)
+
+    fun merken(ctx: Context, url: String, titel: String, j: JSONObject?, bild: String) {
+        try {
+            val a = JSONArray(sp(ctx).getString("liste", "[]"))
+            val neu = JSONArray()
+            neu.put(
+                JSONObject().put("url", url).put("titel", titel).put("bild", bild).put("ts", System.currentTimeMillis())
+                    .put("kanal", j?.optString("kanal").orEmpty()).put("kanalUrl", j?.optString("kanalUrl").orEmpty())
+                    .put("dauer", j?.optLong("dauer") ?: 0L)
+            )
+            for (i in 0 until a.length()) {
+                if (neu.length() >= 300) break
+                val x = a.getJSONObject(i)
+                if (x.optString("url") != url) neu.put(x)
+            }
+            sp(ctx).edit().putString("liste", neu.toString()).apply()
+        } catch (_: Exception) {
+        }
     }
 }
 AISNIP_EOF
@@ -34201,6 +35120,8 @@ fun VideoStartbild(bild: String, fortschritt: Float?, modifier: Modifier, onStar
 @Composable
 fun MiniPlayer(modifier: Modifier, oeffnen: () -> Unit) {
     val ctx = LocalContext.current
+    // 🔆 Bildschirm bleibt an, solange das Video mit Bild läuft
+    BildschirmAn(videoMitBild())
     Surface(
         color = Color(0xF214161C), contentColor = Color.White, shape = RoundedCornerShape(14.dp), shadowElevation = 8.dp,
         modifier = modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
