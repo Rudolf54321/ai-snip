@@ -33899,6 +33899,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34223,7 +34224,7 @@ fun VideoKachel(t0: VideoTreffer, kanalId: String? = null, ausblenden: (() -> Un
     @Composable
     fun Symbole() {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            KachelSymbol(if (drin) "✓" else "📺＋", drin) {
+            KachelSymbol("📺", drin) {
                 if (drin) VideoListe.entfernen(t.url) else VideoListe.dazu(ctx, t.eintrag())
             }
             KachelSymbol("▶", false) { VideoListe.dazu(ctx, t.eintrag(), alsNaechstes = true) }
@@ -34274,28 +34275,33 @@ fun VideoKachel(t0: VideoTreffer, kanalId: String? = null, ausblenden: (() -> Un
             }
         }
     } else {
-        Row(Modifier.fillMaxWidth().then(klick), verticalAlignment = Alignment.Top) {
+        // Titel oben, Symbole bündig mit der Unterkante des Bildes
+        Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min).then(klick), verticalAlignment = Alignment.Top) {
             VideoVorschau(t.bild, t.dauer, Modifier.fillMaxWidth(0.45f).aspectRatio(16f / 9f), t.live, t.url)
-            Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                Text(
-                    t.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (gesehen) 0.6f else 1f)
-                )
-                Meta()
+            Column(Modifier.weight(1f).fillMaxHeight().padding(start = 10.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                Column {
+                    Text(
+                        t.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (gesehen) 0.6f else 1f)
+                    )
+                    Meta()
+                }
                 Symbole()
             }
         }
     }
 }
 
+/** Kleines Symbol – „drin“ zeigt ein farbiger Punkt darunter statt einer wuchtigen Fläche */
 @Composable
 private fun KachelSymbol(text: String, an: Boolean, tun: () -> Unit) {
     Box(
-        Modifier.size(34.dp).clip(RoundedCornerShape(50))
-            .background(if (an) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else Color.Transparent)
-            .clickable { tun() },
+        Modifier.size(32.dp).clip(RoundedCornerShape(50)).clickable { tun() },
         contentAlignment = Alignment.Center
-    ) { Text(text, fontSize = if (text.length > 2) 11.sp else 15.sp, color = MaterialTheme.colorScheme.onSurface) }
+    ) {
+        Text(text, fontSize = 14.sp, color = if (an) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
+        if (an) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp).size(5.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary))
+    }
 }
 
 /** ☰ Liste / ▭ Groß */
@@ -37226,6 +37232,7 @@ object VideosWahl {
     var suche by mutableStateOf("")
     var kanal by mutableStateOf<Pair<String, String>?>(null)
     var feedFilter by mutableStateOf("alle")
+    var hilfe by mutableStateOf(false)
 }
 
 /** Gemerkt-Chips: ♡ Gemerkt | 🎧 Hörliste | 📺 Videos | 🕘 Verlauf */
@@ -37788,7 +37795,7 @@ fun VideosScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberLa
             state = listState,
             modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp + LocalLeisteFrei.current, bottom = untenFrei()),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             item(key = "suchfeld") { SuchFeld() }
             item(key = "reiter") { UnterReiter() }
@@ -37820,7 +37827,7 @@ private fun UnterReiter() {
                     .clickable {
                         VideosWahl.kanal = null
                         VideosWahl.reiter = k
-                    }.padding(vertical = 8.dp),
+                    }.padding(vertical = 5.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -37860,28 +37867,41 @@ private fun SuchFeld() {
         VideosWahl.reiter = "suche"
     }
     Column {
-        OutlinedTextField(
-            value = text,
-            onValueChange = {
-                text = it
-                tippt = true
-            },
-            placeholder = { Text("YouTube durchsuchen …") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            trailingIcon = {
-                if (text.isNotEmpty()) IconButton(onClick = {
+        // Flaches Suchfeld (46 dp)
+        val farbe = MaterialTheme.colorScheme.onSurface
+        Row(
+            Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                .padding(start = 14.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Default.Search, contentDescription = null, tint = farbe.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
+            Box(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                if (text.isEmpty()) Text("YouTube durchsuchen …", style = MaterialTheme.typography.bodyMedium, color = farbe.copy(alpha = 0.5f))
+                androidx.compose.foundation.text.BasicTextField(
+                    value = text,
+                    onValueChange = {
+                        text = it
+                        tippt = true
+                    },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = farbe),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { suchen(text) }),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (text.isNotEmpty()) Text(
+                "✕", color = farbe.copy(alpha = 0.7f),
+                modifier = Modifier.clip(CircleShape).clickable {
                     text = ""
                     vorschlaege = emptyList()
                     if (VideosWahl.reiter == "suche") VideosWahl.reiter = "feed"
                     VideosWahl.suche = ""
-                }) { Text("✕") }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(50),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { suchen(text) }),
-            modifier = Modifier.fillMaxWidth()
-        )
+                }.padding(10.dp)
+            )
+        }
         if (vorschlaege.isNotEmpty()) {
             Card(Modifier.fillMaxWidth().padding(top = 4.dp)) {
                 vorschlaege.forEach { v ->
@@ -37976,7 +37996,7 @@ private fun LazyListScope.feedListe() {
         if (g != letzte) {
             letzte = g
             item(key = "tag_" + g) {
-                Text(g, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                Text(g, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
             }
         }
         item(key = "f_" + v.t.url) {
@@ -37992,13 +38012,17 @@ private fun FeedKopf() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     if (Abos.liste.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val neuZahl = VideoFeed.neuAnzahl()
-            (listOf("alle" to "Alle") + (if (neuZahl > 0 || VideosWahl.feedFilter == "frisch") listOf("frisch" to "🆕 Neu ($neuZahl)") else emptyList()) +
-                listOf("neu" to "Ungesehen") + Abos.gruppen().map { "g:$it" to it }).forEach { (k, n) ->
-                FilterChip(selected = VideosWahl.feedFilter == k, onClick = { VideosWahl.feedFilter = k }, label = { Text(n) })
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val neuZahl = VideoFeed.neuAnzahl()
+                (listOf("alle" to "Alle") + (if (neuZahl > 0 || VideosWahl.feedFilter == "frisch") listOf("frisch" to "🆕 Neu ($neuZahl)") else emptyList()) +
+                    listOf("neu" to "Ungesehen") + Abos.gruppen().map { "g:$it" to it }).forEach { (k, n) ->
+                    FilterChip(selected = VideosWahl.feedFilter == k, onClick = { VideosWahl.feedFilter = k }, label = { Text(n) })
+                }
             }
+            Spacer(Modifier.width(8.dp))
+            KachelUmschalter()
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -38010,17 +38034,23 @@ private fun FeedKopf() {
                 },
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f)
             )
-            if (VideoFeed.laedt) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-            else TextButton(onClick = { scope.launch { VideoFeed.laden(ctx, erzwingen = true) } }) { Text("⟳") }
+            if (VideoFeed.laedt) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+            else Text(
+                "⟳", color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clip(CircleShape).clickable { scope.launch { VideoFeed.laden(ctx, erzwingen = true) } }.padding(horizontal = 8.dp, vertical = 2.dp)
+            )
+            Text(
+                "ⓘ", color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clip(CircleShape).clickable { VideosWahl.hilfe = !VideosWahl.hilfe }.padding(horizontal = 8.dp, vertical = 2.dp)
+            )
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
-                InfoPille(
-                    "→ nach rechts wischen = ausblenden · ← nach links wischen = in die 📺 Wiedergabe · " +
-                        "📺＋ = Wiedergabe · ▶ = als Nächstes · 🕒 = später ansehen · ⋮ = mehr (gesehen markieren, Kanal …) · lange drücken = in eine Playlist"
-                )
-            }
-            KachelUmschalter()
+        androidx.compose.animation.AnimatedVisibility(VideosWahl.hilfe) {
+            Text(
+                "→ nach rechts wischen = ausblenden · ← nach links wischen = in die 📺 Wiedergabe · " +
+                    "📺＋ = Wiedergabe · ▶ = als Nächstes · 🕒 = später ansehen · ⋮ = mehr (gesehen markieren, Kanal …) · lange drücken = in eine Playlist · " +
+                    "☰ / ▭ = Liste oder groß",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -38033,17 +38063,11 @@ private fun FeedZeile(t: VideoTreffer, kanalId: String, liste: List<VideoTreffer
         onWeg = { VideoFeed.ausblenden(ctx, t.url) }, text = "Ausblenden",
         onLinks = { VideoListe.dazu(ctx, t.eintrag()) }, linksText = "📺 In die Wiedergabe", linksFarbe = akzent
     ) {
-        // 🆕 Neu: getönter Hintergrund und Farbstreifen links
-        Row(
-            Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min)
-                .background(if (neu) akzent.copy(alpha = 0.13f) else MaterialTheme.colorScheme.background.copy(alpha = 0.01f))
-        ) {
-            if (neu) Box(Modifier.width(4.dp).fillMaxHeight().background(akzent))
-            Box(Modifier.weight(1f).padding(if (neu) 6.dp else 0.dp)) {
-                VideoKachel(t, kanalId, ausblenden = { VideoFeed.ausblenden(ctx, t.url) }) {
-                    VideoListe.verlassen()
-                    VideoOverlay.oeffnen(ctx, t, liste, "Feed")
-                }
+        // Dezent getönte Fläche – 🆕 neu: kräftiger getönt mit Farbstreifen links
+        KachelFlaeche(neu) {
+            VideoKachel(t, kanalId, ausblenden = { VideoFeed.ausblenden(ctx, t.url) }) {
+                VideoListe.verlassen()
+                VideoOverlay.oeffnen(ctx, t, liste, "Feed")
             }
         }
     }
@@ -38285,9 +38309,11 @@ private fun KanalAnsicht(id: String, name: String) {
         }
         if (laedt) VideoPlatzhalter(4)
         videos.forEach { t ->
-            VideoKachel(t, id) {
-                VideoListe.verlassen()
-                VideoOverlay.oeffnen(ctx, t, videos, titel)
+            KachelFlaeche(false) {
+                VideoKachel(t, id) {
+                    VideoListe.verlassen()
+                    VideoOverlay.oeffnen(ctx, t, videos, titel)
+                }
             }
         }
         if (weiter.isNotBlank()) {
@@ -38576,11 +38602,13 @@ private fun SuchKopf(listState: LazyListState) {
 @Composable
 private fun SuchZeile(t: VideoTreffer, liste: List<VideoTreffer>) {
     val ctx = LocalContext.current
-    VideoKachel(t) {
-        VideoListe.verlassen()
-        VideoOverlay.oeffnen(ctx, t, liste, "Suche") {
-            suchMehr(ctx)
-            suchGefiltert()
+    KachelFlaeche(false) {
+        VideoKachel(t) {
+            VideoListe.verlassen()
+            VideoOverlay.oeffnen(ctx, t, liste, "Suche") {
+                suchMehr(ctx)
+                suchGefiltert()
+            }
         }
     }
 }
@@ -38594,6 +38622,20 @@ fun GemerktChips(anzahlGemerkt: Int? = null) {
         FilterChip(selected = GemerktWahl.reiter == "hoer", onClick = { GemerktWahl.reiter = "hoer" }, label = { Text("🎧 Hörliste (${Hoerliste.liste.size})") })
         FilterChip(selected = GemerktWahl.reiter == "video", onClick = { GemerktWahl.reiter = "video" }, label = { Text("📺 Wiedergabe (${VideoListe.liste.size})") })
         FilterChip(selected = GemerktWahl.reiter == "verlauf", onClick = { GemerktWahl.reiter = "verlauf" }, label = { Text("🕘 Verlauf") })
+    }
+}
+
+/** Dezent getönte Fläche um ein Video (🆕 neu: kräftiger, mit Farbstreifen links) – mit Luft zum nächsten */
+@Composable
+fun KachelFlaeche(neu: Boolean, inhalt: @Composable () -> Unit) {
+    val akzent = MaterialTheme.colorScheme.primary
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 5.dp).height(androidx.compose.foundation.layout.IntrinsicSize.Min)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (neu) akzent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+    ) {
+        if (neu) Box(Modifier.width(4.dp).fillMaxHeight().background(akzent))
+        Box(Modifier.weight(1f).padding(8.dp)) { inhalt() }
     }
 }
 AISNIP_EOF
