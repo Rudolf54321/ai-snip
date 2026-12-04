@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.28.2 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.28.3 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,13 +25,14 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
-## Neu in AI Snip 3.28.2 – Aufgeräumte Filter & neue Stimmen
+## Neu in AI Snip 3.28.3 – Aufgeräumte Filter & neue Stimmen
 
 - ⚙ **Filter in einer Zeile:** Oben im Feed steht jetzt eine schmale Zeile mit dem, was gilt – z. B. „Ungelesen · ⚽ Sport · 🔒 2 🔎“. Aktive Filter sind farbig, ✕ setzt zurück. Antippen klappt sie weich auf: Ansicht (Alle/Ungelesen), Themen mehrzeilig (nichts mehr abgeschnitten) und 🔒 Bezahlschranke als eigener Block mit „Alternativen · Ausblenden · Zeigen“, Stand der Suche, „👁 Ansehen“ und „📶 Nur im WLAN“. Der Feed beginnt dadurch deutlich weiter oben.
 - 🎙 **Microsoft-Stimmen kostenlos:** Neue KI-Stimme „Microsoft (kostenlos)“ – ohne Schlüssel, sehr natürlich: Seraphina, Florian, Katja, Conrad, Amala, Killian, dazu österreichische und Schweizer Stimmen. Fällt sie aus, übernimmt automatisch Gemini bzw. die Handy-Stimme.
 - 🔑 **Microsoft Azure:** derselbe Klang über den offiziellen Weg mit eigenem Schlüssel (0,5 Mio. Zeichen im Monat frei).
 - 📴 **Offline-Stimmen:** Unter 🎙 KI-Stimme – Links zu SherpaTTS (Piper) und VoxSherpa (Kokoro) und die Auswahl, welche Sprachausgabe die Handy-Stimme benutzt. Kostenlos, unbegrenzt, ohne Internet.
 - 🧭 **Einrichtungs-Assistent:** Neuer Schritt „🎙 Vorlese-Stimme“ – Stimme wählen, Probe anhören, Offline-Stimmen. Ab Werk ist „Microsoft (kostenlos)“ vorgeschlagen.
+- ▶ **Probe ehrlich:** „Probe anhören“ spielt jetzt immer genau die gewählte Stimme – klappt sie nicht, steht der Grund da (vorher sprang still eine andere Stimme ein).
 - 🔑 **Schlüssel-Lotse für Stimmen:** Braucht eine Stimme einen Schlüssel (Azure, Gemini, OpenAI), öffnet „① Schlüssel holen“ die richtige Seite – ein Hinweis oben zeigt, wo du tippen musst. Zurück in AI Snip wird der kopierte Schlüssel erkannt („📋 Kopierten Schlüssel übernehmen“) und sofort geprüft. Bei Azure gleich mit Region-Auswahl. Im Assistenten und unter 🎙 KI-Stimme.
 
 ## Neu in AI Snip 3.27 – Videos ohne Werbung
@@ -429,7 +430,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.28.2
+3.28.3
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -11753,6 +11754,32 @@ object KiStimme {
         return out.toByteArray()
     }
 
+    /**
+     * Probe der GEWÄHLTEN Stimme – ohne Ausweichen auf eine andere (sonst klingt die Probe nach der falschen Stimme).
+     * Fehler kommen als AiFehler zurück und werden angezeigt.
+     */
+    fun probe(ctx: Context, text: String): File {
+        val a = Einst.kiStimme
+        if (a.isEmpty()) throw AiFehler("E486", "Keine KI-Stimme gewählt")
+        // Probe = bewusster neuer Versuch: eine Pause nach Störung aufheben
+        try {
+            Einst.p.edit().remove("kis_pause_$a").apply()
+        } catch (_: Exception) {
+        }
+        val f = dateiFuer(ctx, a, text)
+        if (f.exists() && f.length() > 1000) return f
+        val daten = when (a) {
+            "openai" -> openai(text)
+            "edge" -> edge(text)
+            "azure" -> azure(text)
+            else -> gemini(text)
+        }
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        tmp.writeBytes(daten)
+        tmp.renameTo(f)
+        return f
+    }
+
     /** Zugang einer Stimme direkt prüfen (ohne Ausweichen auf andere) – null = alles gut */
     fun testen(a: String): String? = try {
         val d = when (a) {
@@ -11791,15 +11818,28 @@ object KiStimme {
         "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${stimme.take(5)}'>" +
             "<voice name='$stimme'><prosody pitch='+0Hz' rate='${msTempo()}' volume='+0%'>${xml(text)}</prosody></voice></speak>"
 
+    /** Abweichung der Handy-Uhr von Microsofts Uhr (ms) – bei falsch gehender Uhr lehnt Microsoft ab */
+    @Volatile
+    private var uhrVersatz = 0L
+
     /** Zugangsmerkmal wie im Edge-Browser: SHA-256 aus Windows-Zeit (auf 5 Min. gerundet) und Token */
     private fun gec(): String {
-        val sek = System.currentTimeMillis() / 1000 + 11_644_473_600L
+        val sek = (System.currentTimeMillis() + uhrVersatz) / 1000 + 11_644_473_600L
         val ticks = (sek - sek % 300) * 10_000_000L
         return MessageDigest.getInstance("SHA-256").digest("$ticks$EDGE_TOKEN".toByteArray()).joinToString("") { "%02X".format(it) }
     }
 
     /** Kostenlose Microsoft-Stimme über die „Vorlesen“-Schnittstelle des Edge-Browsers (inoffiziell, ohne Schlüssel) */
-    private fun edge(text: String): ByteArray {
+    private fun edge(text: String): ByteArray = try {
+        edgeEinmal(text)
+    } catch (e: EdgeUhr) {
+        // Uhr weicht ab: mit Microsofts Zeit nochmal
+        edgeEinmal(text)
+    }
+
+    private class EdgeUhr : Exception()
+
+    private fun edgeEinmal(text: String): ByteArray {
         val id = java.util.UUID.randomUUID().toString().replace("-", "")
         val major = EDGE_VERSION.substringBefore('.')
         val url = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=$EDGE_TOKEN" +
@@ -11811,6 +11851,7 @@ object KiStimme {
             .header("Accept-Language", "en-US,en;q=0.9")
             .build()
         val ton = java.io.ByteArrayOutputStream()
+        var uhrNeu = false
         val fertig = java.util.concurrent.CountDownLatch(1)
         var fehler: Throwable? = null
         var code = 0
@@ -11847,6 +11888,20 @@ object KiStimme {
             override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) {
                 fehler = t
                 code = response?.code ?: 0
+                // Microsofts Uhrzeit merken (für den zweiten Versuch)
+                response?.header("Date")?.let { d ->
+                    try {
+                        val ms = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US).parse(d)?.time
+                        if (ms != null) {
+                            val neu = ms - System.currentTimeMillis()
+                            if (kotlin.math.abs(neu - uhrVersatz) > 60_000) {
+                                uhrVersatz = neu
+                                uhrNeu = true
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
                 fertig.countDown()
             }
 
@@ -11859,6 +11914,7 @@ object KiStimme {
             throw AiFehler("E203", "Microsoft-Stimme antwortet nicht")
         }
         if (ton.size() < 1000) {
+            if (code == 403 && uhrNeu) throw EdgeUhr()
             throw when {
                 code == 403 -> AiFehler("E201", "Microsoft hat die kostenlose Stimme abgelehnt (HTTP 403) – vermutlich neue Edge-Version nötig")
                 code == 429 -> AiFehler("E202", "Microsoft-Stimme: zu viele Anfragen")
@@ -18120,7 +18176,8 @@ object Sprecher {
         val c = ctx.applicationContext
         bereich.launch {
             try {
-                val f = withContext(Dispatchers.IO) { KiStimme.datei(c, "Hallo, so klinge ich beim Vorlesen in AI Snip.") }
+                // Nur die gewählte Stimme – kein Ausweichen, sonst klingt die Probe nach einer anderen
+                val f = withContext(Dispatchers.IO) { KiStimme.probe(c, "Hallo, so klinge ich beim Vorlesen in AI Snip.") }
                 probePlayer?.release()
                 val mp = MediaPlayer()
                 mp.setDataSource(f.absolutePath)
