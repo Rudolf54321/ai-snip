@@ -33909,6 +33909,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34283,18 +34284,22 @@ fun VideoKachel(t0: VideoTreffer, kanalId: String? = null, ausblenden: (() -> Un
             }
         }
     } else {
-        // Titel oben, Symbole bündig mit der Unterkante des Bildes
-        Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min).then(klick), verticalAlignment = Alignment.Top) {
-            VideoVorschau(t.bild, t.dauer, Modifier.fillMaxWidth(0.45f).aspectRatio(16f / 9f), t.live, t.url)
-            Column(Modifier.weight(1f).fillMaxHeight().padding(start = 10.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                Column {
-                    Text(
-                        t.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (gesehen) 0.6f else 1f)
-                    )
-                    Meta()
+        // Titel oben, Symbole bündig mit der Unterkante des Bildes – bei langem Titel wächst die Zeile mit
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val bildB = maxWidth * 0.45f
+            val bildH = bildB * 9f / 16f
+            Row(Modifier.fillMaxWidth().then(klick), verticalAlignment = Alignment.Top) {
+                VideoVorschau(t.bild, t.dauer, Modifier.width(bildB).height(bildH), t.live, t.url)
+                Column(Modifier.weight(1f).heightIn(min = bildH).padding(start = 10.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                    Column {
+                        Text(
+                            t.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (gesehen) 0.6f else 1f)
+                        )
+                        Meta()
+                    }
+                    Symbole()
                 }
-                Symbole()
             }
         }
     }
@@ -37194,6 +37199,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -38647,14 +38653,14 @@ fun KachelFlaeche(neu: Boolean, dunkel: Boolean = false, inhalt: @Composable () 
         dunkel -> Color.Black.copy(alpha = 0.22f)
         else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)
     }
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 1.dp).height(androidx.compose.foundation.layout.IntrinsicSize.Min)
+    // Ohne Intrinsics gemessen (sonst werden Zeilen mit langem Titel unten abgeschnitten); 🆕-Streifen wird gezeichnet
+    Box(
+        Modifier.fillMaxWidth().padding(vertical = 1.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(grund)
-    ) {
-        if (neu) Box(Modifier.width(4.dp).fillMaxHeight().background(akzent))
-        Box(Modifier.weight(1f).padding(8.dp)) { inhalt() }
-    }
+            .drawBehind { if (neu) drawRect(akzent, size = androidx.compose.ui.geometry.Size(4.dp.toPx(), size.height)) }
+            .padding(start = if (neu) 12.dp else 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
+    ) { inhalt() }
 }
 
 /** ⟳ dreht sich, solange geladen wird */
