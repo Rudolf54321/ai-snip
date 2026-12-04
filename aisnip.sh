@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.30 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.31 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,14 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.31 – Kommentare & Live-Chat mit KI
+
+- 📖 **Titel im Video antippen:** ganzer Titel, Beschreibung, Aufrufe und Likes – und darunter die **💬 Kommentare**.
+- 🤖 **Kommentare mit KI:** Fragefeld oben (an das Video, die Kommentare oder beides), Zusammenfassen in Kurz/Mittel/Ausführlich, Stimmung, häufigste Fragen, Pro & Contra, Korrekturen der Zuschauer. Die KI sieht im Hintergrund bis zu 3.000 Kommentare, angezeigt werden je 10. #Nummern antippen = Kommentar ansehen.
+- 🔴 **Live-Chat** bei Livestreams (und als Aufzeichnung): mitlesen ohne Konto, Spam gefiltert, Fragen markiert – KI „Was ist gerade los?“, Übersetzen, Antwortvorschläge.
+- 🎨 **Kanalfarben:** jeder Kanal mit eigener Farbe in allen Video-Karten – selbst wählbar unter Abos → ⋮.
+- 🧩 Braucht **Video-Modul 1.3** (Einstellungen → 🔄 Updates).
+
 ## Neu in AI Snip 3.30 – Der Reiter „Videos“
 
 - 📺 **Neuer Reiter „Videos“** unten (statt Verlauf): Feed · Abos · Playlists – und 🔎 Suche, sobald du oben etwas suchst. Der **Verlauf** wohnt jetzt als Chip 🕘 in „Gemerkt“.
@@ -32,6 +40,12 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - 📥 **Abos importieren** aus YouTube (Google Takeout), NewPipe oder PipePipe – oder direkt im Video „＋ Abonnieren“. Kanäle in Gruppen sortieren, 🔔 pro Kanal für neue Videos als Benachrichtigung.
 - 🎞 **Playlists:** „🕒 Später ansehen“ und beliebig viele eigene Listen. 🕒 an jedem Video, lange drücken = „In Playlist …“.
 - 🔎 **YouTube-Suche** mit Vorschlägen beim Tippen, Filtern (Diese Woche · Kurz · Lang · Live) und endlosem Weiterladen.
+- 🆕 **Neue Videos auf einen Blick:** getönter Hintergrund mit Farbstreifen, „bis hier neu“, Zahl am Reiter Videos, Chip „🆕 Neu“ und „⬆ neue“ zum Hochspringen. Bekannt werden sie erst, wenn du den Reiter verlässt.
+- ▶ **Fortschritt & Weiterschauen:** Eine rote Linie im Vorschaubild zeigt, wie weit du warst – beim Öffnen geht es dort weiter („⟲ Von vorn“ möglich). Oben im Feed: „▶ Weiterschauen“.
+- ✓ **Gesehen erst am Ende** (ab 90 % oder ab dem Abspann) – oder von Hand über ⋮. Auf Wunsch fliegen gesehene Videos automatisch aus der Wiedergabe.
+- ▭ **Größere Vorschaubilder:** kompakte Kacheln mit kleinen Symbolen (📺＋ ▶ 🕒 ⋮), eckig wie bei YouTube – oder „▭ Groß“ in voller Breite. Video-Längen werden jetzt auch im Feed angezeigt.
+- ☰ **Reihenfolge per Ziehen** in Wiedergabe und Playlists – die anderen Videos gleiten animiert zur Seite.
+- ⓘ **Info-Pillen** statt Erklärzeilen – Bedienhinweise nur auf Wunsch.
 - 👤 **Kanalseiten:** im Video „Kanal ansehen ›“ – mit Abonnieren, 🔔 und allen Videos.
 
 ## Neu in AI Snip 3.29 – Video-Overlay & „Worum geht's?“
@@ -453,7 +467,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.30
+3.31
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -1395,6 +1409,44 @@ object Ai {
         val r = anfrage(system, user)
         db.verlaufSpeichere(schluessel, a.url, a.titel, a.quelle.ifEmpty { "Markierter Text" }, r.text)
         r.copy(anzahl = 1)
+    }
+
+    /**
+     * 💬 YouTube-Kommentare (und/oder Abschrift des Videos) auswerten. Sehr viele Kommentare werden in Paketen
+     * vorab zusammengefasst (Gemini schafft rund 3.000 auf einmal, kleinere Modelle brauchen Pakete).
+     */
+    suspend fun kommentarAuswertung(titel: String, auftrag: String, kommentare: List<String>, abschrift: String?): Ergebnis = withContext(Dispatchers.IO) {
+        val gross = Einst.anbieter == "gemini"
+        val grenze = if (gross) 700_000 else 60_000
+        var block = kommentare.joinToString("\n")
+        if (block.length > grenze) {
+            val pakete = mutableListOf<MutableList<String>>(mutableListOf())
+            var laenge = 0
+            kommentare.forEach { k ->
+                if (laenge + k.length > grenze && pakete.last().isNotEmpty()) {
+                    pakete += mutableListOf<String>()
+                    laenge = 0
+                }
+                pakete.last() += k
+                laenge += k.length + 1
+            }
+            block = pakete.mapIndexed { i, p ->
+                "=== Teil ${i + 1} von ${pakete.size} ===\n" + anfrage(
+                    "Fasse diese YouTube-Kommentare stichpunktartig zusammen: Themen, Stimmung, häufige Fragen, Kritik, Korrekturen. " +
+                        "Nenne zu jedem Punkt die passenden Kommentar-Nummern in der Form [#12]." + sprachZeile(),
+                    p.joinToString("\n")
+                ).text
+            }.joinToString("\n\n")
+        }
+        val system = "Du wertest " + (if (kommentare.isNotEmpty()) "YouTube-Kommentare" else "") +
+            (if (kommentare.isNotEmpty() && abschrift != null) " und " else "") + (if (abschrift != null) "die Abschrift eines YouTube-Videos" else "") +
+            " aus. Antworte knapp und gut gegliedert (## Überschriften, Stichpunkte, wichtige Begriffe **fett**). " +
+            (if (kommentare.isNotEmpty()) "Belege Aussagen über Kommentare mit ihren Nummern in der Form [#12]. " else "") +
+            (if (abschrift != null) "Belege Aussagen aus dem Video mit Zeitmarken [mm:ss]. " else "") +
+            "Erfinde nichts, was nicht im Material steht." + sprachZeile()
+        val material = (if (kommentare.isNotEmpty()) "=== Kommentare ===\n$block\n\n" else "") +
+            (if (abschrift != null) "=== Video ===\n" + abschrift.take(if (gross) 200_000 else 30_000) + "\n\n" else "")
+        anfrage(system, "Video: „$titel“\n\n$material" + "Aufgabe: $auftrag")
     }
 
     suspend fun frage(a: ArtikelText, frage: String): Ergebnis = withContext(Dispatchers.IO) {
@@ -8286,6 +8338,10 @@ object Einst {
     var videoMini by BoolP("video_mini", true)
     /** 3.27: 📺 Playlist automatisch weiter · ⏭ SponsorBlock */
     var videoAutoWeiter by BoolP("video_auto_weiter", true)
+    /** Feed/Suche: "liste" (Bild links) oder "gross" (Bild in voller Breite) */
+    var videoKachel by StrP("video_kachel", "liste")
+    /** Gesehene Videos automatisch aus der 📺 Wiedergabe entfernen */
+    var videoGesehenWeg by BoolP("video_gesehen_weg", false)
     /** ⏱ Vor dem nächsten Playlist-Video „Als Nächstes … in 5 s“ zeigen */
     var videoCountdown by BoolP("video_countdown", true)
     var videoCountdownSek by IntP("video_countdown_sek", 5)
@@ -12850,7 +12906,14 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
         }
     }
     val oeffneVideo: () -> Unit = { VideoOverlay.zeigen() }
-    LaunchedEffect(Unit) { UpdateStand.pruefen() }
+    LaunchedEffect(Unit) {
+        UpdateStand.pruefen()
+    }
+    // 📺 Feed beim Start auffrischen (für den Zähler „neu“ am Reiter Videos)
+    LaunchedEffect(Unit) {
+        Abos.laden(App.ctx)
+        if (Abos.liste.isNotEmpty()) VideoFeed.laden(App.ctx)
+    }
     // Aus einer Benachrichtigung (Stichwort-Alarm / Eilmeldung): direkt zum Artikel mit Zusammenfassung
     val startArtikel = Start.artikel
     val startKontext = LocalContext.current
@@ -12947,7 +13010,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                 // Zähler ungelesener Chat-Nachrichten für das Symbol „Chats“
                 val appCtx = LocalContext.current
                 val neuChats = remember(Live.rev, Gelesen.rev) { Gelesen.anzahl(appCtx, Db.get(appCtx).nachrichten(limit = 300)) }
-                val zaehler = mapOf("chats" to neuChats)
+                val zaehler = mapOf("chats" to neuChats, "videos" to VideoFeed.neuAnzahl())
                 val antippen: (String) -> Unit = { k ->
                     if (tab == k) {
                         scope.launch {
@@ -12978,7 +13041,12 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                         when (tab) {
                             "news" -> SprungKnoepfe(newsState, rand, neu = FeedNeu.ungesehen.size, onNeu = { FeedNeu.nachOben?.invoke() })
                             "gemerkt" -> SprungKnoepfe(if (GemerktWahl.reiter == "verlauf") verlaufState else gemerktState, rand)
-                            "videos" -> SprungKnoepfe(videosState, rand)
+                            "videos" -> SprungKnoepfe(
+                                videosState, rand,
+                                // ⬆ „12 neue“, wenn du im Feed weiter unten bist
+                                neu = if (VideosWahl.reiter == "feed" && VideosWahl.kanal == null && videosState.firstVisibleItemIndex > 3) VideoFeed.neuAnzahl() else 0,
+                                onNeu = { scope.launch { videosState.animateScrollToItem(0) } }
+                            )
                             "scans" -> SprungKnoepfe(scansState, rand)
                             else -> SprungKnoepfe(chatsState, rand, neuUnten = ChatNeu.unten, onNeuUnten = { ChatNeu.runter?.invoke() })
                         }
@@ -18321,19 +18389,10 @@ object Sprecher {
 
     private fun posMerken() {
         val c = app ?: return
-        if (modus != Modus.VIDEO || videoSeite.isEmpty() || !Einst.videoMerken) return
-        val p = posMs
-        val nahEnde = dauerMs > 0 && p > dauerMs - 15_000
-        val k = videoSeite.hashCode().toString()
-        posSpeicher(c).edit().apply {
-            if (p < 5_000 || nahEnde) {
-                remove(k)
-                remove("d$k")
-            } else {
-                putLong(k, p)
-                if (dauerMs > 0) putLong("d$k", dauerMs)
-            }
-        }.apply()
+        if (modus != Modus.VIDEO || videoSeite.isEmpty()) return
+        // Abspann (SponsorBlock „Outro“) zählt als zu Ende geschaut
+        val abspann = sbAbschnitte.filter { it.art == "outro" }.minOfOrNull { it.start }
+        Fortschritt.merken(c, videoSeite, posMs, dauerMs, abspann)
     }
 
     /** Startet ein Video (oder macht mit dem laufenden weiter). */
@@ -18359,7 +18418,8 @@ object Sprecher {
         bild = null
         videoSeite = seite
         videoFehler = null
-        posMs = if (weiterBei >= 0) weiterBei else if (Einst.videoMerken) posSpeicher(c).getLong(seite.hashCode().toString(), 0L) else 0L
+        posMs = if (weiterBei >= 0) weiterBei else Fortschritt.pos(c, seite)
+        Fortschritt.weiterAb = if (weiterBei < 0 && posMs > 5_000) seite to posMs else null
         ytDaten = yt
         this.nurTon = nurTon && yt != null
         sbErlaubt.clear()
@@ -18419,7 +18479,7 @@ object Sprecher {
                             spricht = false
                             p.playWhenReady = false
                             posMs = 0L
-                            posSpeicher(c).edit().remove(videoSeite.hashCode().toString()).apply()
+                            Fortschritt.fertig(c, videoSeite)
                             audioAus()
                             sitzungAktualisieren()
                             VorleseService.aktualisieren(c)
@@ -25140,6 +25200,7 @@ val FEHLERCODES = listOf(
     "E755" to "Video-Modul: Download fehlgeschlagen",
     "E756" to "YouTube: Abspiel-Anleitung (DASH) unlesbar",
     "E757" to "Videos zum Thema: Suche fehlgeschlagen",
+    "E762" to "Live-Chat: noch keine Nachrichten für die KI",
     "E759" to "Microsoft-Stimme: Video-Modul fehlt oder ist zu alt (ab 1.2 nötig)",
     "E760" to "Video-Feed: Kanal-Feed nicht ladbar",
     "E761" to "Abo-Import: Datei nicht lesbar oder ohne Kanäle",
@@ -25311,6 +25372,7 @@ fun VideoPlayerKarte() {
             style = MaterialTheme.typography.bodySmall
         )
         Schalter("📺 Playlist: automatisch das nächste Video", Einst.videoAutoWeiter) { Einst.videoAutoWeiter = it }
+        Schalter("✓ Gesehene automatisch aus der Wiedergabe entfernen", Einst.videoGesehenWeg) { Einst.videoGesehenWeg = it }
         if (Einst.videoAutoWeiter) {
             Schalter("⏱ Countdown vorher („Als Nächstes … in 5 s“)", Einst.videoCountdown) { Einst.videoCountdown = it }
             if (Einst.videoCountdown) {
@@ -26007,10 +26069,19 @@ val HILFE = listOf(
         "🎬 Videos zum Thema: in jeder Karte über dem Originaltext aufklappen – tagesschau und YouTube, „Zum Ereignis“ und „Hintergrund“. Antippen = ansehen, 📺＋ = in die Playlist (lange drücken = als Nächstes), „📺＋ Alle“ nimmt alle zum Ereignis.",
         "🧩 Video-Modul „AI Snip Video“: kleine Zusatz-App mit offenem Quellcode, holt YouTube-Videos ohne Werbung. Installieren: Einstellungen → 🎬 Video-Player → „⬇ Video-Modul installieren“. Sperrt YouTube („kein Bot“), versucht das Modul es über Mobilfunk, dann mit Konto (am besten ein Zweitkonto) – „🔑 Kurz anmelden“ / „🤖 Captcha lösen“ erscheinen dann am Video.",
         "⏭ SponsorBlock: überspringt Sponsor, Eigenwerbung, Abo-Bitten (einstellbar unter 🎬 Video-Player). Nach dem Sprung kurz „↶“ = doch ansehen. „ohne Sponsor 8:40“ zeigt vorher die echte Länge.",
+        "📖 Im Video den Titel antippen: ganzer Titel, Beschreibung, Aufrufe und Likes – darunter 💬 Kommentare (aufklappbar) bzw. bei Livestreams der 🔴 Live-Chat. Nochmal antippen = zurück zu den Vorschlägen.",
+        "💬 Kommentare mit KI: Oben das Fragefeld (Fragen an 🎬 Video · 💬 Kommentare · Beides), darunter Schnellknöpfe (Zusammenfassen in Kurz/Mittel/Ausführlich, Stimmung, häufigste Fragen, Pro & Contra, Korrekturen). Angezeigt werden 10 Kommentare, „▾ 10 weitere“ lädt nach – die KI sieht im Hintergrund viel mehr (Anzeige „KI kennt …“, „Alle auswerten“ = bis 3.000). Nummern wie #12 in der Antwort antippen = Kommentar ansehen. Lange drücken auf einen Kommentar = Kopieren, Übersetzen, KI fragen.",
+        "🔴 Live-Chat: mitlesen ohne Konto (auch die Aufzeichnung vergangener Livestreams, passend zur Videostelle). Spam wird gefiltert, Fragen sind markiert. KI: „Was ist gerade los?“, Übersetzen, Antwortvorschläge (antippen = kopieren und YouTube öffnen).",
+        "🎨 Kanalfarben: Jeder Kanal hat seine eigene Farbe – ändern unter Videos → Abos → ⋮ → 🎨 Farbe.",
         "📺 Reiter „Videos“ (unten): Feed · Abos · Playlists – und 🔎 Suche, sobald du oben etwas suchst. Der Verlauf ist jetzt ein Chip in „Gemerkt“.",
         "📺 Feed: neue Videos deiner Abos, nach Tagen sortiert, ganz ohne YouTube-Konto. Filter: Alle · Ungesehen · deine Gruppen. → wischen = ausblenden, ← wischen = in die Wiedergabe, lange drücken = in eine Playlist.",
         "📥 Abos importieren: aus YouTube (takeout.google.com → nur „YouTube und YouTube Music“ → Abos.csv oder das .zip), NewPipe oder PipePipe (Abos exportieren als .json oder Datenbank-Sicherung .zip). Oder im Video auf „＋ Abonnieren“ tippen bzw. „＋ Kanal“ mit @name.",
         "🔔 Pro Kanal: Glocke an = neue Videos kommen als Benachrichtigung (stündlich geprüft). ⋮ = Gruppe (z. B. Nachrichten, Doku), auf YouTube öffnen, Abo entfernen.",
+        "🆕 Neu im Feed: Videos, die seit deinem letzten Besuch dazugekommen sind, haben einen getönten Hintergrund mit Farbstreifen – darunter „bis hier neu“. Die Zahl steht am Reiter Videos, der Chip „🆕 Neu“ zeigt nur sie. Beim Verlassen des Reiters gelten sie als bekannt.",
+        "▶ Fortschritt: Eine rote Linie unten im Vorschaubild zeigt, wie weit du ein Video geschaut hast – beim Öffnen geht es dort weiter („⟲ Von vorn“ startet neu). Angefangene Videos stehen oben im Feed unter „▶ Weiterschauen“.",
+        "✓ Gesehen ist ein Video erst, wenn du es bis zum Ende (ab 90 % oder bis zum Abspann) geschaut hast. Über ⋮ kannst du es auch von Hand markieren.",
+        "☰ Reihenfolge: In der Wiedergabe und in Playlists am Griff ☰ ziehen – die anderen Videos machen Platz.",
+        "☰ / ▭ oben im Feed: Liste (Bild links) oder groß (Bild in voller Breite).",
         "🎞 Playlists: „🕒 Später ansehen“ und eigene Listen. ▶ spielt sie der Reihe nach in der 📺 Wiedergabe ab. 🕒 an jedem Video merkt es für später.",
         "▶ Video-Overlay: Videos öffnen über der aktuellen Seite – Hintergrund weichgezeichnet, Video ganz oben, darunter 📺 Playlist (aufklappbar, zu: „Als Nächstes“ mit ⏭) und die Vorschläge (5 auf einen Blick, ganz unten „⟳ Weitere Videos laden“). Nach unten wischen = Mini-Player, drehen = ganzer Bildschirm. Der Bildschirm bleibt an, solange ein Video mit Bild läuft.",
         "♾ Videos endlos: Im Overlay und nach „▾ Mehr anzeigen“ in der Karte lädt AI Snip am Ende von selbst weitere Videos – solange sie zum Thema passen (im WLAN mehr auf einmal). „Ähnliche Videos“ wachsen mit den Ähnlichen der gezeigten Videos weiter.",
@@ -27364,7 +27435,7 @@ fun GemerktScreen(
                             ) { Text("▶ Hörliste abspielen") }
                         }
                         HoerlisteListe(dunkel = false, oeffneArtikel = zeigeArtikel)
-                        Text("Antippen = abspielen · lange drücken = Artikel öffnen · ☰ ziehen = Reihenfolge · wischen = entfernen", style = MaterialTheme.typography.bodySmall)
+                        InfoPille("Antippen = abspielen · lange drücken = Artikel öffnen · ☰ ziehen = Reihenfolge · wischen = entfernen")
                     }
                 }
             } else {
@@ -33534,16 +33605,17 @@ fun VideoZeile(t: VideoTreffer, zumEreignis: Boolean = false, tippen: () -> Unit
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.Top
     ) {
-        VideoVorschau(t.bild, t.dauer, Modifier.size(width = 120.dp, height = 68.dp), t.live)
+        VideoVorschau(t.bild, t.dauer, Modifier.size(width = 120.dp, height = 68.dp), t.live, t.url)
         Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(t.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            Text(
-                listOf(
-                    if (zumEreignis) "🎯" else "", t.kanal, (if (neu) "🆕 " else "") + vorZeit(t.datum)
-                ).filter { it.isNotBlank() }.joinToString(" · "),
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (zumEreignis) Text("🎯 ", style = MaterialTheme.typography.labelSmall)
+                KanalPill(t.kanal, Modifier.weight(1f, fill = false))
+                Text(
+                    "  " + (if (neu) "🆕 " else "") + vorZeit(t.datum),
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 ZeilenKnopf(if (drin) "✓ Playlist" else "📺＋ Playlist", drin) {
                     if (drin) {
@@ -33801,6 +33873,1504 @@ fun VideoExtras(dunkel: Boolean) {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/VideoFortschritt.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/VideoFortschritt.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+
+// =====================================================================
+// ▶ Fortschritt („wie weit geschaut?“), ✓ gesehen, Video-Längen
+// =====================================================================
+
+/**
+ * Merkt pro Video (nach YouTube-ID) die Stelle und Länge. Gespeichert wird beim Verlassen, bei Pause und alle paar Sekunden.
+ * „✓ gesehen“ erst am Ende: ab 90 % oder ab dem Abspann (SponsorBlock „Outro“).
+ */
+object Fortschritt {
+    private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences("videopos", Context.MODE_PRIVATE)
+    private fun spG(ctx: Context) = ctx.applicationContext.getSharedPreferences("videogesehen", Context.MODE_PRIVATE)
+
+    /** Video-ID → (Stelle ms, Länge ms) */
+    private val stand = mutableStateMapOf<String, Pair<Long, Long>>()
+    var gesehenIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+    private var geladen = false
+
+    /** „▶ Weiter ab 12:34“ – (Video, Stelle) kurz nach dem Start */
+    var weiterAb by mutableStateOf<Pair<String, Long>?>(null)
+
+    fun schluessel(url: String) = SponsorBlock.id(url) ?: ("h" + url.hashCode())
+
+    private fun laden(ctx: Context) {
+        if (geladen) return
+        geladen = true
+        try {
+            sp(ctx).all.forEach { (k, v) ->
+                if (k.startsWith("v:") && v is String) {
+                    val t = v.split(',')
+                    val p = t.getOrNull(0)?.toLongOrNull() ?: return@forEach
+                    val d = t.getOrNull(1)?.toLongOrNull() ?: 0L
+                    stand[k.removePrefix("v:")] = p to d
+                }
+            }
+            gesehenIds = spG(ctx).getString("ids", "").orEmpty().split(',').filter { it.isNotBlank() }.toSet()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Gespeicherte Stelle in ms (0 = von vorn) */
+    fun pos(ctx: Context, url: String): Long {
+        if (!Einst.videoMerken) return 0L
+        laden(ctx)
+        stand[schluessel(url)]?.let { return it.first }
+        // Ältere Versionen merkten nach Adresse
+        return sp(ctx).getLong(url.hashCode().toString(), 0L)
+    }
+
+    /** 0..1 oder null (nicht angefangen); gesehen = 1 */
+    fun anteil(url: String): Float? {
+        laden(App.ctx)
+        val k = schluessel(url)
+        if (k in gesehenIds) return 1f
+        val (p, d) = stand[k] ?: return null
+        if (p <= 0 || d <= 0) return null
+        return (p.toFloat() / d).coerceIn(0.02f, 1f)
+    }
+
+    fun gesehen(url: String): Boolean {
+        laden(App.ctx)
+        return schluessel(url) in gesehenIds
+    }
+
+    fun gesehenSetzen(ctx: Context, url: String, an: Boolean) {
+        laden(ctx)
+        val k = schluessel(url)
+        gesehenIds = (if (an) gesehenIds + k else gesehenIds - k).toList().takeLast(5000).toSet()
+        spG(ctx).edit().putString("ids", gesehenIds.joinToString(",")).apply()
+        if (an) {
+            stand.remove(k)
+            sp(ctx).edit().remove("v:$k").apply()
+        }
+    }
+
+    /** Vom Player: Stelle merken, ab 90 % bzw. Abspann als gesehen markieren */
+    fun merken(ctx: Context, url: String, posMs: Long, dauerMs: Long, abspannAb: Long? = null) {
+        laden(ctx)
+        val k = schluessel(url)
+        if (dauerMs > 0) VideoDauer.merken(ctx, url, dauerMs / 1000)
+        val fertig = dauerMs > 0 && (posMs >= dauerMs * 0.9 || (abspannAb != null && abspannAb > 0 && posMs >= abspannAb))
+        if (fertig) {
+            if (k !in gesehenIds) {
+                gesehenSetzen(ctx, url, true)
+                VideoListe.gesehenGemeldet(ctx, url)
+            }
+            return
+        }
+        if (!Einst.videoMerken) return
+        if (posMs < 5_000) {
+            if (stand.remove(k) != null) sp(ctx).edit().remove("v:$k").apply()
+            return
+        }
+        stand[k] = posMs to dauerMs
+        sp(ctx).edit().putString("v:$k", "$posMs,$dauerMs").apply()
+    }
+
+    /** Video zu Ende gelaufen */
+    fun fertig(ctx: Context, url: String) {
+        laden(ctx)
+        if (!gesehen(url)) gesehenSetzen(ctx, url, true)
+        VideoListe.gesehenGemeldet(ctx, url)
+    }
+}
+
+/** Video-Längen (Sekunden) – der Kanal-Feed von YouTube liefert keine, darum gemerkt bzw. über das Modul nachgeladen */
+object VideoDauer {
+    private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences("videodauer", Context.MODE_PRIVATE)
+    private val cache = mutableStateMapOf<String, Long>()
+    private var geladen = false
+
+    private fun laden(ctx: Context) {
+        if (geladen) return
+        geladen = true
+        try {
+            val o = JSONObject(sp(ctx).getString("d", "{}"))
+            o.keys().forEach { cache[it] = o.optLong(it) }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun von(url: String, bekannt: Long = 0L): Long {
+        if (bekannt > 0) return bekannt
+        laden(App.ctx)
+        return cache[Fortschritt.schluessel(url)] ?: 0L
+    }
+
+    fun merken(ctx: Context, url: String, sek: Long) = mehrere(ctx, mapOf(url to sek))
+
+    fun mehrere(ctx: Context, l: Map<String, Long>) {
+        laden(ctx)
+        var neu = false
+        l.forEach { (url, s) ->
+            if (s <= 0) return@forEach
+            val k = Fortschritt.schluessel(url)
+            if (cache[k] != s) {
+                cache[k] = s
+                neu = true
+            }
+        }
+        if (!neu) return
+        // Höchstens 4000 merken
+        val o = JSONObject()
+        cache.entries.toList().takeLast(4000).forEach { (k, v) -> o.put(k, v) }
+        sp(ctx).edit().putString("d", o.toString()).apply()
+    }
+}
+
+/** Alles, was gerade an Video-Länge bekannt ist */
+fun VideoTreffer.mitDauer() = if (dauer > 0) this else copy(dauer = VideoDauer.von(url))
+
+// =====================================================================
+// ⓘ Info-Pille: Bedienhinweise erst auf Wunsch
+// =====================================================================
+@Composable
+fun InfoPille(text: String, titel: String = "ⓘ Bedienung", dunkel: Boolean = false) {
+    var offen by remember { mutableStateOf(false) }
+    val farbe = if (dunkel) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+    Column {
+        Text(
+            titel + if (offen) " ▴" else "", style = MaterialTheme.typography.labelMedium, color = farbe,
+            modifier = Modifier.clip(RoundedCornerShape(50))
+                .background(if (dunkel) Color.White.copy(alpha = 0.1f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f))
+                .clickable { offen = !offen }.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
+        AnimatedVisibility(offen) {
+            Text(text, style = MaterialTheme.typography.bodySmall, color = farbe, modifier = Modifier.padding(start = 6.dp, top = 6.dp, end = 6.dp))
+        }
+    }
+}
+
+// =====================================================================
+// ☰ Ziehen zum Sortieren – die anderen Karten gleiten animiert zur Seite
+// =====================================================================
+@Composable
+fun <T> ZiehListe(
+    liste: List<T>,
+    schluessel: (T) -> String,
+    verschieben: (Int, Int) -> Unit,
+    abstand: Dp = 6.dp,
+    zeile: @Composable (item: T, index: Int, griff: Modifier, gezogen: Boolean) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val aktuell by rememberUpdatedState(liste)
+    var zieht by remember { mutableStateOf<String?>(null) }
+    var versatz by remember { mutableFloatStateOf(0f) }
+    val hoehen = remember { mutableStateMapOf<String, Int>() }
+    val gleiten = remember { mutableMapOf<String, Animatable<Float, AnimationVector1D>>() }
+    val abstandPx = with(LocalDensity.current) { abstand.toPx() }
+    val schatten = with(LocalDensity.current) { 10.dp.toPx() }
+    Column(verticalArrangement = Arrangement.spacedBy(abstand)) {
+        liste.forEachIndexed { i, e ->
+            val k = schluessel(e)
+            key(k) {
+                val g = remember { gleiten.getOrPut(k) { Animatable(0f) } }
+                val gezogen = zieht == k
+                val griff = Modifier.pointerInput(k) {
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            zieht = k
+                            versatz = 0f
+                        },
+                        onDragEnd = {
+                            // Sanft an den neuen Platz gleiten
+                            val rest = versatz
+                            zieht = null
+                            versatz = 0f
+                            scope.launch {
+                                g.snapTo(rest)
+                                g.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow))
+                            }
+                        },
+                        onDragCancel = {
+                            zieht = null
+                            versatz = 0f
+                        }
+                    ) { c, d ->
+                        c.consume()
+                        versatz += d
+                        val l = aktuell
+                        val pos = l.indexOfFirst { schluessel(it) == k }
+                        if (pos < 0) return@detectVerticalDragGestures
+                        val h = (hoehen[k] ?: 1) + abstandPx
+                        if (versatz > h * 0.55f && pos < l.lastIndex) {
+                            val nachbar = schluessel(l[pos + 1])
+                            verschieben(pos, pos + 1)
+                            versatz -= h
+                            scope.launch {
+                                gleiten[nachbar]?.let {
+                                    it.snapTo(h)
+                                    it.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                }
+                            }
+                        } else if (versatz < -h * 0.55f && pos > 0) {
+                            val nachbar = schluessel(l[pos - 1])
+                            verschieben(pos, pos - 1)
+                            versatz += h
+                            scope.launch {
+                                gleiten[nachbar]?.let {
+                                    it.snapTo(-h)
+                                    it.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                }
+                            }
+                        }
+                    }
+                }
+                Box(
+                    Modifier
+                        .zIndex(if (gezogen) 1f else 0f)
+                        .onSizeChanged { hoehen[k] = it.height }
+                        .graphicsLayer {
+                            translationY = if (gezogen) versatz else g.value
+                            val s = if (gezogen) 1.03f else 1f
+                            scaleX = s
+                            scaleY = s
+                            shadowElevation = if (gezogen) schatten else 0f
+                            shape = RoundedCornerShape(12.dp)
+                        }
+                ) { zeile(e, i, griff, gezogen) }
+            }
+        }
+    }
+}
+
+// =====================================================================
+// ▭ Video-Kachel für Feed, Suche, Kanal: großes Bild, 2 Zeilen Titel, kleine Symbole
+// =====================================================================
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun VideoKachel(t0: VideoTreffer, kanalId: String? = null, ausblenden: (() -> Unit)? = null, tippen: () -> Unit) {
+    val ctx = LocalContext.current
+    val t = t0.mitDauer()
+    val gross = Einst.videoKachel == "gross"
+    var menue by remember { mutableStateOf(false) }
+    var wahl by remember(t.url) { mutableStateOf(false) }
+    if (wahl) PlaylistWahlDialog(t.eintrag()) { wahl = false }
+    Playlists.laden(ctx)
+    val spaeter = Playlists.enthaelt(Playlists.SPAETER, t.url)
+    val drin = VideoListe.enthaelt(t.url)
+    val gesehen = Fortschritt.gesehen(t.url)
+    val leise = MaterialTheme.colorScheme.onSurfaceVariant
+
+    @Composable
+    fun Symbole() {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            KachelSymbol(if (drin) "✓" else "📺＋", drin) {
+                if (drin) VideoListe.entfernen(t.url) else VideoListe.dazu(ctx, t.eintrag())
+            }
+            KachelSymbol("▶", false) { VideoListe.dazu(ctx, t.eintrag(), alsNaechstes = true) }
+            KachelSymbol("🕒", spaeter) { Playlists.umschalten(ctx, Playlists.SPAETER, t.eintrag()) }
+            Box {
+                KachelSymbol("⋮", false) { menue = true }
+                DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+                    DropdownMenuItem(text = { Text("➕ In Playlist …") }, onClick = { menue = false; wahl = true })
+                    DropdownMenuItem(
+                        text = { Text(if (gesehen) "○ Als ungesehen markieren" else "✓ Als gesehen markieren") },
+                        onClick = { menue = false; Fortschritt.gesehenSetzen(ctx, t.url, !gesehen) }
+                    )
+                    if (kanalId != null) DropdownMenuItem(text = { Text("👤 Kanal ansehen") }, onClick = {
+                        menue = false
+                        VideosWahl.kanal = kanalId to t.kanal
+                    })
+                    if (ausblenden != null) DropdownMenuItem(text = { Text("🙈 Ausblenden") }, onClick = { menue = false; ausblenden() })
+                    DropdownMenuItem(text = { Text("↗ Teilen") }, onClick = { menue = false; teilen(ctx, t.titel + "\n" + t.url) })
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun Meta(modifier: Modifier = Modifier) {
+        Row(modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            KanalPill(t.kanal, Modifier.weight(1f, fill = false))
+            Text(
+                listOf(vorZeit(t.datum), if (gesehen) "✓ gesehen" else "").filter { it.isNotBlank() }.joinToString(" · ", prefix = "  "),
+                style = MaterialTheme.typography.labelSmall, color = leise, maxLines = 1
+            )
+        }
+    }
+
+    val klick = Modifier.combinedClickable(onClick = tippen, onLongClick = { wahl = true })
+    if (gross) {
+        Column(Modifier.fillMaxWidth().then(klick)) {
+            VideoVorschau(t.bild, t.dauer, Modifier.fillMaxWidth().aspectRatio(16f / 9f), t.live, t.url)
+            Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        t.titel, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (gesehen) 0.6f else 1f)
+                    )
+                    Meta()
+                }
+                Symbole()
+            }
+        }
+    } else {
+        Row(Modifier.fillMaxWidth().then(klick), verticalAlignment = Alignment.Top) {
+            VideoVorschau(t.bild, t.dauer, Modifier.fillMaxWidth(0.45f).aspectRatio(16f / 9f), t.live, t.url)
+            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                Text(
+                    t.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (gesehen) 0.6f else 1f)
+                )
+                Meta()
+                Symbole()
+            }
+        }
+    }
+}
+
+@Composable
+private fun KachelSymbol(text: String, an: Boolean, tun: () -> Unit) {
+    Box(
+        Modifier.size(34.dp).clip(RoundedCornerShape(50))
+            .background(if (an) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else Color.Transparent)
+            .clickable { tun() },
+        contentAlignment = Alignment.Center
+    ) { Text(text, fontSize = if (text.length > 2) 11.sp else 15.sp, color = MaterialTheme.colorScheme.onSurface) }
+}
+
+/** ☰ Liste / ▭ Groß */
+@Composable
+fun KachelUmschalter() {
+    Row(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f)).padding(2.dp)) {
+        listOf("liste" to "☰", "gross" to "▭").forEach { (k, n) ->
+            val an = Einst.videoKachel == k
+            Text(
+                n, fontSize = 15.sp, color = if (an) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(if (an) MaterialTheme.colorScheme.primary else Color.Transparent)
+                    .clickable { Einst.videoKachel = k }.padding(horizontal = 12.dp, vertical = 3.dp)
+            )
+        }
+    }
+}
+
+// =====================================================================
+// ▶ Weiterschauen – angefangene Videos oben im Feed
+// =====================================================================
+@Composable
+fun WeiterschauenLeiste() {
+    val ctx = LocalContext.current
+    val l = remember(VideoVerlauf.rev, Fortschritt.gesehenIds) {
+        VideoVerlauf.eintraege(ctx).filter { j ->
+            val a = Fortschritt.anteil(j.optString("url"))
+            a != null && a < 1f
+        }.take(12)
+    }
+    if (l.isEmpty()) return
+    val treffer = l.map {
+        VideoTreffer(it.optString("url"), it.optString("titel"), it.optString("kanal"), it.optString("bild"), it.optLong("dauer"), 0L, false, "yt")
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("▶ Weiterschauen", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            treffer.forEach { t ->
+                Column(Modifier.width(168.dp).clickable {
+                    VideoListe.verlassen()
+                    VideoOverlay.oeffnen(ctx, t, treffer, "Weiterschauen")
+                }) {
+                    VideoVorschau(t.bild, t.dauer, Modifier.fillMaxWidth().aspectRatio(16f / 9f), false, t.url)
+                    Text(t.titel, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
+    }
+}
+
+/** „▶ Weiter ab 12:34 · ⟲ Von vorn“ – kurz über dem Video */
+@Composable
+fun WeiterAbHinweis(modifier: Modifier = Modifier) {
+    val w = Fortschritt.weiterAb ?: return
+    if (w.first != Sprecher.videoSeite) return
+    androidx.compose.runtime.LaunchedEffect(w) {
+        kotlinx.coroutines.delay(6_000)
+        if (Fortschritt.weiterAb == w) Fortschritt.weiterAb = null
+    }
+    Row(
+        modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.7f)).padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("▶ Weiter ab " + dauerText(w.second / 1000), color = Color.White, style = MaterialTheme.typography.labelMedium)
+        Text(
+            "⟲ Von vorn", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+            modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                Sprecher.suche(0)
+                Fortschritt.weiterAb = null
+            }.padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+    }
+}
+
+/** Rote Linie: wie weit geschaut (gesehen = ganz) */
+@Composable
+fun FortschrittsLinie(url: String, modifier: Modifier = Modifier) {
+    if (url.isBlank()) return
+    val a = Fortschritt.anteil(url) ?: return
+    Box(modifier.fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = 0.35f))) {
+        Box(Modifier.fillMaxWidth(a).height(3.dp).background(Color(0xFFE53935)))
+    }
+}
+
+/** Liste als JSON-Liste (für Weiterschauen) */
+fun JSONArray.objekte(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/VideoKommentare.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/VideoKommentare.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+// =====================================================================
+// 🎨 Kanalfarben – jeder Kanal hat seine eigene Farbe (wählbar unter Abos → ⋮ → 🎨)
+// =====================================================================
+val KANAL_FARBEN = listOf(
+    0xFFE57373, 0xFFF06292, 0xFFBA68C8, 0xFF9575CD, 0xFF7986CB, 0xFF64B5F6, 0xFF4FC3F7, 0xFF4DD0E1,
+    0xFF4DB6AC, 0xFF81C784, 0xFFAED581, 0xFFDCE775, 0xFFFFD54F, 0xFFFFB74D, 0xFFFF8A65, 0xFFA1887F
+)
+
+fun kanalFarbe(name: String): Color {
+    val abo = Abos.liste.firstOrNull { it.name.equals(name, ignoreCase = true) }
+    if (abo != null && abo.farbe != 0L) return Color(abo.farbe)
+    val i = Math.floorMod(name.trim().lowercase().hashCode(), KANAL_FARBEN.size)
+    return Color(KANAL_FARBEN[i])
+}
+
+/** Kanalname als farbiges Pill – [dunkel] = auf dunklem Grund (Overlay) */
+@Composable
+fun KanalPill(name: String, modifier: Modifier = Modifier, dunkel: Boolean? = null) {
+    if (name.isBlank()) return
+    val f = kanalFarbe(name)
+    val aufDunkel = dunkel ?: (MaterialTheme.colorScheme.background.luminance() < 0.5f)
+    Text(
+        name, color = if (aufDunkel) f else lerp(f, Color.Black, 0.45f),
+        style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        modifier = modifier.clip(RoundedCornerShape(50)).background(f.copy(alpha = if (aufDunkel) 0.2f else 0.28f))
+            .padding(horizontal = 7.dp, vertical = 1.dp)
+    )
+}
+
+/** 🎨 Farbe für einen Kanal wählen */
+@Composable
+fun FarbWahlDialog(a: Abo, schliessen: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = schliessen,
+        title = { Text("🎨 Farbe für ${a.name}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                KANAL_FARBEN.chunked(8).forEach { reihe ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        reihe.forEach { c ->
+                            Box(
+                                Modifier.size(28.dp).clip(CircleShape).background(Color(c)).clickable {
+                                    Abos.aendern(a.id) { it.copy(farbe = c) }
+                                    schliessen()
+                                }
+                            )
+                        }
+                    }
+                }
+                TextButton(onClick = {
+                    Abos.aendern(a.id) { it.copy(farbe = 0L) }
+                    schliessen()
+                }) { Text("Automatisch") }
+            }
+        },
+        confirmButton = { TextButton(onClick = schliessen) { Text("Schließen") } }
+    )
+}
+
+// =====================================================================
+// 💬 Kommentare: laden (Top zuerst), im Hintergrund weiter, KI sieht alles
+// =====================================================================
+object Kommentare {
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    var url by mutableStateOf("")
+        private set
+    var liste by mutableStateOf<List<VideoModul.Kommentar>>(emptyList())
+        private set
+    var gesamt by mutableStateOf(-1L)
+        private set
+    var laedt by mutableStateOf(false)
+        private set
+    var hintergrund by mutableStateOf(false)
+        private set
+    var fehler by mutableStateOf<String?>(null)
+        private set
+    var aus by mutableStateOf(false)
+        private set
+    private var weiter = ""
+    private var job: Job? = null
+    val antworten = mutableStateMapOf<String, List<VideoModul.Kommentar>>()
+    val antwortenLaedt = mutableStateMapOf<String, Boolean>()
+
+    fun mehrDa() = weiter.isNotBlank()
+
+    fun fuer(ctx: Context, u: String) {
+        if (u == url && (liste.isNotEmpty() || laedt)) return
+        job?.cancel()
+        url = u
+        liste = emptyList()
+        gesamt = -1
+        weiter = ""
+        fehler = null
+        aus = false
+        antworten.clear()
+        laedt = true
+        val c = ctx.applicationContext
+        bereich.launch {
+            try {
+                val s = VideoModul.kommentare(c, u)
+                if (url != u) return@launch
+                liste = s.liste
+                weiter = s.weiter
+                gesamt = s.gesamt
+                aus = s.aus
+            } catch (e: Exception) {
+                fehler = modulText(e)
+            }
+            laedt = false
+            // Ruhig weiterladen, damit die KI mehr sieht
+            mehrLaden(c, 500)
+        }
+    }
+
+    private fun modulText(e: Exception): String =
+        if (e is AiFehler && (e.message ?: "").contains("Unbekannte Anfrage")) "Für Kommentare bitte das Video-Modul auf 1.3 aktualisieren (Einstellungen → 🔄 Updates)"
+        else fehlerText(e)
+
+    /** Im Hintergrund bis [bis] Kommentare laden (ruhiges Tempo – sonst sperrt YouTube) */
+    fun mehrLaden(ctx: Context, bis: Int): Job? {
+        if (job?.isActive == true) return job
+        if (weiter.isBlank() || liste.size >= bis) return null
+        val u = url
+        job = bereich.launch {
+            hintergrund = true
+            while (isActive && url == u && weiter.isNotBlank() && liste.size < bis) {
+                delay(350)
+                val s = try {
+                    VideoModul.kommentareWeiter(ctx, weiter)
+                } catch (_: Exception) {
+                    break
+                }
+                if (url != u) break
+                liste = (liste + s.liste).distinctBy { it.id.ifBlank { it.autor + it.text.take(40) } }
+                weiter = s.weiter
+            }
+            hintergrund = false
+        }
+        return job
+    }
+
+    suspend fun mindestens(ctx: Context, n: Int) {
+        mehrLaden(ctx, n)?.join()
+    }
+
+    fun antwortenLaden(ctx: Context, k: VideoModul.Kommentar) {
+        if (k.antworten.isBlank() || antworten.containsKey(k.id) || antwortenLaedt[k.id] == true) return
+        antwortenLaedt[k.id] = true
+        bereich.launch {
+            try {
+                antworten[k.id] = VideoModul.kommentareWeiter(ctx, k.antworten).liste
+            } catch (e: Exception) {
+                Toast.makeText(ctx, modulText(e), Toast.LENGTH_SHORT).show()
+            }
+            antwortenLaedt[k.id] = false
+        }
+    }
+
+    fun stoppen() {
+        job?.cancel()
+    }
+}
+
+/** KI-Antworten zu Kommentaren / Video (neueste oben) */
+private class KiAntwort(val frage: String, val text: String, val herkunft: String, val basis: Int)
+
+private object KommentarKi {
+    var antworten by mutableStateOf<List<KiAntwort>>(emptyList())
+    var laeuft by mutableStateOf<String?>(null)
+    var fuer = ""
+    var abschrift: String? = null
+    private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences("kommentar_ki", Context.MODE_PRIVATE)
+
+    fun pruefen(url: String) {
+        if (fuer != url) {
+            fuer = url
+            antworten = emptyList()
+            abschrift = null
+        }
+    }
+
+    /** 24 Stunden gemerkt – kein doppelter KI-Verbrauch */
+    fun gemerkt(ctx: Context, schluessel: String): String? {
+        val roh = sp(ctx).getString(schluessel, null) ?: return null
+        val ts = roh.substringBefore('|').toLongOrNull() ?: return null
+        if (System.currentTimeMillis() - ts > 24 * 3_600_000L) return null
+        return roh.substringAfter('|')
+    }
+
+    fun merken(ctx: Context, schluessel: String, text: String) {
+        sp(ctx).edit().putString(schluessel, "${System.currentTimeMillis()}|$text").apply()
+    }
+}
+
+private fun auftragText(art: String, laenge: String = "mittel"): String = when (art) {
+    "zus" -> when (laenge) {
+        "kurz" -> "Worüber sprechen die Zuschauer? 3–5 knappe Stichpunkte."
+        "lang" -> "Ausführliche Auswertung mit ## Abschnitten: Hauptthemen, Stimmung (grob in Prozent), häufigste Fragen, " +
+            "Pro & Contra, Korrekturen oder Ergänzungen der Zuschauer, auffällige Einzelmeinungen."
+        else -> "Fasse zusammen mit ## Abschnitten: Hauptthemen, Stimmung, häufige Fragen, Kritik – je 2–4 Stichpunkte."
+    }
+    "stimmung" -> "Wie ist die Stimmung in den Kommentaren? Grob in Prozent positiv / neutral / negativ, mit kurzer Begründung und Beispielen."
+    "fragen" -> "Welche Fragen stellen die Zuschauer am häufigsten? Gruppiere ähnliche Fragen und nenne grob, wie oft sie vorkommen."
+    "procontra" -> "Stelle die Argumente der Zuschauer dafür und dagegen gegenüber (## Pro, ## Contra)."
+    "korrektur" -> "Welche Korrekturen, Ergänzungen oder Widersprüche zum Video nennen die Zuschauer? Schätze ein, wie plausibel sie sind."
+    else -> art
+}
+
+private val SCHNELL = listOf(
+    "zus" to "📝 Zusammenfassen", "stimmung" to "😊 Stimmung", "fragen" to "❓ Häufigste Fragen",
+    "procontra" to "⚖ Pro & Contra", "korrektur" to "🔍 Korrekturen"
+)
+
+private fun kommentarZeile(i: Int, k: VideoModul.Kommentar) =
+    "[#${i + 1}] ${k.autor}" + (if (k.besitzer) " (Kanal)" else "") + (if (k.likes > 0) " 👍${k.likes}" else "") + ": " +
+        k.text.replace('\n', ' ').take(1500)
+
+/** Auswertung starten – [quelle] „k“ (Kommentare), „v“ (Video), „b“ (beides) */
+private suspend fun kiFragen(ctx: Context, url: String, titel: String, frage: String, auftrag: String, quelle: String, alle: Boolean) {
+    KommentarKi.laeuft = frage
+    try {
+        if (quelle != "v") Kommentare.mindestens(ctx, if (alle) 3000 else 200)
+        val liste = Kommentare.liste
+        val schluessel = sha("$url|$auftrag|$quelle|${liste.size / 50}|${Einst.anbieter}|${Einst.sprache}")
+        val schon = KommentarKi.gemerkt(ctx, schluessel)
+        val text = if (schon != null) schon else {
+            val abschrift = if (quelle == "k") null else KommentarKi.abschrift ?: try {
+                VideoText.artikel(ctx, url).text.also { KommentarKi.abschrift = it }
+            } catch (_: Exception) {
+                null
+            }
+            if (quelle == "v" && abschrift == null) throw AiFehler("E758", "Dieses Video hat keine Untertitel – frag lieber die Kommentare")
+            val e = Ai.kommentarAuswertung(
+                titel, auftrag,
+                if (quelle == "v") emptyList() else liste.mapIndexed { i, k -> kommentarZeile(i, k) },
+                abschrift
+            )
+            KommentarKi.merken(ctx, schluessel, e.text)
+            e.text
+        }
+        KommentarKi.antworten = listOf(KiAntwort(frage, text, if (schon != null) "gemerkt" else "", if (quelle == "v") 0 else liste.size)) + KommentarKi.antworten
+    } catch (e: Exception) {
+        KommentarKi.antworten = listOf(KiAntwort(frage, "⚠ " + fehlerText(e), "", 0)) + KommentarKi.antworten
+    }
+    KommentarKi.laeuft = null
+}
+
+// =====================================================================
+// 📖 Details unter dem Video: Beschreibung, 💬 Kommentare, 🔴 Live-Chat
+// =====================================================================
+@Composable
+fun VideoDetails(url: String, titel: String) {
+    val ctx = LocalContext.current
+    val yt = Sprecher.ytDaten
+    var reiter by remember(url) { mutableStateOf(if (yt?.optBoolean("live") == true) "chat" else "kommentare") }
+    LaunchedEffect(url) {
+        LiveChat.pruefen(ctx, url)
+        KommentarKi.pruefen(url)
+        if (KommentarAnsicht.fuer != url) {
+            KommentarAnsicht.fuer = url
+            KommentarAnsicht.zeigen = 10
+            KommentarAnsicht.offen = false
+        }
+        if (ChatAnsicht.fuer != url) {
+            ChatAnsicht.fuer = url
+            ChatAnsicht.antwort = null
+            ChatAnsicht.vorschlaege = emptyList()
+        }
+    }
+    DisposableEffect(url) {
+        onDispose {
+            LiveChat.stoppen()
+            Kommentare.stoppen()
+        }
+    }
+    val chatDa = LiveChat.verfuegbar == true && LiveChat.url == url
+    if (!chatDa && reiter == "chat" && LiveChat.verfuegbar == false) reiter = "kommentare"
+    val listState = rememberLazyListState()
+    LazyColumn(
+        state = listState, modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        item(key = "beschreibung") { Beschreibung(yt) }
+        if (chatDa) item(key = "dreiter") {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.08f)).padding(3.dp)) {
+                listOf("kommentare" to "💬 Kommentare", "chat" to (if (LiveChat.replay) "🔴 Chat-Aufzeichnung" else "🔴 Live-Chat")).forEach { (k, n) ->
+                    val an = reiter == k
+                    Box(
+                        Modifier.weight(1f).clip(RoundedCornerShape(50)).background(if (an) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .clickable { reiter = k }.padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) { Text(n, color = if (an) MaterialTheme.colorScheme.onPrimary else Color.White, style = MaterialTheme.typography.labelLarge) }
+                }
+            }
+        }
+        if (reiter == "chat" && chatDa) liveChatListe(url, titel)
+        else kommentarListe(url, titel)
+    }
+}
+
+@Composable
+private fun Beschreibung(yt: JSONObject?) {
+    if (yt == null) return
+    var ganz by remember { mutableStateOf(false) }
+    val b = yt.optString("beschreibung")
+    val meta = listOfNotNull(
+        yt.optLong("aufrufe").takeIf { it > 0 }?.let { zahlKurzText(it) + " Aufrufe" },
+        yt.optLong("likes").takeIf { it > 0 }?.let { "👍 " + zahlKurzText(it) },
+        yt.optLong("datum").takeIf { it > 0 }?.let { vorZeit(it) }
+    ).joinToString(" · ")
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.07f)).clickable { ganz = !ganz }.padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (meta.isNotBlank()) Text(meta, color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        if (b.isNotBlank()) {
+            Text(b, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall, maxLines = if (ganz) 200 else 3, overflow = TextOverflow.Ellipsis)
+            Text(if (ganz) "weniger ▴" else "mehr ▾", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+fun zahlKurzText(n: Long): String = when {
+    n >= 1_000_000 -> "%.1f Mio.".format(n / 1_000_000.0)
+    n >= 10_000 -> "%.0f Tsd.".format(n / 1_000.0)
+    n >= 1_000 -> "%.1f Tsd.".format(n / 1_000.0)
+    else -> n.toString()
+}
+
+private object KommentarAnsicht {
+    var offen by mutableStateOf(false)
+    var zeigen by mutableStateOf(10)
+    var sortierung by mutableStateOf("top")
+    var quelle by mutableStateOf("k")
+    var laenge by mutableStateOf("mittel")
+    var frage by mutableStateOf("")
+    var fuer = ""
+}
+
+private fun LazyListScope.kommentarListe(url: String, titel: String) {
+    item(key = "kkopf") { KommentarKopf(url) }
+    if (!KommentarAnsicht.offen) return
+    item(key = "kki") { KommentarKiBereich(url, titel) }
+    val l = Kommentare.liste.mapIndexed { i, k -> i to k }.let { l ->
+        if (KommentarAnsicht.sortierung == "neu") l.sortedByDescending { it.second.datum } else l
+    }
+    val zeige = l.take(KommentarAnsicht.zeigen)
+    zeige.forEach { (i, k) -> item(key = "k_${i}_${k.id}") { KommentarKarte(i, k, url) } }
+    item(key = "kmehr") {
+        val noch = Kommentare.liste.size > KommentarAnsicht.zeigen || Kommentare.mehrDa()
+        val ctx = LocalContext.current
+        if (noch) TextButton(onClick = {
+            KommentarAnsicht.zeigen += 10
+            if (Kommentare.liste.size < KommentarAnsicht.zeigen + 10) Kommentare.mehrLaden(ctx, KommentarAnsicht.zeigen + 40)
+        }, modifier = Modifier.fillMaxWidth()) { Text("▾ 10 weitere", color = Color.White) }
+        else if (Kommentare.liste.isNotEmpty()) Text("Alle Kommentare angezeigt", color = Color.White.copy(alpha = 0.5f), style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+private fun KommentarKopf(url: String) {
+    val ctx = LocalContext.current
+    val anzahl = when {
+        Kommentare.url != url -> ""
+        Kommentare.gesamt > 0 -> " (" + zahlKurzText(Kommentare.gesamt) + ")"
+        Kommentare.liste.isNotEmpty() -> " (${Kommentare.liste.size}+)"
+        else -> ""
+    }
+    Column {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.07f))
+                .clickable {
+                    KommentarAnsicht.offen = !KommentarAnsicht.offen
+                    if (KommentarAnsicht.offen) Kommentare.fuer(ctx, url)
+                }.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("💬 Kommentare$anzahl", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (Kommentare.laedt && Kommentare.url == url) CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+            KlappPfeil(KommentarAnsicht.offen, Color.White, 22.dp)
+        }
+        if (KommentarAnsicht.offen && Kommentare.url == url) {
+            Kommentare.fehler?.let { Text("⚠ $it", color = Color(0xFFFF8A80), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(6.dp)) }
+            if (Kommentare.aus) Text("Kommentare sind bei diesem Video ausgeschaltet.", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun KommentarKiBereich(url: String, titel: String) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val fokus = LocalFocusManager.current
+    fun los(frage: String, auftrag: String, alle: Boolean = false) {
+        if (KommentarKi.laeuft != null) return
+        fokus.clearFocus()
+        scope.launch { kiFragen(ctx, url, titel, frage, auftrag, KommentarAnsicht.quelle, alle) }
+    }
+    val weiss = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = Color.White, unfocusedTextColor = Color.White,
+        focusedBorderColor = MaterialTheme.colorScheme.primary, unfocusedBorderColor = Color.White.copy(alpha = 0.4f),
+        focusedPlaceholderColor = Color.White.copy(alpha = 0.5f), unfocusedPlaceholderColor = Color.White.copy(alpha = 0.5f)
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Fragefeld oben
+        OutlinedTextField(
+            value = KommentarAnsicht.frage, onValueChange = { KommentarAnsicht.frage = it },
+            placeholder = { Text(if (KommentarAnsicht.quelle == "v") "Frag das Video …" else "Frag die Kommentare …") },
+            trailingIcon = {
+                TextButton(enabled = KommentarAnsicht.frage.isNotBlank() && KommentarKi.laeuft == null, onClick = {
+                    val f = KommentarAnsicht.frage.trim()
+                    KommentarAnsicht.frage = ""
+                    los(f, f)
+                }) { Text("➤", fontSize = 18.sp) }
+            },
+            colors = weiss, shape = RoundedCornerShape(24.dp), maxLines = 4,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = {
+                val f = KommentarAnsicht.frage.trim()
+                if (f.isNotBlank()) {
+                    KommentarAnsicht.frage = ""
+                    los(f, f)
+                }
+            }),
+            modifier = Modifier.fillMaxWidth()
+        )
+        // Fragen an: Video · Kommentare · Beides
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Fragen an:", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelMedium)
+            listOf("v" to "🎬 Video", "k" to "💬 Kommentare", "b" to "Beides").forEach { (k, n) ->
+                val an = KommentarAnsicht.quelle == k
+                Text(
+                    n, color = if (an) MaterialTheme.colorScheme.onPrimary else Color.White, style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(if (an) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.1f))
+                        .clickable { KommentarAnsicht.quelle = k }.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+        // Schnellknöpfe
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SCHNELL.forEach { (k, n) ->
+                Text(
+                    n, color = Color.White, style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                        .clickable { los(n, auftragText(k, KommentarAnsicht.laenge)) }.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Länge:", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelMedium)
+            listOf("kurz" to "Kurz", "mittel" to "Mittel", "lang" to "Ausführlich").forEach { (k, n) ->
+                val an = KommentarAnsicht.laenge == k
+                Text(
+                    n, color = if (an) MaterialTheme.colorScheme.onPrimary else Color.White, style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(if (an) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.1f))
+                        .clickable { KommentarAnsicht.laenge = k }.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+        // Was kennt die KI?
+        if (Kommentare.url == url && Kommentare.liste.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "🤖 KI kennt ${Kommentare.liste.size}" + (if (Kommentare.gesamt > 0) " von " + zahlKurzText(Kommentare.gesamt) else "") + " Kommentaren" +
+                        if (Kommentare.hintergrund) " · lädt weiter …" else "",
+                    color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f)
+                )
+                if (Kommentare.mehrDa() && Kommentare.liste.size < 3000) TextButton(onClick = {
+                    los("📝 Alle Kommentare auswerten", auftragText("zus", KommentarAnsicht.laenge), alle = true)
+                }) { Text("Alle auswerten", color = MaterialTheme.colorScheme.primary) }
+            }
+        }
+        KommentarKi.laeuft?.let {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                Text(
+                    "  $it …" + if (Kommentare.hintergrund) " (lädt Kommentare: ${Kommentare.liste.size})" else "",
+                    color = Color.White, style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
+        KommentarKi.antworten.forEach { a -> KiAntwortKarte(a) }
+        // Sortierung
+        if (Kommentare.liste.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("top" to "Top", "neu" to "Neueste").forEach { (k, n) ->
+                val an = KommentarAnsicht.sortierung == k
+                Text(
+                    n, color = if (an) MaterialTheme.colorScheme.onPrimary else Color.White, style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(if (an) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.1f))
+                        .clickable { KommentarAnsicht.sortierung = k }.padding(horizontal = 12.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KiAntwortKarte(a: KiAntwort) {
+    var zeige by remember { mutableStateOf<Int?>(null) }
+    val nummern = remember(a.text) { Regex("\\[#(\\d+)]").findAll(a.text).map { it.groupValues[1].toInt() }.distinct().take(12).toList() }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                "❓ " + a.frage + (if (a.basis > 0) " · aus ${a.basis} Kommentaren" else "") + (if (a.herkunft.isNotBlank()) " · ${a.herkunft}" else ""),
+                style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold
+            )
+            Formatiert(a.text)
+            if (nummern.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                nummern.forEach { n ->
+                    Text(
+                        "#$n", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                            .clickable { zeige = n }.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+    }
+    val n = zeige
+    if (n != null) {
+        val k = Kommentare.liste.getOrNull(n - 1)
+        AlertDialog(
+            onDismissRequest = { zeige = null },
+            title = { Text("Kommentar #$n" + (k?.let { " · " + it.autor } ?: "")) },
+            text = { Text(k?.text ?: "Nicht mehr geladen.", modifier = Modifier.heightIn(max = 400.dp)) },
+            confirmButton = { TextButton(onClick = { zeige = null }) { Text("OK") } }
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun KommentarKarte(i: Int, k: VideoModul.Kommentar, url: String, antwort: Boolean = false) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clip = LocalClipboardManager.current
+    var ganz by remember { mutableStateOf(false) }
+    var menue by remember { mutableStateOf(false) }
+    var uebersetzt by remember { mutableStateOf<String?>(null) }
+    val kanalName = Sprecher.ytDaten?.optString("kanal").orEmpty()
+    Column(Modifier.fillMaxWidth().padding(start = if (antwort) 34.dp else 0.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                .background(
+                    when {
+                        k.angepinnt -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                        k.besitzer -> kanalFarbe(kanalName).copy(alpha = 0.15f)
+                        else -> Color.White.copy(alpha = 0.05f)
+                    }
+                )
+                .combinedClickable(onClick = { ganz = !ganz }, onLongClick = { menue = true })
+                .padding(8.dp)
+        ) {
+            Box(Modifier.size(28.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.15f))) {
+                if (k.bild.isNotBlank()) AsyncImage(model = k.bild, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+            Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (k.besitzer) KanalPill(k.autor, dunkel = true)
+                    else Text(k.autor, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+                    if (k.angepinnt) Text("📌", fontSize = 11.sp)
+                    if (k.herz) Text("❤", fontSize = 11.sp, color = Color(0xFFE53935))
+                    Text((if (!antwort) "#${i + 1} · " else "") + k.wann, color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+                Text(k.text, color = Color.White, style = MaterialTheme.typography.bodySmall, maxLines = if (ganz) 200 else 6, overflow = TextOverflow.Ellipsis)
+                uebersetzt?.let { Text("🌐 $it", color = Color(0xFFB3E5FC), style = MaterialTheme.typography.bodySmall) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (k.likes > 0) Text("👍 " + zahlKurzText(k.likes), color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall)
+                    if (!antwort && k.antwortenZahl > 0) {
+                        val offen = Kommentare.antworten.containsKey(k.id)
+                        Text(
+                            (if (offen) "▴ " else "↳ ") + "${k.antwortenZahl} Antworten" + if (Kommentare.antwortenLaedt[k.id] == true) " …" else "",
+                            color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.clickable {
+                                if (offen) Kommentare.antworten.remove(k.id) else Kommentare.antwortenLaden(ctx, k)
+                            }
+                        )
+                    }
+                }
+            }
+            Box {
+                DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+                    DropdownMenuItem(text = { Text("📋 Kopieren") }, onClick = {
+                        menue = false
+                        clip.setText(AnnotatedString(k.text))
+                    })
+                    DropdownMenuItem(text = { Text("🌐 Übersetzen") }, onClick = {
+                        menue = false
+                        scope.launch {
+                            uebersetzt = try {
+                                Ai.uebersetzen(k.text, Einst.sprache.ifBlank { "Deutsch" }).text
+                            } catch (e: Exception) {
+                                fehlerText(e)
+                            }
+                        }
+                    })
+                    if (!antwort) DropdownMenuItem(text = { Text("🤖 Frag die KI dazu") }, onClick = {
+                        menue = false
+                        KommentarAnsicht.quelle = "b"
+                        KommentarAnsicht.frage = "Zu Kommentar [#${i + 1}]: "
+                    })
+                }
+            }
+        }
+        if (!antwort) Kommentare.antworten[k.id]?.let { l ->
+            Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                l.forEach { a -> KommentarKarte(0, a, url, antwort = true) }
+            }
+        }
+    }
+}
+
+// =====================================================================
+// 🔴 Live-Chat: mitlesen (ohne Konto), Spam filtern, KI fasst zusammen
+// =====================================================================
+object LiveChat {
+    class Nachricht(
+        val id: String, val autor: String, val text: String, val betrag: String, val zeit: Long, val versatz: Long,
+        val besitzer: Boolean, val mod: Boolean, val mitglied: Boolean
+    )
+
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    var url by mutableStateOf("")
+        private set
+    var verfuegbar by mutableStateOf<Boolean?>(null)
+        private set
+    var replay by mutableStateOf(false)
+        private set
+    var nachrichten by mutableStateOf<List<Nachricht>>(emptyList())
+        private set
+    var fehler by mutableStateOf<String?>(null)
+        private set
+    private var puffer = listOf<Nachricht>()
+    private var job: Job? = null
+    private var start: JSONObject? = null
+    val uebersetzt = mutableStateMapOf<String, String>()
+
+    /** Gibt es einen Chat? (beim Öffnen der Details) */
+    fun pruefen(ctx: Context, u: String) {
+        if (u == url && verfuegbar != null) {
+            if (verfuegbar == true && job?.isActive != true) starten(ctx)
+            return
+        }
+        job?.cancel()
+        url = u
+        verfuegbar = null
+        nachrichten = emptyList()
+        puffer = emptyList()
+        uebersetzt.clear()
+        fehler = null
+        if (!istYoutube(u) || !VideoModul.da(ctx)) {
+            verfuegbar = false
+            return
+        }
+        val c = ctx.applicationContext
+        bereich.launch {
+            val o = try {
+                VideoModul.chat(c, JSONObject().put("url", u))
+            } catch (_: Exception) {
+                null
+            }
+            if (url != u) return@launch
+            if (o == null || !o.optBoolean("verfuegbar")) {
+                verfuegbar = false
+                return@launch
+            }
+            start = o
+            replay = o.optBoolean("replay")
+            verfuegbar = true
+            aufnehmen(o)
+            starten(c)
+        }
+    }
+
+    private fun sauber(l: List<Nachricht>): List<Nachricht> {
+        // Spam: gleiche Nachricht vom gleichen Absender, sehr lange Zeichenketten aus wenigen Zeichen
+        val gesehen = HashSet<String>()
+        return l.filter { n ->
+            val schluessel = n.autor + "|" + n.text.lowercase().trim()
+            val unsinn = n.text.length > 120 && n.text.toSet().size < 8
+            !unsinn && gesehen.add(schluessel)
+        }
+    }
+
+    private fun aufnehmen(o: JSONObject) {
+        val a = o.optJSONArray("nachrichten") ?: return
+        val neu = (0 until a.length()).map { a.getJSONObject(it) }.map {
+            Nachricht(
+                it.optString("id"), it.optString("autor"), it.optString("text"), it.optString("betrag"), it.optLong("zeit"),
+                it.optLong("versatz", -1), it.optBoolean("besitzer"), it.optBoolean("mod"), it.optBoolean("mitglied")
+            )
+        }
+        if (replay) {
+            puffer = sauber((puffer + neu).distinctBy { it.id.ifBlank { it.autor + it.text + it.versatz } }).sortedBy { it.versatz }
+        } else {
+            nachrichten = sauber((nachrichten + neu).distinctBy { it.id.ifBlank { it.autor + it.text + it.zeit } }).takeLast(400)
+        }
+    }
+
+    private fun starten(ctx: Context) {
+        val u = url
+        job?.cancel()
+        job = bereich.launch {
+            var weiter = start?.optString("weiter").orEmpty()
+            var warte = start?.optLong("warte", 5_000) ?: 5_000L
+            val version = start?.optString("version").orEmpty()
+            val key = start?.optString("key").orEmpty()
+            val anfang = weiter
+            var zuletzt = Sprecher.posMs
+            while (isActive && url == u && weiter.isNotBlank()) {
+                if (replay) {
+                    val pos = Sprecher.posMs
+                    // Gesprungen? Ab der neuen Stelle neu holen
+                    if (kotlin.math.abs(pos - zuletzt) > 30_000) {
+                        puffer = emptyList()
+                        weiter = anfang
+                    }
+                    zuletzt = pos
+                    nachrichten = puffer.filter { it.versatz in 0..pos }.takeLast(400)
+                    val bisPuffer = puffer.lastOrNull()?.versatz ?: -1L
+                    if (bisPuffer > pos + 5_000 && weiter != anfang) {
+                        delay(1_000)
+                        continue
+                    }
+                }
+                val o = try {
+                    VideoModul.chat(
+                        ctx, JSONObject().put("weiter", weiter).put("replay", replay).put("ms", Sprecher.posMs)
+                            .put("version", version).put("key", key)
+                    )
+                } catch (e: Exception) {
+                    fehler = fehlerText(e)
+                    delay(15_000)
+                    continue
+                }
+                fehler = null
+                aufnehmen(o)
+                weiter = o.optString("weiter")
+                warte = o.optLong("warte", warte)
+                delay(if (replay) 1_000 else warte)
+            }
+        }
+    }
+
+    fun stoppen() {
+        job?.cancel()
+    }
+
+    /** Nachrichten der letzten [minuten] Minuten als Text für die KI */
+    fun letzte(minuten: Int): String {
+        val l = if (replay) {
+            val pos = Sprecher.posMs
+            nachrichten.filter { it.versatz >= pos - minuten * 60_000L }
+        } else {
+            val grenze = System.currentTimeMillis() - minuten * 60_000L
+            nachrichten.filter { it.zeit >= grenze }
+        }
+        return l.takeLast(600).joinToString("\n") { (if (it.besitzer) "[Kanal] " else "") + it.autor + ": " + it.text + (if (it.betrag.isNotBlank()) " (💰 ${it.betrag})" else "") }
+    }
+}
+
+private object ChatAnsicht {
+    var nurFragen by mutableStateOf(false)
+    var antwort by mutableStateOf<String?>(null)
+    var vorschlaege by mutableStateOf<List<String>>(emptyList())
+    var laeuft by mutableStateOf<String?>(null)
+    var fuer = ""
+}
+
+private fun LazyListScope.liveChatListe(url: String, titel: String) {
+    item(key = "chatki") { ChatKi(url, titel) }
+    val l = LiveChat.nachrichten.let { l -> if (ChatAnsicht.nurFragen) l.filter { it.text.contains('?') } else l }
+    if (l.isEmpty()) item(key = "chatleer") {
+        Text(
+            LiveChat.fehler?.let { "⚠ $it" } ?: if (LiveChat.replay) "Der Chat läuft passend zur Videostelle mit …" else "Warte auf Nachrichten …",
+            color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall
+        )
+    }
+    // Neueste oben – so bleibt der Blick oben am Fragefeld
+    items(l.asReversed().take(150), key = { "c_" + it.id + it.zeit + it.versatz }) { n -> ChatZeile(n) }
+}
+
+@Composable
+private fun ChatKi(url: String, titel: String) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    fun los(name: String, block: suspend () -> Unit) {
+        if (ChatAnsicht.laeuft != null) return
+        ChatAnsicht.laeuft = name
+        scope.launch {
+            try {
+                block()
+            } catch (e: Exception) {
+                ChatAnsicht.antwort = "⚠ " + fehlerText(e)
+            }
+            ChatAnsicht.laeuft = null
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ChatKnopf("📝 Was ist gerade los?") {
+                los("Was ist gerade los") {
+                    val t = LiveChat.letzte(5)
+                    if (t.isBlank()) throw AiFehler("E762", "Noch keine Chat-Nachrichten")
+                    ChatAnsicht.antwort = Ai.kommentarAuswertung(
+                        titel, "Das ist der Live-Chat der letzten 5 Minuten. Was ist gerade los? Worüber wird gesprochen, wie ist die Stimmung, " +
+                            "welche Fragen stellen die Zuschauer? Kurz, in Stichpunkten.", listOf(t), null
+                    ).text
+                }
+            }
+            ChatKnopf(if (ChatAnsicht.nurFragen) "❓ Fragen ✓" else "❓ Nur Fragen") { ChatAnsicht.nurFragen = !ChatAnsicht.nurFragen }
+            ChatKnopf("🌐 Übersetzen") {
+                los("Übersetzen") {
+                    val l = LiveChat.nachrichten.takeLast(40).filter { it.id !in LiveChat.uebersetzt }
+                    if (l.isEmpty()) return@los
+                    val roh = l.mapIndexed { i, n -> "${i + 1}. ${n.text}" }.joinToString("\n")
+                    val e = Ai.kommentarAuswertung(
+                        titel, "Übersetze jede nummerierte Zeile ins ${Einst.sprache.ifBlank { "Deutsch" }}. Ist sie schon in dieser Sprache, schreibe nur „=“. " +
+                            "Antworte nur mit den Zeilen im Format „Nummer. Übersetzung“.", listOf(roh), null
+                    )
+                    e.text.lines().forEach { z ->
+                        val m = Regex("^(\\d+)\\.\\s*(.*)$").find(z.trim()) ?: return@forEach
+                        val n = l.getOrNull(m.groupValues[1].toInt() - 1) ?: return@forEach
+                        val t = m.groupValues[2].trim()
+                        if (t.isNotBlank() && t != "=") LiveChat.uebersetzt[n.id] = t
+                    }
+                }
+            }
+            ChatKnopf("💡 Antwortvorschläge") {
+                los("Antwortvorschläge") {
+                    val e = Ai.kommentarAuswertung(
+                        titel, "Schlage 3 kurze, freundliche Chat-Nachrichten vor, die gut zum aktuellen Gespräch passen. " +
+                            "Antworte nur mit den 3 Nachrichten, je eine pro Zeile, ohne Nummern.", listOf(LiveChat.letzte(5)), null
+                    )
+                    ChatAnsicht.vorschlaege = e.text.lines().map { it.trim().trimStart('-', '•', '*', ' ') }.filter { it.isNotBlank() }.take(3)
+                }
+            }
+        }
+        ChatAnsicht.laeuft?.let {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                Text("  $it …", color = Color.White, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        ChatAnsicht.antwort?.let { t ->
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Formatiert(t)
+                    TextButton(onClick = { ChatAnsicht.antwort = null }) { Text("Schließen") }
+                }
+            }
+        }
+        if (ChatAnsicht.vorschlaege.isNotEmpty()) {
+            val clip = LocalClipboardManager.current
+            Text("Antippen = kopieren und YouTube öffnen (dort einfügen und senden)", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall)
+            ChatAnsicht.vorschlaege.forEach { v ->
+                Text(
+                    "📋 $v", color = Color.White, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                        .clickable {
+                            clip.setText(AnnotatedString(v))
+                            Toast.makeText(ctx, "Kopiert – in YouTube einfügen und senden", Toast.LENGTH_LONG).show()
+                            oeffneUrl(ctx, Sprecher.ytDaten?.optString("url")?.ifBlank { null } ?: url)
+                        }.padding(10.dp)
+                )
+            }
+        }
+        Text(
+            (if (LiveChat.replay) "🔴 Aufzeichnung · " else "🔴 Live · ") + "${LiveChat.nachrichten.size} Nachrichten · Spam gefiltert",
+            color = Color.White.copy(alpha = 0.5f), style = MaterialTheme.typography.labelSmall
+        )
+    }
+}
+
+@Composable
+private fun ChatKnopf(text: String, tun: () -> Unit) {
+    Text(
+        text, color = Color.White, style = MaterialTheme.typography.labelLarge,
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+            .clickable { tun() }.padding(horizontal = 12.dp, vertical = 6.dp)
+    )
+}
+
+@Composable
+private fun ChatZeile(n: LiveChat.Nachricht) {
+    val frage = n.text.contains('?')
+    val kanal = Sprecher.ytDaten?.optString("kanal").orEmpty()
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            .background(
+                when {
+                    n.betrag.isNotBlank() -> Color(0xFFFFB300).copy(alpha = 0.25f)
+                    n.besitzer -> kanalFarbe(kanal).copy(alpha = 0.2f)
+                    frage -> MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                    else -> Color.Transparent
+                }
+            ).padding(horizontal = 6.dp, vertical = 3.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (n.besitzer) KanalPill(n.autor, dunkel = true)
+            else Text(
+                n.autor + (if (n.mod) " 🔧" else "") + (if (n.mitglied) " ⭐" else ""),
+                color = kanalFarbe(n.autor), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1
+            )
+            if (n.betrag.isNotBlank()) Text("💰 ${n.betrag}", color = Color(0xFFFFD54F), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        }
+        Text(n.text, color = Color.White, style = MaterialTheme.typography.bodySmall)
+        LiveChat.uebersetzt[n.id]?.let { Text("🌐 $it", color = Color(0xFFB3E5FC), style = MaterialTheme.typography.bodySmall) }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/VideoListe.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/VideoListe.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -33850,6 +35420,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import androidx.compose.foundation.layout.Spacer
 
 /** Ein Video in der 📺 Playlist ([dauer] in Sekunden) */
 data class VideoEintrag(val url: String, val titel: String, val kanal: String, val bild: String, val dauer: Long)
@@ -33984,12 +35555,28 @@ object VideoListe {
 
     fun entfernen(url: String) = speichern(liste.filter { it.url != url })
 
+    fun verschieben(von: Int, nach: Int) {
+        if (von !in liste.indices || nach !in liste.indices) return
+        val l = liste.toMutableList()
+        l.add(nach, l.removeAt(von))
+        speichern(l)
+    }
+
+    /** Ein Video ist fertig geschaut – ggf. aus der Wiedergabe nehmen (das laufende erst, wenn das nächste startet) */
+    private var spaeterWeg: String? = null
+
+    fun gesehenGemeldet(ctx: Context, url: String) {
+        gesehen = gesehen + url
+        if (!Einst.videoGesehenWeg || !enthaelt(url)) return
+        if (url == aktuell) spaeterWeg = url else entfernen(url)
+    }
+
     fun nachOben(url: String) {
         val e = liste.firstOrNull { it.url == url } ?: return
         speichern(listOf(e) + liste.filter { it.url != url })
     }
 
-    fun gesehenEntfernen() = speichern(liste.filter { it.url !in gesehen || it.url == aktuell })
+    fun gesehenEntfernen() = speichern(liste.filter { (it.url !in gesehen && !Fortschritt.gesehen(it.url)) || it.url == aktuell })
 
     /** Läuft gerade ein Video aus der Playlist? */
     fun aktiv() = aktuell != null && Sprecher.modus == Modus.VIDEO && Sprecher.videoSeite == aktuell
@@ -34030,6 +35617,10 @@ object VideoListe {
     fun abspielen(ctx: Context, url: String) {
         countdownAbbrechen()
         laden(ctx)
+        spaeterWeg?.let { w ->
+            spaeterWeg = null
+            if (w != url) speichern(liste.filter { it.url != w })
+        }
         val e = liste.firstOrNull { it.url == url } ?: return
         aktuell = url
         VideoStart.starten(ctx, e.url, e.titel, e.bild, Sprecher.nurTon && Sprecher.modus == Modus.VIDEO)
@@ -34078,11 +35669,10 @@ object VideoListe {
         aktuell = null
     }
 
-    fun sekunden() = liste.sumOf { it.dauer }
+    fun sekunden() = liste.sumOf { VideoDauer.von(it.url, it.dauer) }
 }
 
-/** Liste der Playlist (im Player und auf der Video-Seite) */
-@OptIn(ExperimentalFoundationApi::class)
+/** Liste der Playlist (im Player und auf der Video-Seite) – ☰ ziehen = Reihenfolge, wischen = entfernen, ⋮ = Menü */
 @Composable
 fun VideoListeListe(dunkel: Boolean, oeffneVideo: ((String) -> Unit)? = null) {
     val ctx = LocalContext.current
@@ -34094,84 +35684,90 @@ fun VideoListeListe(dunkel: Boolean, oeffneVideo: ((String) -> Unit)? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (l.isEmpty()) {
             Text(
-                "Noch leer. In einem Artikel unter „🎬 Videos zum Thema“ auf 📺＋ tippen.",
+                "Noch leer. Bei einem Video auf 📺＋ tippen.",
                 style = MaterialTheme.typography.bodySmall, color = leise, modifier = Modifier.padding(8.dp)
             )
             return@Column
         }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
             Text(
-                "${l.size} Videos · ≈ ${(VideoListe.sekunden() + 30) / 60} Min.",
+                "${l.size} Videos" + (VideoListe.sekunden().takeIf { it > 0 }?.let { " · ≈ ${(it + 30) / 60} Min." } ?: ""),
                 style = MaterialTheme.typography.labelMedium, color = leise, modifier = Modifier.weight(1f)
             )
             Text("Automatisch weiter", style = MaterialTheme.typography.labelMedium, color = leise)
             Switch(checked = Einst.videoAutoWeiter, onCheckedChange = { Einst.videoAutoWeiter = it }, modifier = Modifier.padding(start = 6.dp))
         }
-        l.forEachIndexed { i, e ->
-            key(e.url) {
-                val laeuft = VideoListe.aktuell == e.url && Sprecher.videoSeite == e.url
-                var menue by remember { mutableStateOf(false) }
-                WischWeg(onWeg = { VideoListe.entfernen(e.url) }, text = "Aus der Playlist") {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (laeuft) akzent.copy(alpha = 0.25f)
-                                else if (dunkel) Color.White.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                            )
-                            .combinedClickable(
-                                onClick = {
-                                    if (oeffneVideo != null) {
-                                        VideoListe.waehlen(e.url)
-                                        oeffneVideo("video:" + e.url)
-                                    } else VideoListe.abspielen(ctx, e.url)
-                                },
-                                onLongClick = { menue = true }
-                            )
-                            .padding(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        VideoVorschau(e.bild, e.dauer, Modifier.size(width = 104.dp, height = 58.dp))
-                        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                            Text(
-                                (if (laeuft) "▶ " else "${i + 1}. ") + e.titel, style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (laeuft) FontWeight.Bold else FontWeight.Normal, color = schrift,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis
-                            )
-                            Text(e.kanal, style = MaterialTheme.typography.labelSmall, color = leise, maxLines = 1)
+        ZiehListe(l, { it.url }, { von, nach -> VideoListe.verschieben(von, nach) }) { e, i, griff, gezogen ->
+            val laeuft = VideoListe.aktuell == e.url && Sprecher.videoSeite == e.url
+            var menue by remember { mutableStateOf(false) }
+            WischWeg(onWeg = { VideoListe.entfernen(e.url) }, text = "Aus der Wiedergabe", aktiv = !gezogen) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (laeuft) akzent.copy(alpha = 0.25f)
+                            else if (dunkel) Color(0xFF2A2633) else MaterialTheme.colorScheme.surfaceVariant
+                        )
+                        .clickable {
+                            if (oeffneVideo != null) {
+                                VideoListe.waehlen(e.url)
+                                oeffneVideo("video:" + e.url)
+                            } else VideoListe.abspielen(ctx, e.url)
                         }
-                        Box {
-                            DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
-                                DropdownMenuItem(text = { Text("▶ Als Nächstes") }, onClick = {
-                                    menue = false
-                                    VideoListe.dazu(ctx, e, alsNaechstes = true)
-                                })
-                                DropdownMenuItem(text = { Text("⬆ Ganz nach oben") }, onClick = {
-                                    menue = false
-                                    VideoListe.nachOben(e.url)
-                                })
-                                DropdownMenuItem(text = { Text("🗑 Entfernen") }, onClick = {
-                                    menue = false
-                                    VideoListe.entfernen(e.url)
-                                })
-                            }
+                        .padding(start = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    VideoVorschau(e.bild, e.dauer, Modifier.size(width = 112.dp, height = 63.dp), url = e.url)
+                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                        Text(
+                            (if (laeuft) "▶ " else "${i + 1}. ") + e.titel, style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (laeuft) FontWeight.Bold else FontWeight.Normal, color = schrift,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                        Text(e.kanal, style = MaterialTheme.typography.labelSmall, color = leise, maxLines = 1)
+                    }
+                    Box {
+                        Text("⋮", fontSize = 18.sp, color = leise, modifier = Modifier.clip(RoundedCornerShape(50)).clickable { menue = true }.padding(horizontal = 8.dp, vertical = 6.dp))
+                        DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+                            DropdownMenuItem(text = { Text("▶ Als Nächstes") }, onClick = {
+                                menue = false
+                                VideoListe.dazu(ctx, e, alsNaechstes = true)
+                            })
+                            DropdownMenuItem(text = { Text("⬆ Ganz nach oben") }, onClick = {
+                                menue = false
+                                VideoListe.nachOben(e.url)
+                            })
+                            val gesehen = Fortschritt.gesehen(e.url)
+                            DropdownMenuItem(text = { Text(if (gesehen) "○ Als ungesehen markieren" else "✓ Als gesehen markieren") }, onClick = {
+                                menue = false
+                                Fortschritt.gesehenSetzen(ctx, e.url, !gesehen)
+                            })
+                            DropdownMenuItem(text = { Text("🗑 Entfernen") }, onClick = {
+                                menue = false
+                                VideoListe.entfernen(e.url)
+                            })
                         }
                     }
+                    // ☰ Griff: ziehen = verschieben
+                    Text("☰", fontSize = 20.sp, color = leise, modifier = griff.padding(horizontal = 10.dp, vertical = 12.dp))
                 }
             }
         }
-        Row {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { VideoListe.gesehenEntfernen() }) { Text("Gesehene entfernen", color = akzent) }
+            Spacer(Modifier.weight(1f))
+            InfoPille("Antippen = abspielen · ☰ ziehen = Reihenfolge · nach rechts wischen = entfernen · ⋮ = Menü", dunkel = dunkel)
         }
-        Text("Antippen = abspielen · lange drücken = Menü · wischen = entfernen", style = MaterialTheme.typography.labelSmall, color = leise)
     }
 }
 
 /** Vorschaubild mit Dauer unten rechts (wie bei YouTube) */
 @Composable
-fun VideoVorschau(bild: String, dauer: Long, modifier: Modifier, live: Boolean = false) {
-    Box(modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xFF2A2440))) {
+fun VideoVorschau(bild: String, dauer: Long, modifier: Modifier, live: Boolean = false, url: String = "") {
+    // Eckig wie bei YouTube; [url] zeigt die rote Fortschritts-Linie
+    val dauer = if (url.isNotBlank()) VideoDauer.von(url, dauer) else dauer
+    Box(modifier.background(Color(0xFF2A2440))) {
         if (bild.isNotBlank()) {
             AsyncImage(model = bild, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         } else {
@@ -34185,6 +35781,7 @@ fun VideoVorschau(bild: String, dauer: Long, modifier: Modifier, live: Boolean =
                     .background(if (live) Color(0xFFD32F2F) else Color.Black.copy(alpha = 0.75f)).padding(horizontal = 4.dp, vertical = 1.dp)
             )
         }
+        FortschrittsLinie(url, Modifier.align(Alignment.BottomStart))
     }
 }
 
@@ -34364,6 +35961,33 @@ object VideoModul {
         val o = rufe(ctx, "weiter", merkmal)
         Seite(treffer(o), o.optString("weiter"))
     }
+
+    /** 💬 Ein Kommentar (Modul ab 1.3) – [antworten] = Merkmal für die Antworten */
+    data class Kommentar(
+        val id: String, val autor: String, val bild: String, val text: String, val likes: Long, val wann: String, val datum: Long,
+        val angepinnt: Boolean, val herz: Boolean, val besitzer: Boolean, val antwortenZahl: Int, val antworten: String
+    )
+
+    class KommentarSeite(val liste: List<Kommentar>, val weiter: String, val gesamt: Long, val aus: Boolean)
+
+    private fun kommentarSeite(o: JSONObject): KommentarSeite {
+        val a = o.optJSONArray("kommentare") ?: JSONArray()
+        val l = (0 until a.length()).map { a.getJSONObject(it) }.map {
+            Kommentar(
+                it.optString("id"), it.optString("autor"), it.optString("bild"), it.optString("text"), it.optLong("likes"),
+                it.optString("wann"), it.optLong("datum"), it.optBoolean("angepinnt"), it.optBoolean("herz"), it.optBoolean("besitzer"),
+                it.optInt("antwortenZahl"), it.optString("antworten")
+            )
+        }
+        return KommentarSeite(l, o.optString("weiter"), o.optLong("gesamt", -1), o.optBoolean("aus"))
+    }
+
+    suspend fun kommentare(ctx: Context, url: String): KommentarSeite = withContext(Dispatchers.IO) { kommentarSeite(rufe(ctx, "kommentare", url)) }
+
+    suspend fun kommentareWeiter(ctx: Context, merkmal: String): KommentarSeite = withContext(Dispatchers.IO) { kommentarSeite(rufe(ctx, "weiter", merkmal)) }
+
+    /** 🔴 Live-Chat (Modul ab 1.3): {url} beginnen, dann {weiter, replay, ms, version, key} */
+    suspend fun chat(ctx: Context, arg: JSONObject): JSONObject = withContext(Dispatchers.IO) { rufe(ctx, "chat", arg.toString()) }
 
     /** Kanal: Name, Bild, Abonnenten und neueste Videos (Modul ab 1.1) */
     class KanalInfo(val id: String, val name: String, val bild: String, val abonnenten: Long, val treffer: List<Treffer>, val weiter: String)
@@ -34724,6 +36348,8 @@ object VideoOverlay {
         private set
     var fehler by mutableStateOf<String?>(null)
         private set
+    /** 📖 Titel angetippt: Beschreibung, Kommentare, Live-Chat statt der Vorschläge */
+    var details by mutableStateOf(false)
     private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var aehnlichFuer = ""
     /** Videos, deren „Ähnliche“ schon geholt wurden (für endloses Nachladen) */
@@ -34769,6 +36395,7 @@ object VideoOverlay {
 
     fun starten(ctx: Context, url: String, titel: String, bild: String) {
         val c = ctx.applicationContext
+        if (url != seite) details = false
         seite = url
         fehler = null
         if (Sprecher.modus == Modus.VIDEO && Sprecher.videoSeite == url) {
@@ -34965,6 +36592,8 @@ private fun OverlayInhalt() {
             }
             // ⏱ Als Nächstes … in 5 s
             NaechstesKarte(Modifier.align(Alignment.BottomCenter).padding(8.dp).fillMaxWidth())
+            // ▶ Weiter ab 12:34 · ⟲ Von vorn
+            if (laeuft) WeiterAbHinweis(Modifier.align(Alignment.TopStart).padding(10.dp))
         }
     }
 
@@ -35011,8 +36640,12 @@ private fun OverlayInhalt() {
         ) {
             InfoZeile()
             VideoExtrasKurz()
-            PlaylistLeiste()
-            ListenBereich()
+            if (VideoOverlay.details) {
+                VideoDetails(Sprecher.videoSeite.ifBlank { VideoOverlay.seite }, Sprecher.titel.ifBlank { Video.titel })
+            } else {
+                PlaylistLeiste()
+                ListenBereich()
+            }
         }
     }
 }
@@ -35021,23 +36654,27 @@ private fun OverlayInhalt() {
 @Composable
 private fun InfoZeile() {
     val ctx = LocalContext.current
-    var ganz by remember(Sprecher.videoSeite) { mutableStateOf(false) }
+    val ganz = VideoOverlay.details
     val yt = Sprecher.ytDaten
     val url = Sprecher.videoSeite.ifBlank { VideoOverlay.seite }
     val titel = Sprecher.titel.takeIf { Sprecher.videoSeite.isNotEmpty() }?.ifBlank { null } ?: Video.titel
     val kanal = yt?.optString("kanal").orEmpty()
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).clickable { ganz = !ganz }) {
+            // Titel antippen = ganzer Titel, Beschreibung, 💬 Kommentare / 🔴 Live-Chat
+            Column(Modifier.weight(1f).clickable { VideoOverlay.details = !VideoOverlay.details }) {
                 Text(
-                    titel.ifBlank { "Video" }, color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
-                    maxLines = if (ganz) 6 else 1, overflow = TextOverflow.Ellipsis
+                    titel.ifBlank { "Video" } + if (ganz) " ▴" else " ▾", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                    maxLines = if (ganz) 10 else 1, overflow = TextOverflow.Ellipsis
                 )
                 val dauer = yt?.optLong("dauer") ?: 0L
-                Text(
-                    listOf(kanal, dauerText(dauer), yt?.optLong("datum")?.let { vorZeit(it) }.orEmpty()).filter { it.isNotBlank() }.joinToString(" · "),
-                    color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall, maxLines = 1
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    KanalPill(kanal, Modifier.weight(1f, fill = false), dunkel = true)
+                    Text(
+                        listOf(dauerText(dauer), yt?.optLong("datum")?.let { vorZeit(it) }.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ", prefix = "  "),
+                        color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall, maxLines = 1
+                    )
+                }
             }
             val drin = VideoListe.enthaelt(url)
             Symbol(if (drin) "✓" else "📺＋") {
@@ -35275,17 +36912,20 @@ private fun OverlayZeile(t: VideoTreffer, hoehe: androidx.compose.ui.unit.Dp, la
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        VideoVorschau(t.bild, t.dauer, Modifier.height(bildH).width(bildH * 16f / 9f), t.live)
+        VideoVorschau(t.bild, t.dauer, Modifier.height(bildH).width(bildH * 16f / 9f), t.live, t.url)
         Column(Modifier.weight(1f).padding(start = 10.dp)) {
             Text(
                 (if (laeuft) "▶ " else "") + t.titel, color = Color.White, style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (laeuft) FontWeight.Bold else FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis
             )
             val neu = t.datum > 0 && System.currentTimeMillis() - t.datum < 3 * 86_400_000L
-            Text(
-                listOf(t.kanal, (if (neu) "🆕 " else "") + vorZeit(t.datum)).filter { it.isNotBlank() }.joinToString(" · "),
-                color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                KanalPill(t.kanal, Modifier.weight(1f, fill = false), dunkel = true)
+                Text(
+                    "  " + (if (neu) "🆕 " else "") + vorZeit(t.datum),
+                    color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall, maxLines = 1
+                )
+            }
         }
         val drin = VideoListe.enthaelt(t.url)
         Box {
@@ -35418,6 +37058,13 @@ object VideoText {
 object VideoVerlauf {
     private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences("videoverlauf", Context.MODE_PRIVATE)
 
+    /** Alle Einträge (neueste zuerst) – für „▶ Weiterschauen“ */
+    fun eintraege(ctx: Context): List<JSONObject> = try {
+        JSONArray(sp(ctx).getString("liste", "[]")).objekte()
+    } catch (_: Exception) {
+        emptyList()
+    }
+
     /** Video-IDs schon gesehener Videos (für „✓ gesehen“ im Feed) */
     var rev by mutableStateOf(0)
         private set
@@ -35484,11 +37131,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -35557,7 +37206,9 @@ import java.io.File
 /** Ein abonnierter Kanal ([zuletzt] = neuestes schon gemeldetes Video, für 🔔) */
 data class Abo(
     val id: String, val name: String, val bild: String = "", val gruppe: String = "",
-    val glocke: Boolean = false, val zuletzt: Long = 0L
+    val glocke: Boolean = false, val zuletzt: Long = 0L,
+    /** 🎨 eigene Kanalfarbe (0 = automatisch) */
+    val farbe: Long = 0L
 )
 
 /** Kanal-ID „UC…“ aus einer Adresse */
@@ -35593,7 +37244,7 @@ object Abos {
             (0 until a.length()).map { a.getJSONObject(it) }.map {
                 Abo(
                     it.optString("id"), it.optString("name"), it.optString("bild"), it.optString("gruppe"),
-                    it.optBoolean("glocke"), it.optLong("zuletzt")
+                    it.optBoolean("glocke"), it.optLong("zuletzt"), it.optLong("farbe")
                 )
             }.filter { it.id.isNotBlank() }
         } catch (_: Exception) {
@@ -35607,7 +37258,7 @@ object Abos {
         liste.forEach {
             a.put(
                 JSONObject().put("id", it.id).put("name", it.name).put("bild", it.bild).put("gruppe", it.gruppe)
-                    .put("glocke", it.glocke).put("zuletzt", it.zuletzt)
+                    .put("glocke", it.glocke).put("zuletzt", it.zuletzt).put("farbe", it.farbe)
             )
         }
         sp(App.ctx).edit().putString("liste", a.toString()).apply()
@@ -35780,6 +37431,41 @@ object VideoFeed {
         videos = videos.filter { it.kanalId != id }
     }
 
+    /** 🆕 Schon im Feed gesehene Video-IDs – alles andere ist „neu“ (bis du den Videos-Reiter verlässt) */
+    private var bekannt: Set<String>? = null
+    var bekanntRev by mutableStateOf(0)
+        private set
+
+    private fun bekanntLaden(ctx: Context): Set<String> {
+        bekannt?.let { return it }
+        val roh = sp(ctx).getString("bekannt", null)
+        val s = roh?.split(',')?.filter { it.isNotBlank() }?.toSet()
+        bekannt = s
+        return s ?: emptySet()
+    }
+
+    fun istNeu(url: String): Boolean {
+        val b = bekannt ?: return false
+        return (SponsorBlock.id(url) ?: url) !in b
+    }
+
+    fun neuAnzahl(): Int {
+        bekanntRev
+        if (bekannt == null) return 0
+        return videos.count { istNeu(it.t.url) && !ausgeblendet(it.t.url) }
+    }
+
+    /** Videos-Reiter verlassen: alles Gezeigte ist ab jetzt bekannt */
+    fun alleBekannt(ctx: Context) {
+        if (videos.isEmpty()) return
+        val alt = bekanntLaden(ctx)
+        val neu = (alt + videos.map { SponsorBlock.id(it.t.url) ?: it.t.url }).toList().takeLast(6000).toSet()
+        if (neu.size == alt.size && bekannt != null) return
+        bekannt = neu
+        bekanntRev++
+        sp(ctx).edit().putString("bekannt", neu.joinToString(",")).apply()
+    }
+
     /** Ausgeblendete Videos (nach rechts gewischt) */
     var weg by mutableStateOf<Set<String>>(emptySet())
         private set
@@ -35797,6 +37483,7 @@ object VideoFeed {
         if (!ausDatei) {
             ausDatei = true
             weg = sp(ctx).getString("weg", "").orEmpty().split(',').filter { it.isNotBlank() }.toSet()
+            bekanntLaden(ctx)
             withContext(Dispatchers.IO) { lesen(ctx) }?.let { if (videos.isEmpty()) videos = it }
         }
         if (laedt) return
@@ -35832,8 +37519,39 @@ object VideoFeed {
         fehlt = fehler
         stand = System.currentTimeMillis()
         laedt = false
+        // Allererster Feed: nicht alles als „neu“ markieren
+        if (bekanntLaden(ctx).isEmpty() && sp(ctx).getString("bekannt", null) == null) {
+            bekannt = emptySet()
+            alleBekannt(ctx)
+        }
+        bekanntRev++
         if (fehler > 0) DevLog.log("E760", "Video-Feed: $fehler von ${abos.size} Kanälen ohne Antwort")
         withContext(Dispatchers.IO) { schreiben(ctx) }
+        dauernNachladen(ctx)
+    }
+
+    /** Längen fehlen im Kanal-Feed: einmal pro Kanal über das Modul holen (bringt auch das Kanalbild mit) */
+    private suspend fun dauernNachladen(ctx: Context) {
+        if (!VideoModul.da(ctx)) return
+        val kanaele = videos.filter { VideoDauer.von(it.t.url) <= 0 }.map { it.kanalId }.distinct()
+        if (kanaele.isEmpty()) return
+        val tor = Semaphore(3)
+        coroutineScope {
+            kanaele.map { id ->
+                async {
+                    tor.withPermit {
+                        try {
+                            val k = VideoModul.kanal(ctx, kanalUrl(id))
+                            VideoDauer.mehrere(ctx, k.treffer.associate { it.url to it.dauer })
+                            if (k.bild.isNotBlank() && Abos.liste.firstOrNull { it.id == id }?.bild.isNullOrBlank()) {
+                                Abos.aendern(id) { it.copy(bild = k.bild) }
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
     }
 
     private fun schreiben(ctx: Context) = try {
@@ -35945,6 +37663,11 @@ object Playlists {
         return id
     }
 
+    fun verschieben(id: String, von: Int, nach: Int) = speichern(liste.map { p ->
+        if (p.id != id || von !in p.videos.indices || nach !in p.videos.indices) p
+        else Pl(p.id, p.name, p.videos.toMutableList().also { it.add(nach, it.removeAt(von)) })
+    })
+
     fun umbenennen(id: String, name: String) = speichern(liste.map { if (it.id == id) Pl(it.id, name.trim().ifBlank { it.name }, it.videos) else it })
     fun loeschen(id: String) {
         if (id != SPAETER) speichern(liste.filter { it.id != id })
@@ -36043,6 +37766,10 @@ fun VideosScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberLa
         Playlists.laden(ctx)
         VideoListe.laden(ctx)
         VideoFeed.laden(ctx)
+    }
+    // 🆕 Erst beim Verlassen des Reiters gelten die neuen Videos als bekannt
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { VideoFeed.alleBekannt(ctx) }
     }
     TabGeruest(
         titel = "Videos", oeffneEinst = { oeffne("einstellungen") }, leisteZeigen = ganzOben(listState),
@@ -36177,7 +37904,7 @@ fun VideoPlatzhalter(anzahl: Int = 4) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         repeat(anzahl) {
             Row {
-                Box(Modifier.size(width = 120.dp, height = 68.dp).clip(RoundedCornerShape(8.dp)).background(farbe))
+                Box(Modifier.fillMaxWidth(0.45f).aspectRatio(16f / 9f).background(farbe))
                 Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Box(Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(4.dp)).background(farbe))
                     Box(Modifier.fillMaxWidth(0.7f).height(12.dp).clip(RoundedCornerShape(4.dp)).background(farbe))
@@ -36220,13 +37947,14 @@ private fun LazyListScope.feedListe() {
         item(key = "feedlaedt") { VideoPlatzhalter(5) }
         return
     }
+    item(key = "weiterschauen") { WeiterschauenLeiste() }
     val f = VideosWahl.feedFilter
-    val gesehen = VideoVerlauf.gesehenIds()
     val gruppeVon = Abos.liste.associate { it.id to it.gruppe }
     val l = VideoFeed.videos.filter { v ->
         !VideoFeed.ausgeblendet(v.t.url) && when {
             f == "alle" -> true
-            f == "neu" -> (SponsorBlock.id(v.t.url) ?: "") !in gesehen
+            f == "neu" -> !Fortschritt.gesehen(v.t.url)
+            f == "frisch" -> VideoFeed.istNeu(v.t.url)
             f.startsWith("g:") -> gruppeVon[v.kanalId] == f.removePrefix("g:")
             else -> true
         }
@@ -36235,9 +37963,11 @@ private fun LazyListScope.feedListe() {
         item(key = "feedfilterleer") { Text("Keine Videos für diesen Filter.", style = MaterialTheme.typography.bodySmall) }
         return
     }
-    val treffer = l.map { it.t }
+    val treffer = l.map { it.t.mitDauer() }
+    VideoFeed.bekanntRev
+    val letzteNeue = l.indexOfLast { VideoFeed.istNeu(it.t.url) }
     var letzte = ""
-    l.forEach { v ->
+    l.forEachIndexed { i, v ->
         val g = tagGruppe(v.t.datum)
         if (g != letzte) {
             letzte = g
@@ -36246,8 +37976,9 @@ private fun LazyListScope.feedListe() {
             }
         }
         item(key = "f_" + v.t.url) {
-            FeedZeile(v.t, (SponsorBlock.id(v.t.url) ?: "") in gesehen, treffer)
+            FeedZeile(v.t, v.kanalId, treffer, VideoFeed.istNeu(v.t.url))
         }
+        if (i == letzteNeue && i < l.lastIndex) item(key = "bis_hier_neu") { BisHierNeu() }
     }
 }
 
@@ -36259,7 +37990,9 @@ private fun FeedKopf() {
     if (Abos.liste.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            (listOf("alle" to "Alle", "neu" to "Ungesehen") + Abos.gruppen().map { "g:$it" to it }).forEach { (k, n) ->
+            val neuZahl = VideoFeed.neuAnzahl()
+            (listOf("alle" to "Alle") + (if (neuZahl > 0 || VideosWahl.feedFilter == "frisch") listOf("frisch" to "🆕 Neu ($neuZahl)") else emptyList()) +
+                listOf("neu" to "Ungesehen") + Abos.gruppen().map { "g:$it" to it }).forEach { (k, n) ->
                 FilterChip(selected = VideosWahl.feedFilter == k, onClick = { VideosWahl.feedFilter = k }, label = { Text(n) })
             }
         }
@@ -36276,30 +38009,50 @@ private fun FeedKopf() {
             if (VideoFeed.laedt) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
             else TextButton(onClick = { scope.launch { VideoFeed.laden(ctx, erzwingen = true) } }) { Text("⟳") }
         }
-        Text("→ wischen = ausblenden · ← wischen = 📺 Playlist · lange drücken = mehr", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                InfoPille(
+                    "→ nach rechts wischen = ausblenden · ← nach links wischen = in die 📺 Wiedergabe · " +
+                        "📺＋ = Wiedergabe · ▶ = als Nächstes · 🕒 = später ansehen · ⋮ = mehr (gesehen markieren, Kanal …) · lange drücken = in eine Playlist"
+                )
+            }
+            KachelUmschalter()
+        }
     }
 }
 
 @Composable
-private fun FeedZeile(t: VideoTreffer, gesehen: Boolean, liste: List<VideoTreffer>) {
+private fun FeedZeile(t: VideoTreffer, kanalId: String, liste: List<VideoTreffer>, neu: Boolean) {
     val ctx = LocalContext.current
+    val akzent = MaterialTheme.colorScheme.primary
     WischWeg(
         onWeg = { VideoFeed.ausblenden(ctx, t.url) }, text = "Ausblenden",
-        onLinks = { VideoListe.dazu(ctx, t.eintrag()) }, linksText = "📺 In die Playlist", linksFarbe = MaterialTheme.colorScheme.primary
+        onLinks = { VideoListe.dazu(ctx, t.eintrag()) }, linksText = "📺 In die Wiedergabe", linksFarbe = akzent
     ) {
-        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)).padding(6.dp)) {
-            Box(Modifier.alpha(if (gesehen) 0.5f else 1f)) {
-                VideoZeile(t) {
+        // 🆕 Neu: getönter Hintergrund und Farbstreifen links
+        Row(
+            Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min)
+                .background(if (neu) akzent.copy(alpha = 0.13f) else MaterialTheme.colorScheme.background.copy(alpha = 0.01f))
+        ) {
+            if (neu) Box(Modifier.width(4.dp).fillMaxHeight().background(akzent))
+            Box(Modifier.weight(1f).padding(if (neu) 6.dp else 0.dp)) {
+                VideoKachel(t, kanalId, ausblenden = { VideoFeed.ausblenden(ctx, t.url) }) {
                     VideoListe.verlassen()
                     VideoOverlay.oeffnen(ctx, t, liste, "Feed")
                 }
             }
-            if (gesehen) Text(
-                "✓ gesehen", style = MaterialTheme.typography.labelSmall, color = Color.White,
-                modifier = Modifier.padding(start = 4.dp, top = 4.dp).clip(RoundedCornerShape(4.dp)).background(Color.Black.copy(alpha = 0.6f))
-                    .padding(horizontal = 4.dp, vertical = 1.dp)
-            )
         }
+    }
+}
+
+/** — bis hier neu — */
+@Composable
+private fun BisHierNeu() {
+    val akzent = MaterialTheme.colorScheme.primary
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+        Box(Modifier.weight(1f).height(1.dp).background(akzent.copy(alpha = 0.5f)))
+        Text("  bis hier neu  ", style = MaterialTheme.typography.labelMedium, color = akzent, fontWeight = FontWeight.Bold)
+        Box(Modifier.weight(1f).height(1.dp).background(akzent.copy(alpha = 0.5f)))
     }
 }
 
@@ -36354,19 +38107,16 @@ private fun AboKopf() {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(onClick = { waehlen.launch(arrayOf("*/*")) }) { Text("📥 Importieren") }
             OutlinedButton(onClick = { hinzufuegen = true }) { Text("＋ Kanal") }
-            TextButton(onClick = { hilfe = !hilfe }) { Text("❔") }
         }
-        if (hilfe || Abos.liste.isEmpty()) {
-            Text(
-                "• YouTube: takeout.google.com → nur „YouTube und YouTube Music“ → Abos → die Datei „Abos.csv“ (oder das ganze .zip) wählen.\n" +
-                    "• NewPipe / PipePipe: Abos → ⋮ → „Exportieren nach“ (.json) – oder Einstellungen → Sicherung → „Datenbank exportieren“ (.zip).",
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
+        InfoPille(
+            "• YouTube: takeout.google.com → nur „YouTube und YouTube Music“ → Abos → die Datei „Abos.csv“ (oder das ganze .zip) wählen.\n" +
+                "• NewPipe / PipePipe: Abos → ⋮ → „Exportieren nach“ (.json) – oder Einstellungen → Sicherung → „Datenbank exportieren“ (.zip).\n" +
+                "• 🔔 = neue Videos melden · antippen = Kanal ansehen · ⋮ = Gruppe, entfernen",
+            titel = "ⓘ So importierst du"
+        )
         if (meldung.isNotBlank()) Text(meldung, style = MaterialTheme.typography.bodySmall)
         if (Abos.liste.isNotEmpty()) Text(
-            "${Abos.liste.size} Kanäle · 🔔 = neue Videos melden · antippen = Kanal ansehen",
-            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            "${Abos.liste.size} Kanäle", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
     if (hinzufuegen) {
@@ -36419,13 +38169,15 @@ private fun AboZeile(a: Abo) {
     val ctx = LocalContext.current
     var menue by remember { mutableStateOf(false) }
     var gruppeDialog by remember { mutableStateOf(false) }
+    var farbDialog by remember { mutableStateOf(false) }
+    if (farbDialog) FarbWahlDialog(a) { farbDialog = false }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { VideosWahl.kanal = a.id to a.name }.padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         KanalBild(a.bild, a.name)
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(a.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            KanalPill(a.name)
             val neu = VideoFeed.videos.firstOrNull { it.kanalId == a.id }?.t
             if (neu != null) Text(
                 vorZeit(neu.datum) + " · " + neu.titel, style = MaterialTheme.typography.labelSmall,
@@ -36443,6 +38195,7 @@ private fun AboZeile(a: Abo) {
             IconButton(onClick = { menue = true }) { Text("⋮", fontSize = 18.sp) }
             DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
                 DropdownMenuItem(text = { Text("📁 Gruppe …") }, onClick = { menue = false; gruppeDialog = true })
+                DropdownMenuItem(text = { Text("🎨 Farbe …") }, onClick = { menue = false; farbDialog = true })
                 DropdownMenuItem(text = { Text("↗ Auf YouTube öffnen") }, onClick = { menue = false; oeffneUrl(ctx, kanalUrl(a.id)) })
                 DropdownMenuItem(text = { Text("✕ Abo entfernen") }, onClick = { menue = false; Abos.entfernen(a.id) })
             }
@@ -36528,7 +38281,7 @@ private fun KanalAnsicht(id: String, name: String) {
         }
         if (laedt) VideoPlatzhalter(4)
         videos.forEach { t ->
-            VideoZeile(t) {
+            VideoKachel(t, id) {
                 VideoListe.verlassen()
                 VideoOverlay.oeffnen(ctx, t, videos, titel)
             }
@@ -36607,7 +38360,7 @@ private fun PlaylistKarte(p: Playlists.Pl) {
                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
                     Text(p.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        "${p.videos.size} Videos" + (p.videos.sumOf { it.dauer }.takeIf { it > 0 }?.let { " · ≈ ${(it + 30) / 60} Min." } ?: ""),
+                        "${p.videos.size} Videos" + (p.videos.sumOf { VideoDauer.von(it.url, it.dauer) }.takeIf { it > 0 }?.let { " · ≈ ${(it + 30) / 60} Min." } ?: ""),
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -36626,18 +38379,19 @@ private fun PlaylistKarte(p: Playlists.Pl) {
                         if (p.id == Playlists.SPAETER) "Tippe bei einem Video auf 🕒 – es wartet dann hier." else "Lange auf ein Video drücken → „In Playlist …“",
                         style = MaterialTheme.typography.bodySmall
                     )
-                    p.videos.forEach { e ->
-                        WischWeg(onWeg = { Playlists.entfernen(p.id, e.url) }, text = "Entfernen") {
+                    ZiehListe(p.videos, { it.url }, { von, nach -> Playlists.verschieben(p.id, von, nach) }) { e, _, griff, gezogen ->
+                        WischWeg(onWeg = { Playlists.entfernen(p.id, e.url) }, text = "Entfernen", aktiv = !gezogen) {
                             Row(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface)
-                                    .clickable { Playlists.abspielen(ctx, p, e.url) }.padding(4.dp),
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable { Playlists.abspielen(ctx, p, e.url) }.padding(start = 4.dp, top = 4.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                VideoVorschau(e.bild, e.dauer, Modifier.size(width = 96.dp, height = 54.dp))
+                                VideoVorschau(e.bild, e.dauer, Modifier.size(width = 104.dp, height = 58.dp), url = e.url)
                                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
                                     Text(e.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     Text(e.kanal, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
+                                Text("☰", fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = griff.padding(horizontal = 10.dp, vertical = 12.dp))
                             }
                         }
                     }
@@ -36818,7 +38572,7 @@ private fun SuchKopf(listState: LazyListState) {
 @Composable
 private fun SuchZeile(t: VideoTreffer, liste: List<VideoTreffer>) {
     val ctx = LocalContext.current
-    VideoZeile(t) {
+    VideoKachel(t) {
         VideoListe.verlassen()
         VideoOverlay.oeffnen(ctx, t, liste, "Suche") {
             suchMehr(ctx)
@@ -36924,11 +38678,7 @@ fun pipStarten(activity: Activity?) {
 /** Gespeicherter Fortschritt eines Videos (0..1) – für den Balken auf der Feed-Karte. */
 fun videoFortschritt(ctx: Context, seite: String): Float? {
     if (!Einst.videoMerken) return null
-    val sp = ctx.getSharedPreferences("videopos", Context.MODE_PRIVATE)
-    val pos = sp.getLong(seite.hashCode().toString(), 0L)
-    val dauer = sp.getLong("d" + seite.hashCode(), 0L)
-    if (pos <= 0L || dauer <= 0L) return null
-    return (pos.toFloat() / dauer).coerceIn(0.02f, 1f)
+    return Fortschritt.anteil(seite)?.takeIf { it < 1f }
 }
 
 /**
