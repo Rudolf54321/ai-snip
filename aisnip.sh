@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.31 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.32 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,12 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.32 – Ausschnitte schneiden
+
+- ✂ **Ausschnitt schneiden und teilen:** Im Video über 📤 Teilen → ✂. Auf einem Filmstreifen aus Vorschaubildern ziehst du den Rahmen zusammen – Start, Ende, ganzen Bereich verschieben, Lupe für lange Videos. „Start/Ende = jetzt“, ±1 s und ▶ Vorschau in Schleife. Ausgabe als **Video** (480p/720p, mit oder ohne Ton – wird auf dem Handy geschnitten und liegt unter Filme/AI Snip), als **Link ab Start** oder als **Karte**.
+- 💡 **Antwort auf Kommentare:** Lange auf einen Kommentar drücken → „Antwort vorschlagen“ – 3 Vorschläge der KI, antippen = kopieren und den Kommentar direkt in YouTube öffnen.
+- 📥 **WhatsApp-Bilder automatisch:** AI Snip erkennt, wenn WhatsApp Fotos nicht automatisch herunterlädt, und zeigt oben im Chats-Reiter einen Hinweis – mit Lotse zu den WhatsApp-Einstellungen, „Später“ oder „Nein, will ich nicht“. Status und Einrichtung auch unter Einstellungen → WhatsApp-Bilder. Läuft es, meldet AI Snip „✅ Läuft“.
+
 ## Neu in AI Snip 3.31 – Kommentare & Live-Chat mit KI
 
 - 📖 **Titel im Video antippen:** ganzer Titel, Beschreibung, Aufrufe und Likes – und darunter die **💬 Kommentare**.
@@ -35,6 +41,7 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - ⇅ **Playlists sortieren:** älteste zuerst (richtige Reihenfolge), neueste zuerst, nach Kanal, kürzeste zuerst – mit „↶ Rückgängig“. Jedes Video zeigt jetzt sein Alter („vor 6 Std.“), die Dauer steht als „≈ 3 Std. 47 Min.“ in einer Kopfzeile. Auf Wunsch werden neue Videos automatisch zeitlich einsortiert.
 - ⇕ **Ziehen mit Mitscrollen:** Am oberen oder unteren Rand scrollt die Liste mit – auch lange Playlists lassen sich ganz umsortieren. Neu im ⋮-Menü: „⬇ Ganz nach unten“.
 - 📤 **Teilen neu:** schönes Teilen-Symbol mit Auswahl – Link, ab der aktuellen Stelle, als Karte, mit KI-Kurzfassung oder Link kopieren.
+- 📥 **WhatsApp-Bilder nachträglich:** Bilder, die WhatsApp erst beim Öffnen herunterlädt, erscheinen jetzt auch in AI Snip – „In WhatsApp öffnen“ antippen, Bilder ansehen, zurückkommen.
 - 🎨 **Kanalfarben:** jeder Kanal mit eigener Farbe in allen Video-Karten – selbst wählbar unter Abos → ⋮.
 - 🧩 Braucht **Video-Modul 1.4** (Einstellungen → 🔄 Updates).
 
@@ -472,7 +479,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.31
+3.32
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -554,6 +561,8 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
     implementation("androidx.media3:media3-exoplayer-dash:1.4.1")
+    // ✂ Ausschnitte schneiden (Video schneiden und als MP4 speichern)
+    implementation("androidx.media3:media3-transformer:1.4.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // 3.6: Texterkennung auf dem Handy (Modell kommt über die Google-Play-Dienste – App bleibt klein)
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
@@ -5787,6 +5796,84 @@ object WaOrdner {
         }
     }
 
+    /**
+     * 📥 „In WhatsApp öffnen“ angetippt: WhatsApp lädt die Bilder erst jetzt herunter – sie haben dann die *jetzige* Uhrzeit,
+     * nicht die der Nachricht. Darum merken wir uns Chat und Zeitpunkt und ordnen beim Zurückkommen alles zu,
+     * was seitdem neu im Ordner liegt (Reihenfolge = WhatsApp-Nummer).
+     */
+    fun wartenAuf(chat: String) {
+        Einst.waWarten = System.currentTimeMillis().toString() + "|" + chat
+    }
+
+    /** Zurück in AI Snip: neue Dateien zuordnen (gleich und nochmal nach ein paar Sekunden) */
+    fun zurueck(ctx: Context) {
+        if (!frei()) return
+        val c = ctx.applicationContext
+        bereich.launch {
+            for (warte in listOf(500L, 4_000L, 15_000L)) {
+                kotlinx.coroutines.delay(warte)
+                cacheZeit = 0L
+                try {
+                    val w = Einst.waWarten
+                    if (w.isNotBlank()) {
+                        val seit = w.substringBefore('|').toLongOrNull() ?: 0L
+                        val chat = w.substringAfter('|')
+                        if (System.currentTimeMillis() - seit > 45 * 60_000L) Einst.waWarten = ""
+                        else nachtraeglich(c, chat, seit)
+                    }
+                    nachholen(c)
+                } catch (e: Exception) {
+                    DevLog.log("E489", "WhatsApp-Medien zuordnen fehlgeschlagen", e)
+                }
+            }
+        }
+    }
+
+    /** Nachträglich geladene Medien eines Chats zuordnen: offene Nachrichten (alt → neu) ↔ neue Dateien (nach Nummer) */
+    private fun nachtraeglich(ctx: Context, chat: String, seit: Long): Int {
+        val db = Db.get(ctx)
+        val offen = db.medienOffenChat(PKG, chat, System.currentTimeMillis() - Einst.chatBildTage * 86_400_000L)
+        if (offen.isEmpty()) return 0
+        val ordner = ChatBilder.ordner(ctx)
+        val vergeben = (ordner.list()?.filter { it.startsWith("wa_") }?.map { it.removePrefix("wa_").removePrefix("v_").substringBeforeLast('.') } ?: emptyList()).toMutableSet()
+        vergeben += Einst.waVergeben.split("|").filter { it.isNotBlank() }
+        val neu = dateien(ctx).filter { it.zeit >= seit - 30_000L && it.stamm !in vergeben && !it.gesendet }
+            .sortedWith(compareBy<Datei>({ it.zeit / 60_000L }, { it.nr }, { it.zeit })).toMutableList()
+        if (neu.isEmpty()) return 0
+        var zahl = 0
+        for (m in offen) {
+            val art = when {
+                TON_TEXT.containsMatchIn(m.text) -> Art.TON
+                VIDEO_TEXT.containsMatchIn(m.text) && !FOTO_TEXT.containsMatchIn(m.text) -> Art.VIDEO
+                else -> Art.BILD
+            }
+            val anzahl = if (art == Art.BILD || art == Art.VIDEO) medienAnzahl(m.text) else 1
+            val wahl = neu.filter { it.art == art }.take(anzahl)
+            if (wahl.isEmpty()) continue
+            val eintraege = wahl.mapNotNull { d ->
+                when (d.art) {
+                    Art.BILD -> kopieren(ctx, d.uri, "wa_" + d.stamm)
+                    Art.TON -> tonKopieren(ctx, d.uri, "wa_v_" + d.stamm + "." + d.name.substringAfterLast('.', "opus"))
+                    Art.VIDEO -> "video:" + d.uri
+                }?.also { vergeben += d.stamm }
+            }
+            neu.removeAll(wahl)
+            if (eintraege.isEmpty()) continue
+            m.bild.split('|').filter { it.contains("/b_") }.forEach { try { File(it).delete() } catch (_: Exception) {} }
+            db.setMsgBild(m.id, eintraege.joinToString("|"))
+            if (wahl.any { it.art == Art.VIDEO }) {
+                Einst.waVergeben = (Einst.waVergeben.split("|").filter { it.isNotBlank() } + wahl.filter { it.art == Art.VIDEO }.map { it.stamm }).takeLast(300).joinToString("|")
+            }
+            zahl++
+        }
+        if (zahl > 0) {
+            Live.rev++
+            // Alles zugeordnet? Dann nicht mehr warten
+            if (db.medienOffenChat(PKG, chat, System.currentTimeMillis() - Einst.chatBildTage * 86_400_000L).isEmpty()) Einst.waWarten = ""
+        }
+        return zahl
+    }
+
     fun setzen(ctx: Context, uri: Uri) {
         try {
             ctx.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -5886,6 +5973,8 @@ object WaOrdner {
         val vergeben = (ordner.list()?.filter { it.startsWith("wa_") }?.map { it.removePrefix("wa_").removePrefix("v_").substringBeforeLast('.') } ?: emptyList()).toMutableSet()
         vergeben += Einst.waVergeben.split("|").filter { it.isNotBlank() }
         var zahl = 0
+        val zugeordnet = HashSet<Long>()
+        var frischOk = false
         for (m in offen) {
             val art = when {
                 TON_TEXT.containsMatchIn(m.text) -> Art.TON
@@ -5914,8 +6003,18 @@ object WaOrdner {
             if (wahl.any { it.art == Art.VIDEO }) {
                 Einst.waVergeben = (Einst.waVergeben.split("|").filter { it.isNotBlank() } + wahl.filter { it.art == Art.VIDEO }.map { it.stamm }).takeLast(300).joinToString("|")
             }
+            zugeordnet += m.id
+            // Fremdes Foto kam sofort an → Auto-Download läuft
+            if (art == Art.BILD && !m.ich && System.currentTimeMillis() - m.ts < 6 * 3_600_000L) frischOk = true
             zahl++
         }
+        // 📥 Erkennen: Fotos, die 10 Min. bis 24 Std. ohne Datei bleiben → Auto-Download wohl aus
+        val jetzt = System.currentTimeMillis()
+        val fehlend = offen.count {
+            it.id !in zugeordnet && !it.ich && FOTO_TEXT.containsMatchIn(it.text) && !VIDEO_TEXT.containsMatchIn(it.text) &&
+                jetzt - it.ts in 10 * 60_000L..24 * 3_600_000L
+        }
+        WaAuto.melden(ctx, fehlend, frischOk)
         if (zahl > 0) Live.rev++
         return zahl
     }
@@ -7210,6 +7309,23 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
     /** Medien-Nachricht, die noch kein Bild/keine Datei hat (oder nur die kleine Vorschau aus der Benachrichtigung). */
     class MedienOffen(val id: Long, val ts: Long, val text: String, val ich: Boolean, val bild: String)
 
+    /** Offene Medien-Nachrichten eines Chats (für nachträglich in WhatsApp geladene Bilder) */
+    fun medienOffenChat(pkg: String, chat: String, seit: Long): List<MedienOffen> {
+        val out = mutableListOf<MedienOffen>()
+        readableDatabase.rawQuery(
+            "SELECT id, ts, text, sender, IFNULL(bild, '') FROM msg WHERE pkg = ? AND chat = ? AND ts >= ? AND (bild IS NULL OR bild = '' OR bild LIKE '%/b\\_%' ESCAPE '\\') ORDER BY ts ASC, id ASC LIMIT 200",
+            arrayOf(pkg, chat, seit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val t = c.getString(2) ?: ""
+                if (FOTO_TEXT.containsMatchIn(t) || VIDEO_TEXT.containsMatchIn(t) || TON_TEXT.containsMatchIn(t)) {
+                    out += MedienOffen(c.getLong(0), c.getLong(1), t, c.getString(3) == "Ich", c.getString(4) ?: "")
+                }
+            }
+        }
+        return out
+    }
+
     fun medienOffen(pkg: String, seit: Long): List<MedienOffen> {
         val out = mutableListOf<MedienOffen>()
         readableDatabase.rawQuery(
@@ -8349,6 +8465,14 @@ object Einst {
     var videoGesehenWeg by BoolP("video_gesehen_weg", false)
     /** 📺＋ setzt neue Videos an die zeitlich passende Stelle statt ans Ende */
     var videoEinsortieren by BoolP("video_einsortieren", false)
+    /** 📥 „In WhatsApp öffnen“ angetippt: "Zeit|Chat" – beim Zurückkommen Bilder zuordnen */
+    var waWarten by StrP("wa_warten", "")
+    /** 📥 WhatsApp-Auto-Download: "" unbekannt · "aus" (erkannt) · "ok" (läuft) */
+    var waAuto by StrP("wa_auto", "")
+    /** "nie" = Hinweis nie zeigen */
+    var waAutoWille by StrP("wa_auto_wille", "")
+    var waAutoSpaeter by StrP("wa_auto_spaeter", "0")
+    var waAutoLotse by BoolP("wa_auto_lotse", false)
     /** ⏱ Vor dem nächsten Playlist-Video „Als Nächstes … in 5 s“ zeigen */
     var videoCountdown by BoolP("video_countdown", true)
     var videoCountdownSek by IntP("video_countdown_sek", 5)
@@ -12762,6 +12886,8 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         HintergrundTon.da(this)
+        // Zurück aus WhatsApp: nachträglich geladene Bilder den Nachrichten zuordnen
+        WaOrdner.zurueck(this)
     }
 
     override fun onStop() {
@@ -25019,6 +25145,8 @@ fun WaBilderInhalt(einstellungen: Boolean) {
         Text("Im Fenster steht schon der Ordner „Media“ – einfach unten „Diesen Ordner verwenden“ und dann „Zulassen“ tippen.", style = MaterialTheme.typography.bodySmall)
     }
     info?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+    // 📥 Automatischer Download in WhatsApp (Status, Lotse, „Ich möchte keine“)
+    if (frei) WaAutoZeile()
     if (einstellungen) {
         Text("Fotos aufbewahren", style = MaterialTheme.typography.labelLarge)
         var tage by remember { mutableStateOf(Einst.chatBildTage.toString()) }
@@ -25218,6 +25346,7 @@ val FEHLERCODES = listOf(
     "E755" to "Video-Modul: Download fehlgeschlagen",
     "E756" to "YouTube: Abspiel-Anleitung (DASH) unlesbar",
     "E757" to "Videos zum Thema: Suche fehlgeschlagen",
+    "E764" to "Ausschnitt: Schneiden fehlgeschlagen",
     "E763" to "Video: Premiere bzw. Livestream hat noch nicht begonnen",
     "E762" to "Live-Chat: noch keine Nachrichten für die KI",
     "E759" to "Microsoft-Stimme: Video-Modul fehlt oder ist zu alt (ab 1.2 nötig)",
@@ -26104,6 +26233,9 @@ val HILFE = listOf(
         "☰ Reihenfolge: In der Wiedergabe und in Playlists am Griff ☰ ziehen – die anderen Videos machen Platz.",
         "☰ / ▭ oben im Feed: Liste (Bild links) oder groß (Bild in voller Breite).",
         "⇅ Sortieren (Wiedergabe und Playlists): Älteste zuerst (richtige Reihenfolge zum Nachschauen), Neueste zuerst, nach Kanal oder kürzeste zuerst – 5 Sekunden lang „↶ Rückgängig“. Beim Ziehen am ☰ scrollt die Liste am Rand mit. Unter 🎬 Video-Player: „Neue Videos automatisch zeitlich einsortieren“.",
+        "✂ Ausschnitt schneiden (📤 Teilen → ✂): Auf dem Filmstreifen die Griffe links und rechts ziehen (Mitte ziehen = ganzen Bereich verschieben, 🔍 = Lupe). „Start/Ende = jetzt“, ±1 s, ▶ Vorschau in Schleife. Dann als Video (480p/720p, mit oder ohne Ton), als Link ab Start oder als Karte teilen. Der Clip liegt danach unter Filme/AI Snip.",
+        "💡 Kommentar beantworten: lange auf einen Kommentar drücken → „Antwort vorschlagen“ – die KI macht 3 Vorschläge, antippen = kopieren und den Kommentar in YouTube öffnen.",
+        "📥 WhatsApp-Bilder: Ist der automatische Download in WhatsApp für Fotos aus, erscheinen Bilder erst, nachdem du sie in WhatsApp geöffnet hast. AI Snip erkennt das und zeigt oben im Chats-Reiter einen Hinweis mit Lotse (Einstellungen → WhatsApp-Bilder).",
         "📤 Teilen (im Video oder ⋮ an jedem Video): Link teilen · Ab hier teilen (startet an der aktuellen Stelle) · Als Karte · Mit KI-Kurzfassung (3 Stichpunkte) · Link kopieren.",
         "🎞 Playlists: „🕒 Später ansehen“ und eigene Listen. ▶ spielt sie der Reihe nach in der 📺 Wiedergabe ab. 🕒 an jedem Video merkt es für später.",
         "▶ Video-Overlay: Videos öffnen über der aktuellen Seite – Hintergrund weichgezeichnet, Video ganz oben, darunter 📺 Playlist (aufklappbar, zu: „Als Nächstes“ mit ⏭) und die Vorschläge (5 auf einen Blick, ganz unten „⟳ Weitere Videos laden“). Nach unten wischen = Mini-Player, drehen = ganzer Bildschirm. Der Bildschirm bleibt an, solange ein Video mit Bild läuft.",
@@ -30993,6 +31125,8 @@ fun StartScreen(
         ) {
             // Begrüßung je nach Tageszeit mit Zweig-Ornament
             if (Einst.begruessung) item(key = "gruss") { Begruessung() }
+            // 📥 WhatsApp lädt Fotos nicht automatisch → Hinweis mit Lotse (nur wenn erkannt und nicht abgewählt)
+            if (WaAuto.hinweis()) item(key = "wa_auto") { WaAutoKarte() }
             val keyFehlt = !Einst.bereit(Einst.anbieter)
             if (keyFehlt) item {
                 Karte("🔑 Noch kein API-Key") {
@@ -31828,6 +31962,8 @@ fun ChatKarte(
                                     shape = RoundedCornerShape(10.dp),
                                     color = MaterialTheme.colorScheme.secondaryContainer,
                                     modifier = Modifier.fillMaxWidth().clickable {
+                                        // Bilder lädt WhatsApp erst jetzt – beim Zurückkommen zuordnen
+                                        if (WaOrdner.frei()) WaOrdner.wartenAuf(m.chat)
                                         val meldung = Antworten.ueberMessenger(ctx, schluessel, "", m.pkg, null)
                                         if (meldung.isNotBlank()) android.widget.Toast.makeText(ctx, meldung, android.widget.Toast.LENGTH_SHORT).show()
                                     }
@@ -31835,7 +31971,7 @@ fun ChatKarte(
                                     Text(
                                         when {
                                             frisch -> (if (istVideo) "⏳ Video" else if (istTon) "⏳ Sprachnachricht" else "⏳ Bild") + " kommt gleich …"
-                                            WaOrdner.frei() -> "📥 In WhatsApp öffnen – dann erscheint es hier ›"
+                                            WaOrdner.frei() -> "📥 In WhatsApp öffnen – zurück in AI Snip erscheint es hier ›"
                                             else -> (if (istVideo) "🎬 Video" else if (istTon) "🎤 Sprachnachricht" else "📷 Foto") + " – im Messenger ansehen ›"
                                         },
                                         style = MaterialTheme.typography.labelLarge,
@@ -34640,7 +34776,7 @@ object Kommentare {
             }
             laedt = false
             // Ruhig weiterladen, damit die KI mehr sieht
-            mehrLaden(c, 500)
+            mehrLaden(c, 200)
         }
     }
 
@@ -34656,7 +34792,8 @@ object Kommentare {
         job = bereich.launch {
             hintergrund = true
             while (isActive && url == u && weiter.isNotBlank() && liste.size < bis) {
-                delay(350)
+                // Bis 200 im Hintergrund; mehr nur, wenn du „Alle auswerten“ / „10 weitere“ tippst
+                if (!YtBremse.warten(nutzer = bis > 200)) break
                 val s = try {
                     VideoModul.kommentareWeiter(ctx, weiter)
                 } catch (_: Exception) {
@@ -35070,6 +35207,8 @@ private fun KommentarKarte(i: Int, k: VideoModul.Kommentar, url: String, antwort
     var ganz by remember { mutableStateOf(false) }
     var menue by remember { mutableStateOf(false) }
     var uebersetzt by remember { mutableStateOf<String?>(null) }
+    var vorschlaege by remember { mutableStateOf<List<String>?>(null) }
+    var schlaegtVor by remember { mutableStateOf(false) }
     val kanalName = Sprecher.ytDaten?.optString("kanal").orEmpty()
     Column(Modifier.fillMaxWidth().padding(start = if (antwort) 34.dp else 0.dp)) {
         Row(
@@ -35127,12 +35266,60 @@ private fun KommentarKarte(i: Int, k: VideoModul.Kommentar, url: String, antwort
                             }
                         }
                     })
+                    DropdownMenuItem(text = { Text("💡 Antwort vorschlagen") }, onClick = {
+                        menue = false
+                        schlaegtVor = true
+                        vorschlaege = emptyList()
+                        scope.launch {
+                            vorschlaege = try {
+                                Ai.kommentarAuswertung(
+                                    Sprecher.titel,
+                                    "Schlage 3 kurze, freundliche und sachliche Antworten auf Kommentar [#1] vor – passend zum Video, " +
+                                        "unterschiedlich im Ton (zustimmend, nachfragend, sachlich widersprechend). Antworte nur mit den 3 Antworten, je eine pro Zeile, ohne Nummern.",
+                                    listOf(kommentarZeile(0, k)), null
+                                ).text.lines().map { it.trim().trimStart('-', '•', '*', ' ') }.filter { it.isNotBlank() }.take(3)
+                            } catch (e: Exception) {
+                                listOf("⚠ " + fehlerText(e))
+                            }
+                            schlaegtVor = false
+                        }
+                    })
                     if (!antwort) DropdownMenuItem(text = { Text("🤖 Frag die KI dazu") }, onClick = {
                         menue = false
                         KommentarAnsicht.quelle = "b"
                         KommentarAnsicht.frage = "Zu Kommentar [#${i + 1}]: "
                     })
                 }
+            }
+        }
+        // 💡 Antwortvorschläge: antippen = kopieren und den Kommentar in YouTube öffnen
+        vorschlaege?.let { l ->
+            Column(Modifier.padding(start = 36.dp, top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (schlaegtVor) Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(14.dp), color = Color.White, strokeWidth = 2.dp)
+                    Text("  KI schlägt Antworten vor …", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                }
+                if (l.isNotEmpty() && !schlaegtVor) Text(
+                    "Antippen = kopieren und Kommentar in YouTube öffnen (dort einfügen und senden)",
+                    color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall
+                )
+                l.forEach { v ->
+                    Text(
+                        if (v.startsWith("⚠")) v else "📋 $v", color = Color.White, style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                            .clickable(enabled = !v.startsWith("⚠")) {
+                                clip.setText(AnnotatedString(v))
+                                Toast.makeText(ctx, "Kopiert – in YouTube einfügen und senden", Toast.LENGTH_LONG).show()
+                                val id = SponsorBlock.id(url)
+                                oeffneUrl(ctx, if (id != null && k.id.isNotBlank()) "https://www.youtube.com/watch?v=$id&lc=${k.id}" else url)
+                            }.padding(8.dp)
+                    )
+                }
+                if (!schlaegtVor) Text(
+                    "✕ Schließen", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.clickable { vorschlaege = null }.padding(4.dp)
+                )
             }
         }
         if (!antwort) Kommentare.antworten[k.id]?.let { l ->
@@ -35994,7 +36181,11 @@ object VideoModul {
                     else -> "E754"
                 },
                 o.optString("text").ifBlank { "YouTube-Fehler ($art)" }
-            ).also { letzterFehler = art }
+            ).also {
+                letzterFehler = art
+                // Sperre: Hintergrund-Abrufe 30 Minuten pausieren
+                if (art == "bot" || art == "captcha") YtBremse.sperre()
+            }
         }
         letzterFehler = ""
         return o
@@ -36332,6 +36523,47 @@ object SponsorBlock {
         return s
     }
 }
+
+/**
+ * 🛑 Bremse für YouTube-Abrufe: Zu viele Anfragen kurz hintereinander lösen Sperren aus.
+ * Hintergrund (Längen, Daten, Kanalbilder, Kommentare): höchstens 40 je 10 Minuten, mind. 2 s Abstand.
+ * Nach einer Sperre ruht der Hintergrund 30 Minuten. Was du selbst antippst, läuft weiter (mit kleinem Abstand).
+ */
+object YtBremse {
+    var gesperrtBis by mutableStateOf(0L)
+        private set
+    private val schloss = kotlinx.coroutines.sync.Mutex()
+    private var letzte = 0L
+    private val zeiten = ArrayDeque<Long>()
+
+    fun gesperrt() = System.currentTimeMillis() < gesperrtBis
+
+    fun sperre() {
+        gesperrtBis = System.currentTimeMillis() + 30 * 60_000L
+        DevLog.log("E752", "YouTube-Sperre – Hintergrund-Abrufe 30 Minuten pausiert")
+    }
+
+    /** Vor jedem Abruf aufrufen. false = jetzt lieber nicht (Sperre bzw. Hintergrund-Kontingent aufgebraucht) */
+    suspend fun warten(nutzer: Boolean = false): Boolean {
+        schloss.lock()
+        try {
+            val jetzt = System.currentTimeMillis()
+            if (!nutzer && gesperrt()) return false
+            if (!nutzer) {
+                while (zeiten.isNotEmpty() && zeiten.first() < jetzt - 10 * 60_000L) zeiten.removeFirst()
+                if (zeiten.size >= 40) return false
+            }
+            val abstand = if (nutzer) 700L else 2_000L
+            val warte = letzte + abstand - jetzt
+            if (warte > 0) kotlinx.coroutines.delay(warte)
+            letzte = System.currentTimeMillis()
+            if (!nutzer) zeiten.addLast(letzte)
+            return true
+        } finally {
+            schloss.unlock()
+        }
+    }
+}
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/VideoOverlay.kt")"
@@ -36445,6 +36677,8 @@ object VideoOverlay {
         private set
     /** 📖 Titel angetippt: Beschreibung, Kommentare, Live-Chat statt der Vorschläge */
     var details by mutableStateOf(false)
+    /** ✂ Ausschnitt schneiden statt der Vorschläge */
+    var schnitt by mutableStateOf(false)
     /** Zuletzt geöffneter Treffer (Kanal, Dauer, Datum – auch wenn das Video nicht startet) */
     var treffer by mutableStateOf<VideoTreffer?>(null)
         private set
@@ -36495,7 +36729,10 @@ object VideoOverlay {
 
     fun starten(ctx: Context, url: String, titel: String, bild: String) {
         val c = ctx.applicationContext
-        if (url != seite) details = false
+        if (url != seite) {
+            details = false
+            schnitt = false
+        }
         seite = url
         fehler = null
         if (Sprecher.modus == Modus.VIDEO && Sprecher.videoSeite == url) {
@@ -36552,6 +36789,7 @@ object VideoOverlay {
             erweitert += quelle.url
             versuche++
             val l = try {
+                if (!YtBremse.warten(nutzer = true)) break
                 VideoModul.aehnlich(ctx, quelle.url)
             } catch (_: Exception) {
                 emptyList()
@@ -36613,7 +36851,11 @@ private fun OverlayInhalt() {
     val activity = ctx as? Activity
     val quer = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     BackHandler {
-        if (quer) vollbildUmschalten(activity, false) else VideoOverlay.minimieren()
+        when {
+            quer -> vollbildUmschalten(activity, false)
+            VideoOverlay.schnitt -> Schnitt.schliessen()
+            else -> VideoOverlay.minimieren()
+        }
     }
     BildschirmAn(videoMitBild())
     // Video sichtbar: beim Verlassen ggf. Bild-im-Bild
@@ -36740,7 +36982,16 @@ private fun OverlayInhalt() {
         ) {
             InfoZeile()
             VideoExtrasKurz()
-            if (VideoOverlay.details) {
+            // ✂ Nach dem Start öffnen, wenn „Ausschnitt schneiden“ gewählt war
+            LaunchedEffect(Sprecher.videoSeite, Sprecher.dauerMs) {
+                if (Schnitt.warten.isNotBlank() && Schnitt.warten == Sprecher.videoSeite && Sprecher.dauerMs > 0) {
+                    Schnitt.warten = ""
+                    Schnitt.oeffnen()
+                }
+            }
+            if (VideoOverlay.schnitt) {
+                SchnittBereich()
+            } else if (VideoOverlay.details) {
                 VideoDetails(Sprecher.videoSeite.ifBlank { VideoOverlay.seite }, Sprecher.titel.ifBlank { Video.titel })
             } else {
                 PlaylistLeiste()
@@ -37698,24 +37949,23 @@ object VideoFeed {
     /** Längen fehlen im Kanal-Feed: einmal pro Kanal über das Modul holen (bringt auch das Kanalbild mit) */
     private suspend fun dauernNachladen(ctx: Context) {
         if (!VideoModul.da(ctx)) return
+        val jetzt = System.currentTimeMillis()
         val kanaele = videos.filter { VideoDauer.von(it.t.url) <= 0 }.map { it.kanalId }.distinct()
-        if (kanaele.isEmpty()) return
-        val tor = Semaphore(3)
-        coroutineScope {
-            kanaele.map { id ->
-                async {
-                    tor.withPermit {
-                        try {
-                            val k = VideoModul.kanal(ctx, kanalUrl(id))
-                            VideoDauer.mehrere(ctx, k.treffer.associate { it.url to it.dauer })
-                            if (k.bild.isNotBlank() && Abos.liste.firstOrNull { it.id == id }?.bild.isNullOrBlank()) {
-                                Abos.aendern(id) { it.copy(bild = k.bild) }
-                            }
-                        } catch (_: Exception) {
-                        }
-                    }
+            // höchstens alle 12 Stunden je Kanal
+            .filter { jetzt - sp(ctx).getLong("k_$it", 0L) > 12 * 3_600_000L }
+        // Nacheinander und gebremst – sonst sperrt YouTube
+        for (id in kanaele) {
+            if (!YtBremse.warten()) break
+            try {
+                val k = VideoModul.kanal(ctx, kanalUrl(id))
+                VideoDauer.mehrere(ctx, k.treffer.associate { it.url to it.dauer })
+                if (k.bild.isNotBlank() && Abos.liste.firstOrNull { it.id == id }?.bild.isNullOrBlank()) {
+                    Abos.aendern(id) { it.copy(bild = k.bild) }
                 }
-            }.awaitAll()
+                sp(ctx).edit().putLong("k_$id", System.currentTimeMillis()).apply()
+            } catch (_: Exception) {
+                if (YtBremse.gesperrt()) break
+            }
         }
     }
 
@@ -38188,6 +38438,8 @@ private fun FeedKopf() {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 when {
+                    YtBremse.gesperrt() -> "⏸ YouTube-Sperre – Hintergrund ruht bis " +
+                        java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY).format(java.util.Date(YtBremse.gesperrtBis))
                     VideoFeed.laedt -> "Lädt ${Abos.liste.size} Kanäle …"
                     VideoFeed.stand > 0 -> "${Abos.liste.size} Kanäle · aktualisiert ${vorZeit(VideoFeed.stand)}" +
                         (if (VideoFeed.fehlt > 0) " · ${VideoFeed.fehlt} ohne Antwort" else "")
@@ -38279,14 +38531,14 @@ private fun AboKopf() {
     // Fehlende Kanalbilder nach und nach holen (Modul)
     LaunchedEffect(Abos.liste.size) {
         if (!VideoModul.da(ctx)) return@LaunchedEffect
-        for (a in Abos.liste.filter { it.bild.isBlank() }.take(40)) {
+        for (a in Abos.liste.filter { it.bild.isBlank() }.take(15)) {
+            if (!YtBremse.warten()) break
             val k = try {
                 VideoModul.kanal(ctx, kanalUrl(a.id))
             } catch (_: Exception) {
                 break
             }
             if (k.bild.isNotBlank()) Abos.aendern(a.id) { it.copy(bild = k.bild, name = it.name.ifBlank { k.name }) }
-            delay(400)
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -38834,6 +39086,573 @@ private fun FeedAktualisieren(tun: () -> Unit) {
             targetState = if (laedt) "${VideoFeed.fertig}/${Abos.liste.size}" else "Aktualisieren", label = "zaehler"
         ) { t ->
             Text(t, color = akzent, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 6.dp))
+        }
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/VideoSchnitt.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/VideoSchnitt.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
+import android.widget.Toast
+import androidx.annotation.OptIn
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.Clock
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSourceBitmapLoader
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultAssetLoaderFactory
+import androidx.media3.transformer.DefaultDecoderFactory
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import kotlin.coroutines.resume
+import kotlin.math.roundToInt
+
+// =====================================================================
+// ✂ Ausschnitt schneiden und teilen – Bereich auf dem Filmstreifen zusammenziehen,
+// das Handy schneidet ein MP4 (480p/720p, mit oder ohne Ton)
+// =====================================================================
+object Schnitt {
+    var start by mutableLongStateOf(0L)
+    var ende by mutableLongStateOf(30_000L)
+    var hoehe by mutableIntStateOf(480)
+    var ton by mutableStateOf(true)
+    var schleife by mutableStateOf(false)
+    var laeuft by mutableStateOf(false)
+    var fortschritt by mutableFloatStateOf(0f)
+    var meldung by mutableStateOf<String?>(null)
+    /** Video, für das der Schnitt nach dem Start geöffnet werden soll */
+    var warten = ""
+    private var transformer: Transformer? = null
+
+    /** Schnitt-Ansicht im Video-Overlay öffnen – 30 s ab der aktuellen Stelle vorgewählt */
+    fun oeffnen() {
+        val d = Sprecher.dauerMs
+        val p = Sprecher.posMs.coerceAtLeast(0)
+        start = p.coerceAtMost((d - 5_000).coerceAtLeast(0))
+        ende = (start + 30_000).coerceAtMost(if (d > 0) d else start + 30_000)
+        meldung = null
+        schleife = false
+        VideoOverlay.details = false
+        VideoOverlay.schnitt = true
+    }
+
+    fun schliessen() {
+        schleife = false
+        VideoOverlay.schnitt = false
+    }
+
+    /** Geschätzte Größe in MB */
+    fun groesseMb(): Double {
+        val sek = (ende - start) / 1000.0
+        val bps = (if (hoehe >= 720) 2_500_000 else 1_200_000) + (if (ton) 128_000 else 0)
+        return sek * bps / 8 / 1_000_000
+    }
+
+    private fun bitrate() = if (hoehe >= 720) 2_500_000 else 1_200_000
+
+    /** Passende Quellen: (Bild[+Ton] oder nur Bild, eigener Ton oder null) */
+    private fun quellen(yt: JSONObject?): Pair<String, String?>? {
+        if (yt == null) return Sprecher.videoQuelle.takeIf { it.isNotBlank() }?.let { it to null }
+        val v = yt.optJSONArray("video")
+        val a = yt.optJSONArray("audio")
+        val bilder = (0 until (v?.length() ?: 0)).map { v!!.getJSONObject(it) }.filter { it.optString("url").isNotBlank() }
+        val toene = (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) }.filter { it.optString("url").isNotBlank() }
+        // H.264 in gewünschter Höhe (oder darunter), sonst die kleinste
+        val bild = bilder.filter { it.optString("codec").startsWith("avc") && it.optInt("hoehe") <= hoehe }.maxByOrNull { it.optInt("hoehe") }
+            ?: bilder.filter { it.optInt("hoehe") <= hoehe }.maxByOrNull { it.optInt("hoehe") }
+        val tonSpur = toene.filter { it.optString("typ").let { t -> t.isBlank() || t == "ORIGINAL" } }.ifEmpty { toene }
+            .sortedWith(compareByDescending<JSONObject> { it.optString("mime").contains("mp4") }.thenByDescending { it.optInt("bitrate") }).firstOrNull()
+        if (bild != null && (tonSpur != null || !ton)) return bild.optString("url") to tonSpur?.optString("url")
+        // Ausweg: Bild und Ton zusammen (meist 360p)
+        val k = yt.optJSONArray("kombi")
+        val kombi = (0 until (k?.length() ?: 0)).map { k!!.getJSONObject(it) }.maxByOrNull { it.optInt("hoehe") } ?: return null
+        return kombi.optString("url") to null
+    }
+
+    @OptIn(UnstableApi::class)
+    fun exportieren(ctx: Context, titel: String) {
+        if (laeuft) return
+        val c = ctx.applicationContext
+        val yt = Sprecher.ytDaten?.takeIf { Sprecher.videoSeite == VideoOverlay.seite }
+        val q = quellen(yt) ?: run {
+            meldung = "⚠ Für dieses Video gibt es keine schneidbare Quelle"
+            return
+        }
+        val a = start
+        val b = ende
+        val ordner = File(c.cacheDir, "schnitt").apply { mkdirs() }
+        ordner.listFiles()?.forEach { it.delete() }
+        val ziel = File(ordner, "AI-Snip-Ausschnitt-${System.currentTimeMillis()}.mp4")
+        val kopf = yt?.let { YtQuelle.kopf(it) }.orEmpty()
+        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setDefaultRequestProperties(kopf)
+        kopf["User-Agent"]?.let { http.setUserAgent(it) }
+        val quellenFabrik = DefaultMediaSourceFactory(c).setDataSourceFactory(http)
+        val lader = DefaultAssetLoaderFactory(c, DefaultDecoderFactory(c), Clock.DEFAULT, quellenFabrik, DataSourceBitmapLoader(c))
+        val kodierer = DefaultEncoderFactory.Builder(c)
+            .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate()).build())
+            .build()
+        fun stueck(url: String) = MediaItem.Builder().setUri(url)
+            .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(a).setEndPositionMs(b).build())
+            .build()
+        val folgen = mutableListOf<EditedMediaItemSequence>()
+        val (bildUrl, tonUrl) = q
+        if (tonUrl != null) {
+            folgen += EditedMediaItemSequence(listOf(EditedMediaItem.Builder(stueck(bildUrl)).setRemoveAudio(true).build()))
+            if (ton) folgen += EditedMediaItemSequence(listOf(EditedMediaItem.Builder(stueck(tonUrl)).setRemoveVideo(true).build()))
+        } else {
+            folgen += EditedMediaItemSequence(listOf(EditedMediaItem.Builder(stueck(bildUrl)).setRemoveAudio(!ton).build()))
+        }
+        laeuft = true
+        fortschritt = 0f
+        meldung = "✂ Wird geschnitten …"
+        SchnittMeldung.zeigen(c, 0)
+        val t = Transformer.Builder(c)
+            .setAssetLoaderFactory(lader)
+            .setEncoderFactory(kodierer)
+            .setVideoMimeType(MimeTypes.VIDEO_H264)
+            .setAudioMimeType(MimeTypes.AUDIO_AAC)
+            .addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    laeuft = false
+                    transformer = null
+                    val uri = speichern(c, ziel)
+                    SchnittMeldung.fertig(c, uri)
+                    if (uri == null) {
+                        meldung = "⚠ Ausschnitt fertig, aber nicht speicherbar"
+                        return
+                    }
+                    meldung = "✅ Fertig – liegt unter Filme/AI Snip"
+                    teilen(c, uri, titel)
+                }
+
+                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                    laeuft = false
+                    transformer = null
+                    SchnittMeldung.weg(c)
+                    DevLog.log("E764", "Ausschnitt fehlgeschlagen: ${exportException.errorCodeName}", exportException)
+                    meldung = "⚠ E764: Schneiden fehlgeschlagen (${exportException.errorCodeName})"
+                }
+            })
+            .build()
+        transformer = t
+        try {
+            t.start(Composition.Builder(folgen).build(), ziel.absolutePath)
+        } catch (e: Exception) {
+            laeuft = false
+            transformer = null
+            SchnittMeldung.weg(c)
+            DevLog.log("E764", "Ausschnitt nicht startbar", e)
+            meldung = "⚠ E764: " + fehlerText(e)
+            return
+        }
+        // Fortschritt abfragen
+        val halter = ProgressHolder()
+        val bereich = kotlinx.coroutines.MainScope()
+        bereich.launch {
+            while (laeuft && transformer === t) {
+                if (t.getProgress(halter) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                    fortschritt = halter.progress / 100f
+                    SchnittMeldung.zeigen(c, halter.progress)
+                }
+                delay(500)
+            }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun abbrechen(ctx: Context) {
+        transformer?.cancel()
+        transformer = null
+        laeuft = false
+        meldung = "Abgebrochen"
+        SchnittMeldung.weg(ctx.applicationContext)
+    }
+
+    /** In „Filme/AI Snip“ ablegen (über MediaStore – keine Berechtigung nötig) */
+    private fun speichern(ctx: Context, datei: File): Uri? = try {
+        val werte = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, datei.name)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/AI Snip")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+        val cr = ctx.contentResolver
+        val uri = cr.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, werte)
+        if (uri != null) {
+            cr.openOutputStream(uri)?.use { aus -> datei.inputStream().use { it.copyTo(aus) } }
+            werte.clear()
+            werte.put(MediaStore.Video.Media.IS_PENDING, 0)
+            cr.update(uri, werte, null, null)
+        }
+        datei.delete()
+        uri
+    } catch (e: Exception) {
+        DevLog.log("E764", "Ausschnitt nicht speicherbar", e)
+        null
+    }
+
+    fun teilen(ctx: Context, uri: Uri, titel: String) {
+        val i = Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, uri)
+            .putExtra(Intent.EXTRA_TEXT, titel).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        ctx.startActivity(Intent.createChooser(i, "Ausschnitt teilen").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
+/** Fortschritt in der Statusleiste („✂ Wird geschnitten … 45 %“) */
+private object SchnittMeldung {
+    private const val KANAL = "schnitt"
+    private const val NR = 4711
+
+    private fun nm(ctx: Context) = androidx.core.app.NotificationManagerCompat.from(ctx)
+
+    fun zeigen(ctx: Context, prozent: Int) {
+        try {
+            nm(ctx).createNotificationChannel(
+                androidx.core.app.NotificationChannelCompat.Builder(KANAL, androidx.core.app.NotificationManagerCompat.IMPORTANCE_LOW)
+                    .setName("Video schneiden").build()
+            )
+            nm(ctx).notify(
+                NR, androidx.core.app.NotificationCompat.Builder(ctx, KANAL)
+                    .setSmallIcon(R.drawable.ic_tile)
+                    .setContentTitle("✂ Wird geschnitten … $prozent %")
+                    .setProgress(100, prozent, prozent == 0)
+                    .setOngoing(true).setSilent(true)
+                    .build()
+            )
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun fertig(ctx: Context, uri: Uri?) {
+        try {
+            if (uri == null) {
+                weg(ctx)
+                return
+            }
+            val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val pi = android.app.PendingIntent.getActivity(ctx, NR, i, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+            nm(ctx).notify(
+                NR, androidx.core.app.NotificationCompat.Builder(ctx, KANAL)
+                    .setSmallIcon(R.drawable.ic_tile)
+                    .setContentTitle("✅ Ausschnitt fertig")
+                    .setContentText("Liegt unter Filme/AI Snip – antippen zum Ansehen")
+                    .setContentIntent(pi).setAutoCancel(true)
+                    .build()
+            )
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun weg(ctx: Context) = nm(ctx).cancel(NR)
+}
+
+// =====================================================================
+// Oberfläche (im Video-Overlay unter dem laufenden Video)
+// =====================================================================
+@Composable
+fun SchnittBereich() {
+    val ctx = LocalContext.current
+    val dauer = Sprecher.dauerMs
+    val titel = Sprecher.titel.ifBlank { Video.titel }
+    val url = Sprecher.videoSeite.ifBlank { VideoOverlay.seite }
+    var karte by remember { mutableStateOf(false) }
+    // ▶ Vorschau in Schleife
+    LaunchedEffect(Schnitt.schleife) {
+        if (!Schnitt.schleife) return@LaunchedEffect
+        Sprecher.suche(Schnitt.start)
+        if (!Sprecher.spricht) Sprecher.weiter(ctx)
+        while (Schnitt.schleife) {
+            val p = Sprecher.posMs
+            if (p >= Schnitt.ende || p < Schnitt.start - 1_500) Sprecher.suche(Schnitt.start)
+            delay(200)
+        }
+    }
+    DisposableEffect(Unit) { onDispose { Schnitt.schleife = false } }
+    if (karte) {
+        val link = if (istYoutube(url)) kurzLink(url, Schnitt.start / 1000) else url
+        KartenDialog(titel, Sprecher.ytDaten?.optString("kanal").orEmpty().ifBlank { "Video" }, link, Video.bild,
+            "✂ Ausschnitt " + dauerText(Schnitt.start / 1000) + "–" + dauerText(Schnitt.ende / 1000)) { karte = false }
+    }
+    val weiss = Color.White
+    val leise = Color.White.copy(alpha = 0.6f)
+    val akzent = MaterialTheme.colorScheme.primary
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("✂ Ausschnitt", color = weiss, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text("✕", color = weiss, fontSize = 20.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable { Schnitt.schliessen() }.padding(8.dp))
+        }
+        if (dauer <= 0) {
+            Text("Das Video lädt noch …", color = leise)
+            return@Column
+        }
+        Filmstreifen(dauer)
+        val laenge = Schnitt.ende - Schnitt.start
+        Text(
+            dauerText(Schnitt.start / 1000) + " – " + dauerText(Schnitt.ende / 1000) + " · Länge " + dauerText(laenge / 1000) +
+                " · ≈ " + "%.0f".format(Schnitt.groesseMb()) + " MB",
+            color = weiss, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold
+        )
+        if (Schnitt.groesseMb() > 64) Text("⚠ Ziemlich groß für Messenger – Bereich kürzen oder 480p wählen", color = Color(0xFFFFD54F), style = MaterialTheme.typography.labelSmall)
+        // Genau einstellen
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SchnittKnopf("⇤ Start = jetzt") { Schnitt.start = Sprecher.posMs.coerceIn(0, Schnitt.ende - 1_000) }
+            SchnittKnopf("Ende = jetzt ⇥") { Schnitt.ende = Sprecher.posMs.coerceIn(Schnitt.start + 1_000, dauer) }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Start", color = leise, style = MaterialTheme.typography.labelMedium)
+            SchnittKnopf("−1 s") { Schnitt.start = (Schnitt.start - 1_000).coerceAtLeast(0) }
+            SchnittKnopf("+1 s") { Schnitt.start = (Schnitt.start + 1_000).coerceAtMost(Schnitt.ende - 1_000) }
+            Spacer(Modifier.width(10.dp))
+            Text("Ende", color = leise, style = MaterialTheme.typography.labelMedium)
+            SchnittKnopf("−1 s") { Schnitt.ende = (Schnitt.ende - 1_000).coerceAtLeast(Schnitt.start + 1_000) }
+            SchnittKnopf("+1 s") { Schnitt.ende = (Schnitt.ende + 1_000).coerceAtMost(dauer) }
+        }
+        SchnittKnopf(if (Schnitt.schleife) "⏸ Vorschau anhalten" else "▶ Vorschau in Schleife", an = Schnitt.schleife) { Schnitt.schleife = !Schnitt.schleife }
+        // Qualität & Ton
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Qualität", color = leise, style = MaterialTheme.typography.labelMedium)
+            listOf(480, 720).forEach { h -> SchnittKnopf("${h}p", an = Schnitt.hoehe == h) { Schnitt.hoehe = h } }
+            Spacer(Modifier.width(10.dp))
+            Text("Ton", color = leise, style = MaterialTheme.typography.labelMedium)
+            Switch(checked = Schnitt.ton, onCheckedChange = { Schnitt.ton = it })
+        }
+        // Ausgabe
+        if (Schnitt.laeuft) {
+            LinearProgressIndicator(progress = { Schnitt.fortschritt }, modifier = Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("✂ Wird geschnitten … ${(Schnitt.fortschritt * 100).roundToInt()} %", color = weiss, modifier = Modifier.weight(1f))
+                SchnittKnopf("Abbrechen") { Schnitt.abbrechen(ctx) }
+            }
+            Text("Läuft weiter, auch wenn du die App verlässt.", color = leise, style = MaterialTheme.typography.labelSmall)
+        } else {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SchnittKnopf("🎬 Als Video teilen", gross = true) {
+                    Schnitt.schleife = false
+                    Schnitt.exportieren(ctx, titel)
+                }
+                if (istYoutube(url)) SchnittKnopf("🔗 Link ab Start") {
+                    teilen(ctx, titel + " (ab " + dauerText(Schnitt.start / 1000) + ")\n" + kurzLink(url, Schnitt.start / 1000))
+                }
+                SchnittKnopf("🖼 Als Karte") { karte = true }
+            }
+        }
+        Schnitt.meldung?.let { Text(it, color = if (it.startsWith("⚠")) Color(0xFFFF8A80) else weiss, style = MaterialTheme.typography.bodySmall) }
+        Text(
+            "Ausschnitte fremder Videos sind für den privaten Gebrauch gedacht – beim Weiterverbreiten gilt das Urheberrecht des Kanals. " +
+                "Ein normaler Link kann nur den Start festlegen, kein Ende.",
+            color = Color.White.copy(alpha = 0.4f), style = MaterialTheme.typography.labelSmall
+        )
+    }
+}
+
+@Composable
+private fun SchnittKnopf(text: String, an: Boolean = false, gross: Boolean = false, tun: () -> Unit) {
+    val akzent = MaterialTheme.colorScheme.primary
+    Text(
+        text, color = if (an || gross) MaterialTheme.colorScheme.onPrimary else Color.White,
+        style = if (gross) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+        modifier = Modifier.clip(RoundedCornerShape(50))
+            .background(if (an || gross) akzent else Color.White.copy(alpha = 0.12f))
+            .clickable { tun() }.padding(horizontal = 12.dp, vertical = if (gross) 9.dp else 6.dp)
+    )
+}
+
+/**
+ * 🎞 Filmstreifen aus Vorschaubildern mit farbigem Rahmen: Griffe links/rechts ziehen = Start/Ende,
+ * Rahmen in der Mitte ziehen = ganzen Bereich verschieben. Lupe −/+ für lange Videos.
+ */
+@Composable
+private fun Filmstreifen(dauer: Long) {
+    val dichte = LocalDensity.current
+    val akzent = MaterialTheme.colorScheme.primary
+    var breite by remember { mutableIntStateOf(1) }
+    // Sichtbarer Zeitraum (Lupe)
+    var fenster by remember { mutableLongStateOf(if (dauer > 15 * 60_000L) 10 * 60_000L else dauer) }
+    val mitte = (Schnitt.start + Schnitt.ende) / 2
+    val fa = (mitte - fenster / 2).coerceIn(0, (dauer - fenster).coerceAtLeast(0))
+    val fb = (fa + fenster).coerceAtMost(dauer)
+    var zieht by remember { mutableStateOf("") }
+    var ziehMs by remember { mutableLongStateOf(0L) }
+    val griff = with(dichte) { 26.dp.toPx() }
+    fun xVon(t: Long) = ((t - fa).toFloat() / (fb - fa).coerceAtLeast(1) * breite)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(dauerText(fa / 1000), color = Color.White.copy(alpha = 0.5f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+            if (dauer > 60_000) {
+                SchnittKnopf("🔍 −") { fenster = (fenster * 2).coerceAtMost(dauer) }
+                Spacer(Modifier.width(6.dp))
+                SchnittKnopf("🔍 +") { fenster = (fenster / 2).coerceAtLeast(maxOf(30_000L, (Schnitt.ende - Schnitt.start) + 10_000L)).coerceAtMost(dauer) }
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(dauerText(fb / 1000), color = Color.White.copy(alpha = 0.5f), style = MaterialTheme.typography.labelSmall)
+        }
+        Box(Modifier.fillMaxWidth().height(64.dp)) {
+            // Vorschau-Blase beim Ziehen
+            if (zieht.isNotBlank()) {
+                val blase = with(dichte) { 168.dp.toPx() }
+                val x = (xVon(ziehMs) - blase / 2).coerceIn(0f, (breite - blase).coerceAtLeast(0f))
+                Box(
+                    Modifier.align(Alignment.TopStart).wrapContentHeight(Alignment.Bottom, unbounded = true).wrapContentWidth(Alignment.Start, unbounded = true)
+                        .offset { IntOffset(x.roundToInt(), -with(dichte) { 6.dp.roundToPx() } - with(dichte) { 120.dp.roundToPx() }) }
+                ) { VorschauBlase(ziehMs, false, 160.dp) }
+            }
+            Canvas(
+                Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))
+                    .onSizeChanged { breite = it.width.coerceAtLeast(1) }
+                    .pointerInput(fa, fb) {
+                        detectDragGestures(
+                            onDragStart = { o ->
+                                val xs = xVon(Schnitt.start)
+                                val xe = xVon(Schnitt.ende)
+                                zieht = when {
+                                    kotlin.math.abs(o.x - xs) <= griff -> "start"
+                                    kotlin.math.abs(o.x - xe) <= griff -> "ende"
+                                    o.x in xs..xe -> "mitte"
+                                    else -> ""
+                                }
+                                ziehMs = if (zieht == "ende") Schnitt.ende else Schnitt.start
+                                Schnitt.schleife = false
+                            },
+                            onDragEnd = {
+                                if (zieht.isNotBlank()) Sprecher.suche(if (zieht == "ende") (Schnitt.ende - 2_000).coerceAtLeast(Schnitt.start) else Schnitt.start)
+                                zieht = ""
+                            },
+                            onDragCancel = { zieht = "" }
+                        ) { c, d ->
+                            if (zieht.isBlank()) return@detectDragGestures
+                            c.consume()
+                            val dms = (d.x / breite * (fb - fa)).toLong()
+                            when (zieht) {
+                                "start" -> {
+                                    Schnitt.start = (Schnitt.start + dms).coerceIn(0, Schnitt.ende - 1_000)
+                                    ziehMs = Schnitt.start
+                                }
+                                "ende" -> {
+                                    Schnitt.ende = (Schnitt.ende + dms).coerceIn(Schnitt.start + 1_000, dauer)
+                                    ziehMs = Schnitt.ende
+                                }
+                                "mitte" -> {
+                                    val l = Schnitt.ende - Schnitt.start
+                                    val s = (Schnitt.start + dms).coerceIn(0, dauer - l)
+                                    Schnitt.start = s
+                                    Schnitt.ende = s + l
+                                    ziehMs = s
+                                }
+                            }
+                        }
+                    }
+            ) {
+                val w = size.width
+                val h = size.height
+                // Filmbilder
+                val n = 8
+                val kachel = w / n
+                for (i in 0 until n) {
+                    val t = fa + ((i + 0.5f) / n * (fb - fa)).toLong()
+                    val a = VorschauBilder.ausschnitt(t)
+                    if (a != null) drawImage(
+                        a.first, srcOffset = a.second, srcSize = a.third,
+                        dstOffset = IntOffset((i * kachel).roundToInt(), 0), dstSize = IntSize(kachel.roundToInt() + 1, h.roundToInt())
+                    ) else drawRect(Color(0xFF2A2633), topLeft = Offset(i * kachel, 0f), size = Size(kachel - 1f, h))
+                }
+                val xs = xVon(Schnitt.start).coerceIn(0f, w)
+                val xe = xVon(Schnitt.ende).coerceIn(0f, w)
+                // Außerhalb abdunkeln
+                drawRect(Color.Black.copy(alpha = 0.6f), size = Size(xs, h))
+                drawRect(Color.Black.copy(alpha = 0.6f), topLeft = Offset(xe, 0f), size = Size(w - xe, h))
+                // Rahmen
+                drawRoundRect(akzent, topLeft = Offset(xs, 0f), size = Size((xe - xs).coerceAtLeast(2f), h), cornerRadius = CornerRadius(8f, 8f), style = Stroke(width = 3.dp.toPx()))
+                // Griffe
+                val gb = 12.dp.toPx()
+                drawRoundRect(akzent, topLeft = Offset(xs - gb / 2, 0f), size = Size(gb, h), cornerRadius = CornerRadius(6f, 6f))
+                drawRoundRect(akzent, topLeft = Offset(xe - gb / 2, 0f), size = Size(gb, h), cornerRadius = CornerRadius(6f, 6f))
+                listOf(xs, xe).forEach { x ->
+                    drawLine(Color.White, Offset(x - 2f, h * 0.35f), Offset(x - 2f, h * 0.65f), 2f)
+                    drawLine(Color.White, Offset(x + 2f, h * 0.35f), Offset(x + 2f, h * 0.65f), 2f)
+                }
+                // Abspielstelle
+                val xp = xVon(Sprecher.posMs)
+                if (xp in 0f..w) drawLine(Color.White, Offset(xp, 0f), Offset(xp, h), 2.dp.toPx())
+            }
         }
     }
 }
@@ -39393,7 +40212,8 @@ object VideoDatum {
         if (laeuft || !VideoModul.da(ctx)) return
         laeuft = true
         try {
-            for (e in l.filter { von(it) <= 0 && istYoutube(it.url) }.take(40)) {
+            for (e in l.filter { von(it) <= 0 && istYoutube(it.url) }.take(15)) {
+                if (!YtBremse.warten()) break
                 try {
                     val j = VideoModul.streams(ctx, e.url)
                     merken(ctx, e.url, j.optLong("datum"))
@@ -39401,7 +40221,6 @@ object VideoDatum {
                 } catch (_: Exception) {
                     break
                 }
-                delay(300)
             }
         } finally {
             laeuft = false
@@ -39508,7 +40327,7 @@ object TeilenWahl {
     }
 }
 
-private fun kurzLink(url: String, sek: Long = 0): String {
+fun kurzLink(url: String, sek: Long = 0): String {
     val id = SponsorBlock.id(url) ?: return url
     return "https://youtu.be/$id" + if (sek > 0) "?t=$sek" else ""
 }
@@ -39567,6 +40386,17 @@ fun TeilenAuswahl() {
                 teilen(ctx, t.titel + " (ab " + dauerText(sek) + ")\n" + kurzLink(t.url, sek))
                 zu()
             }
+            if (!t.live && (yt || Sprecher.videoSeite == t.url)) Zeile("✂", "Ausschnitt schneiden", "Bereich wählen – als Video, Link oder Karte") {
+                zu()
+                if (Sprecher.videoSeite == t.url && Sprecher.dauerMs > 0) {
+                    VideoOverlay.zeigen()
+                    Schnitt.oeffnen()
+                } else {
+                    // Erst abspielen – dann öffnet sich der Schnitt von selbst
+                    Schnitt.warten = t.url
+                    VideoOverlay.oeffnen(ctx, t)
+                }
+            }
             Zeile("🖼", "Als Karte teilen", "Bild mit Vorschau, Titel und Kanal") {
                 karte = "▶ " + listOf(t.kanal, dauerText(VideoDauer.von(t.url, t.dauer))).filter { it.isNotBlank() }.joinToString(" · ") +
                     (kurz?.let { "\n\n$it" } ?: "")
@@ -39579,7 +40409,9 @@ fun TeilenAuswahl() {
                         val a = VideoText.artikel(ctx, t.url)
                         Ai.kommentarAuswertung(t.titel, "Worum geht es in diesem Video? Genau 3 knappe Stichpunkte, ohne Überschrift, ohne Zeitmarken.", emptyList(), a.text).text.trim()
                     } catch (e: Exception) {
-                        "⚠ " + fehlerText(e)
+                        if (e is AiFehler && e.code == "E752") "⚠ YouTube sperrt gerade wegen zu vieler Abrufe. Bitte in etwa 30–60 Minuten nochmal – " +
+                            "Link und Karte gehen trotzdem."
+                        else "⚠ " + fehlerText(e)
                     }
                     laeuft = false
                 }
@@ -39916,6 +40748,128 @@ fun Zeitleiste(modifier: Modifier, vollbild: Boolean, ziehen: (Long?, Boolean) -
 fun SprungVorschau(ms: Long?, modifier: Modifier) {
     if (ms == null || !VorschauBilder.hat()) return
     Box(modifier) { VorschauBlase(ms, false, 120.dp) }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/WaAuto.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/WaAuto.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+/**
+ * 📥 Automatischer Download in WhatsApp: Ist er für Fotos aus, lädt WhatsApp Bilder erst beim Öffnen –
+ * dann fehlen sie in AI Snip. AI Snip kann WhatsApps Einstellung nicht lesen, erkennt es aber:
+ * Bleiben Fotos länger als 10 Minuten ohne Datei (3-mal in 24 h) → wohl aus. Kommt ein Foto sofort an → läuft.
+ */
+object WaAuto {
+    const val SCHRITTE = "WhatsApp: ⋮ (oben rechts) → Einstellungen → Speicher und Daten → Automatischer Download → " +
+        "bei „Bei Nutzung mobiler Daten“ und „Bei WLAN-Verbindung“ jeweils Fotos ✓ (Audio ✓, Videos am besten nur WLAN)"
+
+    /** Vom Zuordnen gemeldet: [fehlend] Fotos ohne Datei (10 Min.–24 Std. alt), [frischOk] = ein Foto kam sofort an */
+    fun melden(ctx: Context, fehlend: Int, frischOk: Boolean) {
+        if (frischOk) {
+            if (Einst.waAuto != "ok") {
+                val warLotse = Einst.waAutoLotse
+                Einst.waAuto = "ok"
+                Einst.waAutoLotse = false
+                if (warLotse) android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    Toast.makeText(ctx.applicationContext, "✅ Läuft – WhatsApp-Bilder kommen jetzt automatisch", Toast.LENGTH_LONG).show()
+                }
+            }
+        } else if (fehlend >= 3 && Einst.waAuto != "aus") {
+            Einst.waAuto = "aus"
+        }
+    }
+
+    /** Hinweis oben im Chats-Reiter? */
+    fun hinweis(): Boolean = WaOrdner.frei() && Einst.waAuto == "aus" && Einst.waAutoWille != "nie" &&
+        System.currentTimeMillis() > (Einst.waAutoSpaeter.toLongOrNull() ?: 0L)
+
+    /** 🧭 Lotse: WhatsApp öffnen, Schritte als Benachrichtigung */
+    fun lotse(ctx: Context) {
+        Einst.waAutoLotse = true
+        Lotse.tipp(ctx, SCHRITTE)
+        val i = ctx.packageManager.getLaunchIntentForPackage("com.whatsapp")
+            ?: ctx.packageManager.getLaunchIntentForPackage("com.whatsapp.w4b")
+        if (i != null) ctx.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        else Toast.makeText(ctx, "WhatsApp nicht gefunden", Toast.LENGTH_SHORT).show()
+    }
+
+    fun spaeter() {
+        Einst.waAutoSpaeter = (System.currentTimeMillis() + 7 * 86_400_000L).toString()
+    }
+
+    fun status(): String = when {
+        Einst.waAutoWille == "nie" -> "🚫 Du möchtest keine automatischen Downloads"
+        Einst.waAuto == "ok" -> "✅ Läuft – Bilder kommen automatisch"
+        Einst.waAuto == "aus" -> "⚠ Scheint aus – Fotos fehlen, bis du sie in WhatsApp öffnest"
+        else -> "Noch nicht erkannt"
+    }
+}
+
+/** Hinweis-Karte oben im Chats-Reiter */
+@Composable
+fun WaAutoKarte() {
+    val ctx = LocalContext.current
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("📥 Bilder fehlen?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(
+                "WhatsApp lädt Fotos gerade nicht automatisch herunter – darum erscheinen sie hier erst, wenn du sie in WhatsApp öffnest. " +
+                    "Mit dem automatischen Download kommen sie sofort. (AI Snip speichert sie verkleinert und löscht sie nach ${Einst.chatBildTage} Tagen.)",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FilledTonalButton(onClick = { WaAuto.lotse(ctx) }) { Text("🧭 Mit Lotse einrichten") }
+                TextButton(onClick = { WaAuto.spaeter() }) { Text("Später") }
+            }
+            TextButton(onClick = { Einst.waAutoWille = "nie" }) { Text("Nein, will ich nicht") }
+        }
+    }
+}
+
+/** Zeile in Optionen und Assistent */
+@Composable
+fun WaAutoZeile() {
+    val ctx = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("📥 Automatischer Download in WhatsApp", style = MaterialTheme.typography.labelLarge)
+        Text(WaAuto.status(), style = MaterialTheme.typography.bodySmall)
+        Text(
+            "Ist er für Fotos an, erscheinen Bilder sofort hier. Ist er aus, erst nachdem du sie in WhatsApp geöffnet hast.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (Einst.waAuto != "ok") FilledTonalButton(onClick = {
+                Einst.waAutoWille = ""
+                WaAuto.lotse(ctx)
+            }) { Text("🧭 Einrichten mit Lotse") }
+            if (Einst.waAutoWille != "nie") TextButton(onClick = { Einst.waAutoWille = "nie" }) { Text("🚫 Ich möchte keine") }
+            else TextButton(onClick = { Einst.waAutoWille = "" }) { Text("Hinweis wieder zeigen") }
+        }
+    }
 }
 AISNIP_EOF
 
