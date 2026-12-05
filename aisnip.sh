@@ -28,6 +28,7 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 ## Neu in AI Snip 3.45 – Videos laufen weiter
 
 - 🐞 **„Das Video lässt sich hier nicht abspielen (ERROR_CODE_IO_BAD_HTTP_STATUS)“:** YouTube-Adressen laufen nach einiger Zeit ab, oder das Netz wechselt (WLAN ↔ Mobil). AI Snip holt jetzt automatisch eine frische Adresse und spielt an derselben Stelle weiter – ohne Fehlermeldung.
+- 🐞 **Bildschirm ging aus:** Beim Wechsel ins Vollbild (oder vom Mini-Player zurück ins große Bild) schaltete sich die „Bildschirm bleibt an“-Sperre versehentlich ab. Jetzt bleibt er an, solange ein Video mit Bild läuft.
 
 ## Neu in AI Snip 3.44 – Playlists: großer ▶ & Aufräumen
 
@@ -39832,11 +39833,24 @@ object VideoOverlay {
 /** 🔆 Bildschirm anlassen, solange [an] (Video mit Bild läuft) */
 @Composable
 fun BildschirmAn(an: Boolean) {
+    // Mehrere Stellen (Overlay, Mini-Player) wollen den Bildschirm an halten – erst aus, wenn keine mehr
     val view = LocalView.current
     DisposableEffect(an) {
-        view.keepScreenOn = an
-        onDispose { view.keepScreenOn = false }
+        if (an) {
+            WachHalter.anzahl++
+            view.keepScreenOn = true
+        }
+        onDispose {
+            if (an) {
+                WachHalter.anzahl = (WachHalter.anzahl - 1).coerceAtLeast(0)
+                if (WachHalter.anzahl == 0) view.keepScreenOn = false
+            }
+        }
     }
+}
+
+private object WachHalter {
+    var anzahl = 0
 }
 
 /** Läuft gerade ein Video mit Bild? */
