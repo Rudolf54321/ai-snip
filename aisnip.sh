@@ -32,6 +32,9 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - 🔴 **Live-Chat** bei Livestreams (und als Aufzeichnung): mitlesen ohne Konto, Spam gefiltert, Fragen markiert – KI „Was ist gerade los?“, Übersetzen, Antwortvorschläge.
 - 🖼 **Vorschaubild beim Spulen:** Ziehst du den Pin durch das Video, zeigt eine Blase ein kleines Bild der Stelle mit Zeit und Kapitel. Finger nach oben wegziehen = Feinsuche. Auch beim Doppeltippen ±10 s kurz zu sehen.
 - ➖ **Schmalere Zeitleiste ganz unten** – verdeckt kaum noch etwas vom Video, bleibt aber mit dem Finger gut greifbar. Kapitel als Lücken, SponsorBlock-Abschnitte grün.
+- ⇅ **Playlists sortieren:** älteste zuerst (richtige Reihenfolge), neueste zuerst, nach Kanal, kürzeste zuerst – mit „↶ Rückgängig“. Jedes Video zeigt jetzt sein Alter („vor 6 Std.“), die Dauer steht als „≈ 3 Std. 47 Min.“ in einer Kopfzeile. Auf Wunsch werden neue Videos automatisch zeitlich einsortiert.
+- ⇕ **Ziehen mit Mitscrollen:** Am oberen oder unteren Rand scrollt die Liste mit – auch lange Playlists lassen sich ganz umsortieren. Neu im ⋮-Menü: „⬇ Ganz nach unten“.
+- 📤 **Teilen neu:** schönes Teilen-Symbol mit Auswahl – Link, ab der aktuellen Stelle, als Karte, mit KI-Kurzfassung oder Link kopieren.
 - 🎨 **Kanalfarben:** jeder Kanal mit eigener Farbe in allen Video-Karten – selbst wählbar unter Abos → ⋮.
 - 🧩 Braucht **Video-Modul 1.4** (Einstellungen → 🔄 Updates).
 
@@ -8344,6 +8347,8 @@ object Einst {
     var videoKachel by StrP("video_kachel", "liste")
     /** Gesehene Videos automatisch aus der 📺 Wiedergabe entfernen */
     var videoGesehenWeg by BoolP("video_gesehen_weg", false)
+    /** 📺＋ setzt neue Videos an die zeitlich passende Stelle statt ans Ende */
+    var videoEinsortieren by BoolP("video_einsortieren", false)
     /** ⏱ Vor dem nächsten Playlist-Video „Als Nächstes … in 5 s“ zeigen */
     var videoCountdown by BoolP("video_countdown", true)
     var videoCountdownSek by IntP("video_countdown_sek", 5)
@@ -12683,6 +12688,8 @@ class MainActivity : FragmentActivity() {
                         AppRoot(schnell, { schnell = false }, startTab) { startTab = null }
                     }
                     VideoOverlayAnsicht()
+                    // 📤 Teilen-Auswahl für Videos (aus Overlay, Feed, Playlists)
+                    TeilenAuswahl()
                     if (!entsperrt) {
                         SperrScreen(onZurueck = { moveTaskToBack(true) }) { entsperren() }
                     }
@@ -25385,6 +25392,7 @@ fun VideoPlayerKarte() {
         )
         Schalter("📺 Playlist: automatisch das nächste Video", Einst.videoAutoWeiter) { Einst.videoAutoWeiter = it }
         Schalter("✓ Gesehene automatisch aus der Wiedergabe entfernen", Einst.videoGesehenWeg) { Einst.videoGesehenWeg = it }
+        Schalter("📅 Neue Videos automatisch zeitlich einsortieren (statt ans Ende)", Einst.videoEinsortieren) { Einst.videoEinsortieren = it }
         if (Einst.videoAutoWeiter) {
             Schalter("⏱ Countdown vorher („Als Nächstes … in 5 s“)", Einst.videoCountdown) { Einst.videoCountdown = it }
             if (Einst.videoCountdown) {
@@ -26095,6 +26103,8 @@ val HILFE = listOf(
         "✓ Gesehen ist ein Video erst, wenn du es bis zum Ende (ab 90 % oder bis zum Abspann) geschaut hast. Über ⋮ kannst du es auch von Hand markieren.",
         "☰ Reihenfolge: In der Wiedergabe und in Playlists am Griff ☰ ziehen – die anderen Videos machen Platz.",
         "☰ / ▭ oben im Feed: Liste (Bild links) oder groß (Bild in voller Breite).",
+        "⇅ Sortieren (Wiedergabe und Playlists): Älteste zuerst (richtige Reihenfolge zum Nachschauen), Neueste zuerst, nach Kanal oder kürzeste zuerst – 5 Sekunden lang „↶ Rückgängig“. Beim Ziehen am ☰ scrollt die Liste am Rand mit. Unter 🎬 Video-Player: „Neue Videos automatisch zeitlich einsortieren“.",
+        "📤 Teilen (im Video oder ⋮ an jedem Video): Link teilen · Ab hier teilen (startet an der aktuellen Stelle) · Als Karte · Mit KI-Kurzfassung (3 Stichpunkte) · Link kopieren.",
         "🎞 Playlists: „🕒 Später ansehen“ und eigene Listen. ▶ spielt sie der Reihe nach in der 📺 Wiedergabe ab. 🕒 an jedem Video merkt es für später.",
         "▶ Video-Overlay: Videos öffnen über der aktuellen Seite – Hintergrund weichgezeichnet, Video ganz oben, darunter 📺 Playlist (aufklappbar, zu: „Als Nächstes“ mit ⏭) und die Vorschläge (5 auf einen Blick, ganz unten „⟳ Weitere Videos laden“). Nach unten wischen = Mini-Player, drehen = ganzer Bildschirm. Der Bildschirm bleibt an, solange ein Video mit Bild läuft.",
         "♾ Videos endlos: Im Overlay und nach „▾ Mehr anzeigen“ in der Karte lädt AI Snip am Ende von selbst weitere Videos – solange sie zum Thema passen (im WLAN mehr auf einmal). „Ähnliche Videos“ wachsen mit den Ähnlichen der gezeigten Videos weiter.",
@@ -27432,7 +27442,7 @@ fun GemerktScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text("▶ Playlist abspielen") }
                         }
-                        VideoListeListe(dunkel = false, oeffneVideo = zeigeArtikel)
+                        VideoListeListe(dunkel = false, oeffneVideo = zeigeArtikel, rollen = listState)
                     }
                 }
             } else if (reiter == "hoer") {
@@ -33937,6 +33947,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -33948,6 +33960,7 @@ import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import androidx.compose.foundation.gestures.scrollBy
 
 // =====================================================================
 // ▶ Fortschritt („wie weit geschaut?“), ✓ gesehen, Video-Längen
@@ -34129,6 +34142,8 @@ fun <T> ZiehListe(
     schluessel: (T) -> String,
     verschieben: (Int, Int) -> Unit,
     abstand: Dp = 6.dp,
+    /** Liste, die beim Ziehen an den Rand mitscrollen soll */
+    rollen: androidx.compose.foundation.gestures.ScrollableState? = null,
     zeile: @Composable (item: T, index: Int, griff: Modifier, gezogen: Boolean) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -34137,8 +34152,63 @@ fun <T> ZiehListe(
     var versatz by remember { mutableFloatStateOf(0f) }
     val hoehen = remember { mutableStateMapOf<String, Int>() }
     val gleiten = remember { mutableMapOf<String, Animatable<Float, AnimationVector1D>>() }
-    val abstandPx = with(LocalDensity.current) { abstand.toPx() }
-    val schatten = with(LocalDensity.current) { 10.dp.toPx() }
+    val dichte = LocalDensity.current
+    val abstandPx = with(dichte) { abstand.toPx() }
+    val schatten = with(dichte) { 10.dp.toPx() }
+    val fensterY = remember { mutableStateMapOf<String, Float>() }
+    val bildHoehe = with(dichte) { androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp.toPx() }
+    val randOben = with(dichte) { 130.dp.toPx() }
+    val randUnten = with(dichte) { 170.dp.toPx() }
+
+    /** Über die Nachbarn gezogen? Dann Platz tauschen (die anderen gleiten animiert) */
+    fun tauschen(k: String) {
+        val l = aktuell
+        val pos = l.indexOfFirst { schluessel(it) == k }
+        if (pos < 0) return
+        val h = (hoehen[k] ?: 1) + abstandPx
+        if (versatz > h * 0.55f && pos < l.lastIndex) {
+            val nachbar = schluessel(l[pos + 1])
+            verschieben(pos, pos + 1)
+            versatz -= h
+            scope.launch {
+                gleiten[nachbar]?.let {
+                    it.snapTo(h)
+                    it.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                }
+            }
+        } else if (versatz < -h * 0.55f && pos > 0) {
+            val nachbar = schluessel(l[pos - 1])
+            verschieben(pos, pos - 1)
+            versatz += h
+            scope.launch {
+                gleiten[nachbar]?.let {
+                    it.snapTo(-h)
+                    it.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                }
+            }
+        }
+    }
+
+    // ⇕ Am oberen/unteren Rand: Liste scrollt mit – je näher am Rand, desto schneller
+    androidx.compose.runtime.LaunchedEffect(zieht) {
+        val k = zieht ?: return@LaunchedEffect
+        val r = rollen ?: return@LaunchedEffect
+        while (zieht == k) {
+            val y = (fensterY[k] ?: 0f) + versatz
+            val unten = y + (hoehen[k] ?: 0)
+            val tempo = when {
+                y < randOben -> -((randOben - y) / randOben).coerceIn(0.15f, 1f) * 28f
+                unten > bildHoehe - randUnten -> ((unten - (bildHoehe - randUnten)) / randUnten).coerceIn(0.15f, 1f) * 28f
+                else -> 0f
+            }
+            if (tempo != 0f) {
+                val geschafft = r.scrollBy(tempo)
+                versatz += geschafft
+                tauschen(k)
+            }
+            kotlinx.coroutines.delay(16)
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(abstand)) {
         liste.forEachIndexed { i, e ->
             val k = schluessel(e)
@@ -34168,37 +34238,14 @@ fun <T> ZiehListe(
                     ) { c, d ->
                         c.consume()
                         versatz += d
-                        val l = aktuell
-                        val pos = l.indexOfFirst { schluessel(it) == k }
-                        if (pos < 0) return@detectVerticalDragGestures
-                        val h = (hoehen[k] ?: 1) + abstandPx
-                        if (versatz > h * 0.55f && pos < l.lastIndex) {
-                            val nachbar = schluessel(l[pos + 1])
-                            verschieben(pos, pos + 1)
-                            versatz -= h
-                            scope.launch {
-                                gleiten[nachbar]?.let {
-                                    it.snapTo(h)
-                                    it.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
-                                }
-                            }
-                        } else if (versatz < -h * 0.55f && pos > 0) {
-                            val nachbar = schluessel(l[pos - 1])
-                            verschieben(pos, pos - 1)
-                            versatz += h
-                            scope.launch {
-                                gleiten[nachbar]?.let {
-                                    it.snapTo(-h)
-                                    it.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
-                                }
-                            }
-                        }
+                        tauschen(k)
                     }
                 }
                 Box(
                     Modifier
                         .zIndex(if (gezogen) 1f else 0f)
                         .onSizeChanged { hoehen[k] = it.height }
+                        .onGloballyPositioned { fensterY[k] = it.positionInWindow().y }
                         .graphicsLayer {
                             translationY = if (gezogen) versatz else g.value
                             val s = if (gezogen) 1.03f else 1f
@@ -34252,7 +34299,7 @@ fun VideoKachel(t0: VideoTreffer, kanalId: String? = null, ausblenden: (() -> Un
                         VideosWahl.kanal = kanalId to t.kanal
                     })
                     if (ausblenden != null) DropdownMenuItem(text = { Text("🙈 Ausblenden") }, onClick = { menue = false; ausblenden() })
-                    DropdownMenuItem(text = { Text("↗ Teilen") }, onClick = { menue = false; teilen(ctx, t.titel + "\n" + t.url) })
+                    DropdownMenuItem(text = { Text("📤 Teilen …") }, onClick = { menue = false; TeilenWahl.oeffnen(t) })
                 }
             }
         }
@@ -35448,7 +35495,7 @@ import org.json.JSONObject
 import androidx.compose.foundation.layout.Spacer
 
 /** Ein Video in der 📺 Playlist ([dauer] in Sekunden) */
-data class VideoEintrag(val url: String, val titel: String, val kanal: String, val bild: String, val dauer: Long)
+data class VideoEintrag(val url: String, val titel: String, val kanal: String, val bild: String, val dauer: Long, val datum: Long = 0L)
 
 /** „10:20“ bzw. „1:02:03“ */
 fun dauerText(sek: Long): String {
@@ -35547,7 +35594,7 @@ object VideoListe {
         liste = try {
             val a = JSONArray(sp(ctx).getString("liste", "[]"))
             (0 until a.length()).map { a.getJSONObject(it) }.map {
-                VideoEintrag(it.optString("url"), it.optString("titel"), it.optString("kanal"), it.optString("bild"), it.optLong("dauer"))
+                VideoEintrag(it.optString("url"), it.optString("titel"), it.optString("kanal"), it.optString("bild"), it.optLong("dauer"), it.optLong("datum"))
             }
         } catch (_: Exception) {
             emptyList()
@@ -35557,7 +35604,7 @@ object VideoListe {
     private fun speichern(neu: List<VideoEintrag>) {
         liste = neu
         val a = JSONArray()
-        neu.forEach { a.put(JSONObject().put("url", it.url).put("titel", it.titel).put("kanal", it.kanal).put("bild", it.bild).put("dauer", it.dauer)) }
+        neu.forEach { a.put(JSONObject().put("url", it.url).put("titel", it.titel).put("kanal", it.kanal).put("bild", it.bild).put("dauer", it.dauer).put("datum", it.datum)) }
         sp(App.ctx).edit().putString("liste", a.toString()).apply()
     }
 
@@ -35573,8 +35620,11 @@ object VideoListe {
     fun dazu(ctx: Context, e: VideoEintrag, alsNaechstes: Boolean = false) {
         laden(ctx)
         val ohne = liste.filter { it.url != e.url }
-        val pos = if (alsNaechstes) (ohne.indexOfFirst { it.url == aktuell } + 1).coerceIn(0, ohne.size) else ohne.size
-        speichern(ohne.take(pos) + e + ohne.drop(pos))
+        if (!alsNaechstes && Einst.videoEinsortieren) speichern(einsortieren(ohne, e))
+        else {
+            val pos = if (alsNaechstes) (ohne.indexOfFirst { it.url == aktuell } + 1).coerceIn(0, ohne.size) else ohne.size
+            speichern(ohne.take(pos) + e + ohne.drop(pos))
+        }
         Toast.makeText(ctx, if (alsNaechstes) "📺 Läuft als Nächstes" else "📺 In der Playlist (${liste.size})", Toast.LENGTH_SHORT).show()
     }
 
@@ -35594,6 +35644,14 @@ object VideoListe {
         gesehen = gesehen + url
         if (!Einst.videoGesehenWeg || !enthaelt(url)) return
         if (url == aktuell) spaeterWeg = url else entfernen(url)
+    }
+
+    /** ⇅ Ganze Reihenfolge setzen (Sortieren / Rückgängig) */
+    fun setzen(l: List<VideoEintrag>) = speichern(l)
+
+    fun nachUnten(url: String) {
+        val e = liste.firstOrNull { it.url == url } ?: return
+        speichern(liste.filter { it.url != url } + e)
     }
 
     fun nachOben(url: String) {
@@ -35699,7 +35757,13 @@ object VideoListe {
 
 /** Liste der Playlist (im Player und auf der Video-Seite) – ☰ ziehen = Reihenfolge, wischen = entfernen, ⋮ = Menü */
 @Composable
-fun VideoListeListe(dunkel: Boolean, oeffneVideo: ((String) -> Unit)? = null) {
+fun VideoListeListe(
+    dunkel: Boolean, oeffneVideo: ((String) -> Unit)? = null,
+    /** Umgebende Liste – scrollt beim Ziehen an den Rand mit */
+    rollen: androidx.compose.foundation.gestures.ScrollableState? = null,
+    /** false = Anzahl/Dauer steht schon im Kopf drüber */
+    kopf: Boolean = true
+) {
     val ctx = LocalContext.current
     VideoListe.laden(ctx)
     val schrift = if (dunkel) Color.White else MaterialTheme.colorScheme.onSurface
@@ -35714,15 +35778,17 @@ fun VideoListeListe(dunkel: Boolean, oeffneVideo: ((String) -> Unit)? = null) {
             )
             return@Column
         }
+        // Eine Kopfzeile: Anzahl · Dauer · ⇅ Sortieren · Automatisch weiter
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
             Text(
-                "${l.size} Videos" + (VideoListe.sekunden().takeIf { it > 0 }?.let { " · ≈ ${(it + 30) / 60} Min." } ?: ""),
-                style = MaterialTheme.typography.labelMedium, color = leise, modifier = Modifier.weight(1f)
+                if (kopf) "${l.size} Videos" + (VideoListe.sekunden().takeIf { it > 0 }?.let { " · " + dauerLang(it) } ?: "") else "",
+                style = MaterialTheme.typography.labelMedium, color = leise, modifier = Modifier.weight(1f), maxLines = 1
             )
-            Text("Automatisch weiter", style = MaterialTheme.typography.labelMedium, color = leise)
-            Switch(checked = Einst.videoAutoWeiter, onCheckedChange = { Einst.videoAutoWeiter = it }, modifier = Modifier.padding(start = 6.dp))
+            SortierKnopf(l, dunkel) { VideoListe.setzen(it) }
+            Text("Auto", style = MaterialTheme.typography.labelMedium, color = leise, modifier = Modifier.padding(start = 8.dp))
+            Switch(checked = Einst.videoAutoWeiter, onCheckedChange = { Einst.videoAutoWeiter = it }, modifier = Modifier.padding(start = 4.dp))
         }
-        ZiehListe(l, { it.url }, { von, nach -> VideoListe.verschieben(von, nach) }) { e, i, griff, gezogen ->
+        ZiehListe(l, { it.url }, { von, nach -> VideoListe.verschieben(von, nach) }, rollen = rollen) { e, i, griff, gezogen ->
             val laeuft = VideoListe.aktuell == e.url && Sprecher.videoSeite == e.url
             var menue by remember { mutableStateOf(false) }
             WischWeg(onWeg = { VideoListe.entfernen(e.url) }, text = "Aus der Wiedergabe", aktiv = !gezogen) {
@@ -35750,7 +35816,7 @@ fun VideoListeListe(dunkel: Boolean, oeffneVideo: ((String) -> Unit)? = null) {
                             fontWeight = if (laeuft) FontWeight.Bold else FontWeight.Normal, color = schrift,
                             maxLines = 2, overflow = TextOverflow.Ellipsis
                         )
-                        Text(e.kanal, style = MaterialTheme.typography.labelSmall, color = leise, maxLines = 1)
+                        KanalUndAlter(e, dunkel)
                     }
                     Box {
                         Text("⋮", fontSize = 18.sp, color = leise, modifier = Modifier.clip(RoundedCornerShape(50)).clickable { menue = true }.padding(horizontal = 8.dp, vertical = 6.dp))
@@ -35762,6 +35828,10 @@ fun VideoListeListe(dunkel: Boolean, oeffneVideo: ((String) -> Unit)? = null) {
                             DropdownMenuItem(text = { Text("⬆ Ganz nach oben") }, onClick = {
                                 menue = false
                                 VideoListe.nachOben(e.url)
+                            })
+                            DropdownMenuItem(text = { Text("⬇ Ganz nach unten") }, onClick = {
+                                menue = false
+                                VideoListe.nachUnten(e.url)
                             })
                             val gesehen = Fortschritt.gesehen(e.url)
                             DropdownMenuItem(text = { Text(if (gesehen) "○ Als ungesehen markieren" else "✓ Als gesehen markieren") }, onClick = {
@@ -36724,7 +36794,13 @@ private fun InfoZeile() {
                     }
                 }
             }
-            Symbol("↗") { teilen(ctx, titel + "\n" + (yt?.optString("url")?.ifBlank { null } ?: url)) }
+            // 📤 Teilen: Link · Ab hier · Als Karte · KI-Kurzfassung · Kopieren
+            Box(Modifier.size(40.dp).clip(CircleShape).clickable {
+                TeilenWahl.oeffnen(
+                    tr?.takeIf { it.url == url }?.copy(titel = titel) ?: VideoTreffer(url, titel, kanal, Video.bild, yt?.optLong("dauer") ?: 0L, yt?.optLong("datum") ?: 0L, false, "yt"),
+                    if (Sprecher.videoSeite == url) Sprecher.posMs else 0L
+                )
+            }, contentAlignment = Alignment.Center) { TeilenSymbol(Color.White) }
             Symbol("✕") {
                 VideoOverlay.minimieren()
                 Sprecher.ausklingen(ctx)
@@ -36828,8 +36904,9 @@ private fun PlaylistLeiste() {
             KlappPfeil(offen, Color.White, 22.dp)
         }
         Aufklappen(offen, abstand = 0.dp) {
-            Column(Modifier.heightIn(max = maxH).verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
-                VideoListeListe(dunkel = true) { s -> VideoOverlay.oeffnenUrl(ctx, s.removePrefix("video:")) }
+            val rollen = rememberScrollState()
+            Column(Modifier.heightIn(max = maxH).verticalScroll(rollen).padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
+                VideoListeListe(dunkel = true, oeffneVideo = { s -> VideoOverlay.oeffnenUrl(ctx, s.removePrefix("video:")) }, rollen = rollen)
             }
         }
         if (offen) Box(Modifier.fillMaxWidth().height(1.dp).background(akzent.copy(alpha = 0.3f)))
@@ -36980,9 +37057,9 @@ private fun OverlayZeile(t: VideoTreffer, hoehe: androidx.compose.ui.unit.Dp, la
                     menue = false
                     Playlists.dazu(ctx, Playlists.SPAETER, t.eintrag())
                 })
-                androidx.compose.material3.DropdownMenuItem(text = { Text("↗ Teilen") }, onClick = {
+                androidx.compose.material3.DropdownMenuItem(text = { Text("📤 Teilen …") }, onClick = {
                     menue = false
-                    teilen(ctx, t.titel + "\n" + t.url)
+                    TeilenWahl.oeffnen(t)
                 })
             }
         }
@@ -37709,7 +37786,7 @@ object Playlists {
             (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
                 val v = o.optJSONArray("videos") ?: JSONArray()
                 Pl(o.optString("id"), o.optString("name"), (0 until v.length()).map { v.getJSONObject(it) }.map {
-                    VideoEintrag(it.optString("url"), it.optString("titel"), it.optString("kanal"), it.optString("bild"), it.optLong("dauer"))
+                    VideoEintrag(it.optString("url"), it.optString("titel"), it.optString("kanal"), it.optString("bild"), it.optLong("dauer"), it.optLong("datum"))
                 })
             }
         } catch (_: Exception) {
@@ -37723,7 +37800,7 @@ object Playlists {
         val a = JSONArray()
         neu.forEach { p ->
             val v = JSONArray()
-            p.videos.forEach { v.put(JSONObject().put("url", it.url).put("titel", it.titel).put("kanal", it.kanal).put("bild", it.bild).put("dauer", it.dauer)) }
+            p.videos.forEach { v.put(JSONObject().put("url", it.url).put("titel", it.titel).put("kanal", it.kanal).put("bild", it.bild).put("dauer", it.dauer).put("datum", it.datum)) }
             a.put(JSONObject().put("id", p.id).put("name", p.name).put("videos", v))
         }
         sp(App.ctx).edit().putString("liste", a.toString()).apply()
@@ -37733,7 +37810,12 @@ object Playlists {
 
     fun dazu(ctx: Context, id: String, e: VideoEintrag) {
         laden(ctx)
-        speichern(liste.map { if (it.id == id) Pl(it.id, it.name, it.videos.filter { v -> v.url != e.url } + e) else it })
+        speichern(liste.map {
+            if (it.id != id) it else {
+                val ohne = it.videos.filter { v -> v.url != e.url }
+                Pl(it.id, it.name, if (Einst.videoEinsortieren) einsortieren(ohne, e) else ohne + e)
+            }
+        })
         Toast.makeText(ctx, "In „" + (liste.firstOrNull { it.id == id }?.name ?: "Playlist") + "“", Toast.LENGTH_SHORT).show()
     }
 
@@ -37750,6 +37832,8 @@ object Playlists {
         speichern(liste + Pl(id, name.trim().ifBlank { "Playlist" }, emptyList()))
         return id
     }
+
+    fun setzen(id: String, l: List<VideoEintrag>) = speichern(liste.map { if (it.id == id) Pl(it.id, it.name, l) else it })
 
     fun verschieben(id: String, von: Int, nach: Int) = speichern(liste.map { p ->
         if (p.id != id || von !in p.videos.indices || nach !in p.videos.indices) p
@@ -37771,7 +37855,7 @@ object Playlists {
     }
 }
 
-fun VideoTreffer.eintrag() = VideoEintrag(url, titel, kanal, bild, dauer)
+fun VideoTreffer.eintrag() = VideoEintrag(url, titel, kanal, bild, VideoDauer.von(url, dauer), datum)
 
 // ---------------------------------------------------------------- 🔔 Neue Videos melden
 /** Stündlich: neue Videos von Kanälen mit 🔔 als Benachrichtigung (antippen = Video öffnen) */
@@ -37881,7 +37965,7 @@ fun VideosScreen(oeffne: (String) -> Unit, listState: LazyListState = rememberLa
             when {
                 k != null -> kanalSeite(k.first, k.second)
                 VideosWahl.reiter == "abos" -> aboListe()
-                VideosWahl.reiter == "playlists" -> playlistsListe()
+                VideosWahl.reiter == "playlists" -> playlistsListe(listState)
                 VideosWahl.reiter == "suche" && VideosWahl.suche.isNotBlank() -> suchListe(listState)
                 else -> feedListe()
             }
@@ -38415,14 +38499,14 @@ private fun zahlKurz(n: Long): String = when {
 }
 
 // ---------- Playlists ----------
-private fun LazyListScope.playlistsListe() {
-    item(key = "pl_jetzt") { WiedergabeKarte() }
-    Playlists.liste.forEach { p -> item(key = "pl_" + p.id) { PlaylistKarte(p) } }
+private fun LazyListScope.playlistsListe(rollen: LazyListState) {
+    item(key = "pl_jetzt") { WiedergabeKarte(rollen) }
+    Playlists.liste.forEach { p -> item(key = "pl_" + p.id) { PlaylistKarte(p, rollen) } }
     item(key = "pl_neu") { NeuePlaylist() }
 }
 
 @Composable
-private fun WiedergabeKarte() {
+private fun WiedergabeKarte(rollen: LazyListState) {
     val ctx = LocalContext.current
     var offen by remember { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth()) {
@@ -38431,8 +38515,8 @@ private fun WiedergabeKarte() {
                 Column(Modifier.weight(1f)) {
                     Text("📺 Wiedergabe", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text(
-                        "${VideoListe.liste.size} Videos · läuft der Reihe nach", style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        "${VideoListe.liste.size} Videos" + (VideoListe.sekunden().takeIf { it > 0 }?.let { " · " + dauerLang(it) } ?: "") + " · der Reihe nach",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 if (VideoListe.liste.isNotEmpty()) TextButton(onClick = {
@@ -38443,7 +38527,7 @@ private fun WiedergabeKarte() {
                 KlappPfeil(offen, MaterialTheme.colorScheme.onSurface)
             }
             Aufklappen(offen) {
-                VideoListeListe(dunkel = false) { s -> VideoOverlay.oeffnenUrl(ctx, s.removePrefix("video:")) }
+                VideoListeListe(dunkel = false, oeffneVideo = { s -> VideoOverlay.oeffnenUrl(ctx, s.removePrefix("video:")) }, rollen = rollen, kopf = false)
             }
         }
     }
@@ -38451,7 +38535,7 @@ private fun WiedergabeKarte() {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PlaylistKarte(p: Playlists.Pl) {
+private fun PlaylistKarte(p: Playlists.Pl, rollen: LazyListState) {
     val ctx = LocalContext.current
     var offen by remember { mutableStateOf(false) }
     var menue by remember { mutableStateOf(false) }
@@ -38464,7 +38548,7 @@ private fun PlaylistKarte(p: Playlists.Pl) {
                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
                     Text(p.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        "${p.videos.size} Videos" + (p.videos.sumOf { VideoDauer.von(it.url, it.dauer) }.takeIf { it > 0 }?.let { " · ≈ ${(it + 30) / 60} Min." } ?: ""),
+                        "${p.videos.size} Videos" + (p.videos.sumOf { VideoDauer.von(it.url, it.dauer) }.takeIf { it > 0 }?.let { " · " + dauerLang(it) } ?: ""),
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -38479,11 +38563,12 @@ private fun PlaylistKarte(p: Playlists.Pl) {
             }
             Aufklappen(offen) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (p.videos.size > 1) Row { Spacer(Modifier.weight(1f)); SortierKnopf(p.videos, false) { Playlists.setzen(p.id, it) } }
                     if (p.videos.isEmpty()) Text(
                         if (p.id == Playlists.SPAETER) "Tippe bei einem Video auf 🕒 – es wartet dann hier." else "Lange auf ein Video drücken → „In Playlist …“",
                         style = MaterialTheme.typography.bodySmall
                     )
-                    ZiehListe(p.videos, { it.url }, { von, nach -> Playlists.verschieben(p.id, von, nach) }) { e, _, griff, gezogen ->
+                    ZiehListe(p.videos, { it.url }, { von, nach -> Playlists.verschieben(p.id, von, nach) }, rollen = rollen) { e, _, griff, gezogen ->
                         WischWeg(onWeg = { Playlists.entfernen(p.id, e.url) }, text = "Entfernen", aktiv = !gezogen) {
                             Row(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
@@ -38493,7 +38578,7 @@ private fun PlaylistKarte(p: Playlists.Pl) {
                                 VideoVorschau(e.bild, e.dauer, Modifier.size(width = 104.dp, height = 58.dp), url = e.url)
                                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
                                     Text(e.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text(e.kanal, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    KanalUndAlter(e, false)
                                 }
                                 Text("☰", fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = griff.padding(horizontal = 10.dp, vertical = 12.dp))
                             }
@@ -39214,6 +39299,319 @@ fun MiniPlayer(modifier: Modifier, oeffnen: () -> Unit) {
 fun vollbildUmschalten(activity: Activity?, an: Boolean) {
     activity?.requestedOrientation =
         if (an) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/VideoTeilen.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/VideoTeilen.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+// =====================================================================
+// 📅 Veröffentlichungsdatum für Playlist-Einträge (fehlt bei älteren Einträgen)
+// =====================================================================
+object VideoDatum {
+    private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences("videodatum", Context.MODE_PRIVATE)
+    private val cache = mutableStateMapOf<String, Long>()
+    private var geladen = false
+    private var laeuft = false
+
+    private fun laden(ctx: Context) {
+        if (geladen) return
+        geladen = true
+        try {
+            val o = JSONObject(sp(ctx).getString("d", "{}"))
+            o.keys().forEach { cache[it] = o.optLong(it) }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun von(e: VideoEintrag): Long {
+        if (e.datum > 0) return e.datum
+        laden(App.ctx)
+        val k = Fortschritt.schluessel(e.url)
+        cache[k]?.let { return it }
+        // Aus dem Feed bekannt?
+        return VideoFeed.videos.firstOrNull { Fortschritt.schluessel(it.t.url) == k }?.t?.datum ?: 0L
+    }
+
+    private fun merken(ctx: Context, url: String, ms: Long) {
+        if (ms <= 0) return
+        cache[Fortschritt.schluessel(url)] = ms
+        val o = JSONObject()
+        cache.entries.toList().takeLast(3000).forEach { (k, v) -> o.put(k, v) }
+        sp(ctx).edit().putString("d", o.toString()).apply()
+    }
+
+    /** Fehlende Daten im Hintergrund über das Modul holen (einmalig, ruhig nacheinander) */
+    suspend fun nachladen(ctx: Context, l: List<VideoEintrag>) {
+        if (laeuft || !VideoModul.da(ctx)) return
+        laeuft = true
+        try {
+            for (e in l.filter { von(it) <= 0 && istYoutube(it.url) }.take(40)) {
+                try {
+                    val j = VideoModul.streams(ctx, e.url)
+                    merken(ctx, e.url, j.optLong("datum"))
+                    if (j.optLong("dauer") > 0) VideoDauer.merken(ctx, e.url, j.optLong("dauer"))
+                } catch (_: Exception) {
+                    break
+                }
+                delay(300)
+            }
+        } finally {
+            laeuft = false
+        }
+    }
+}
+
+/** „≈ 3 Std. 47 Min.“ */
+fun dauerLang(sek: Long): String {
+    if (sek <= 0) return ""
+    val m = (sek + 30) / 60
+    return if (m >= 60) "≈ ${m / 60} Std. ${m % 60} Min." else "≈ $m Min."
+}
+
+/** ⇅ Sortieren: Ältestes zuerst = richtige Reihenfolge zum Nachschauen */
+val SORTIER_ARTEN = listOf(
+    "alt" to "📅 Älteste zuerst", "neu" to "🆕 Neueste zuerst", "kanal" to "👤 Nach Kanal", "kurz" to "⏱ Kürzeste zuerst"
+)
+
+fun sortiert(l: List<VideoEintrag>, art: String): List<VideoEintrag> = when (art) {
+    "alt" -> l.sortedWith(compareBy<VideoEintrag> { if (VideoDatum.von(it) > 0) 0 else 1 }.thenBy { VideoDatum.von(it) })
+    "neu" -> l.sortedByDescending { VideoDatum.von(it) }
+    "kanal" -> l.sortedWith(compareBy<VideoEintrag> { it.kanal.lowercase() }.thenBy { VideoDatum.von(it) })
+    "kurz" -> l.sortedWith(compareBy<VideoEintrag> { if (VideoDauer.von(it.url, it.dauer) > 0) 0 else 1 }.thenBy { VideoDauer.von(it.url, it.dauer) })
+    else -> l
+}
+
+/** Neues Video an die zeitlich passende Stelle (wenn „automatisch einsortieren“ an ist) */
+fun einsortieren(l: List<VideoEintrag>, e: VideoEintrag): List<VideoEintrag> {
+    val d = VideoDatum.von(e)
+    if (d <= 0) return l + e
+    val i = l.indexOfFirst { VideoDatum.von(it).let { x -> x > 0 && x > d } }
+    return if (i < 0) l + e else l.take(i) + e + l.drop(i)
+}
+
+/** Knopf „⇅ Sortieren“ mit Auswahl und 5 Sekunden „↶ Rückgängig“ */
+@Composable
+fun SortierKnopf(liste: List<VideoEintrag>, dunkel: Boolean, setzen: (List<VideoEintrag>) -> Unit) {
+    val ctx = LocalContext.current
+    var offen by remember { mutableStateOf(false) }
+    var vorher by remember { mutableStateOf<List<VideoEintrag>?>(null) }
+    LaunchedEffect(liste.size) { VideoDatum.nachladen(ctx, liste) }
+    LaunchedEffect(vorher) {
+        if (vorher != null) {
+            delay(5_000)
+            vorher = null
+        }
+    }
+    val farbe = if (dunkel) Color.White else MaterialTheme.colorScheme.primary
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        val v = vorher
+        if (v != null) {
+            Text(
+                "↶ Rückgängig", color = farbe, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                    setzen(v)
+                    vorher = null
+                }.padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+        Box {
+            Text(
+                "⇅ Sortieren", color = farbe, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(farbe.copy(alpha = 0.12f)).clickable { offen = true }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+            DropdownMenu(expanded = offen, onDismissRequest = { offen = false }) {
+                SORTIER_ARTEN.forEach { (k, n) ->
+                    DropdownMenuItem(text = { Text(n) }, onClick = {
+                        offen = false
+                        vorher = liste
+                        setzen(sortiert(liste, k))
+                    })
+                }
+            }
+        }
+    }
+}
+
+/** Kanal-Pill und Alter in einer Zeile (Playlists) */
+@Composable
+fun KanalUndAlter(e: VideoEintrag, dunkel: Boolean) {
+    val d = VideoDatum.von(e)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        KanalPill(e.kanal, Modifier.weight(1f, fill = false), dunkel = dunkel)
+        if (d > 0) Text(
+            "  " + vorZeit(d), style = MaterialTheme.typography.labelSmall, maxLines = 1,
+            color = if (dunkel) Color.White.copy(alpha = 0.6f) else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+// =====================================================================
+// 📤 Teilen: Link · Ab hier · Als Karte · Mit KI-Kurzfassung · Kopieren
+// =====================================================================
+object TeilenWahl {
+    /** Welches Video gerade geteilt wird (null = zu) – und ab welcher Stelle */
+    var video by mutableStateOf<VideoTreffer?>(null)
+    var stelleMs by mutableStateOf(0L)
+
+    fun oeffnen(t: VideoTreffer, stelle: Long = 0L) {
+        video = t
+        stelleMs = stelle
+    }
+}
+
+private fun kurzLink(url: String, sek: Long = 0): String {
+    val id = SponsorBlock.id(url) ?: return url
+    return "https://youtu.be/$id" + if (sek > 0) "?t=$sek" else ""
+}
+
+/** Teilen-Symbol (drei verbundene Punkte) */
+@Composable
+fun TeilenSymbol(farbe: Color, groesse: androidx.compose.ui.unit.Dp = 22.dp) {
+    Icon(Icons.Default.Share, contentDescription = "Teilen", tint = farbe, modifier = Modifier.size(groesse))
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TeilenAuswahl() {
+    val t = TeilenWahl.video ?: return
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clip = LocalClipboardManager.current
+    var karte by remember(t.url) { mutableStateOf<String?>(null) }
+    var kurz by remember(t.url) { mutableStateOf<String?>(null) }
+    var laeuft by remember(t.url) { mutableStateOf(false) }
+    val yt = istYoutube(t.url)
+    val link = if (yt) kurzLink(t.url) else t.url
+    val sek = TeilenWahl.stelleMs / 1000
+    fun zu() {
+        TeilenWahl.video = null
+    }
+    val k = karte
+    if (k != null) {
+        KartenDialog(t.titel, t.kanal.ifBlank { "Video" }, link, t.bild, k) {
+            karte = null
+            zu()
+        }
+        return
+    }
+    ModalBottomSheet(onDismissRequest = { zu() }) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(t.titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 2, modifier = Modifier.padding(bottom = 8.dp))
+            @Composable
+            fun Zeile(symbol: String, text: String, unter: String = "", tun: () -> Unit) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { tun() }.padding(horizontal = 8.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(symbol, fontSize = 20.sp, modifier = Modifier.padding(end = 14.dp))
+                    Column {
+                        Text(text, style = MaterialTheme.typography.bodyLarge)
+                        if (unter.isNotBlank()) Text(unter, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            Zeile("🔗", "Link teilen", "WhatsApp, Mail, …") {
+                teilen(ctx, t.titel + "\n" + link)
+                zu()
+            }
+            if (yt && sek > 5) Zeile("⏱", "Ab hier teilen", "Startet bei " + dauerText(sek)) {
+                teilen(ctx, t.titel + " (ab " + dauerText(sek) + ")\n" + kurzLink(t.url, sek))
+                zu()
+            }
+            Zeile("🖼", "Als Karte teilen", "Bild mit Vorschau, Titel und Kanal") {
+                karte = "▶ " + listOf(t.kanal, dauerText(VideoDauer.von(t.url, t.dauer))).filter { it.isNotBlank() }.joinToString(" · ") +
+                    (kurz?.let { "\n\n$it" } ?: "")
+            }
+            if (yt) Zeile("📝", "Mit KI-Kurzfassung teilen", kurz?.let { "Fertig – unten teilen" } ?: "3 Stichpunkte „Worum geht's?“ aus den Untertiteln") {
+                if (kurz != null || laeuft) return@Zeile
+                laeuft = true
+                scope.launch {
+                    kurz = try {
+                        val a = VideoText.artikel(ctx, t.url)
+                        Ai.kommentarAuswertung(t.titel, "Worum geht es in diesem Video? Genau 3 knappe Stichpunkte, ohne Überschrift, ohne Zeitmarken.", emptyList(), a.text).text.trim()
+                    } catch (e: Exception) {
+                        "⚠ " + fehlerText(e)
+                    }
+                    laeuft = false
+                }
+            }
+            if (laeuft) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(8.dp)) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Text("  KI fasst zusammen …", style = MaterialTheme.typography.labelMedium)
+            }
+            kurz?.takeIf { !it.startsWith("⚠") }?.let { s ->
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)).padding(10.dp)
+                ) {
+                    Text(s, style = MaterialTheme.typography.bodySmall)
+                    Row {
+                        TextButton(onClick = {
+                            teilen(ctx, t.titel + "\n\n" + s + "\n\n" + link)
+                            zu()
+                        }) { Text("Als Text teilen") }
+                        TextButton(onClick = {
+                            karte = "▶ " + listOf(t.kanal, dauerText(VideoDauer.von(t.url, t.dauer))).filter { it.isNotBlank() }.joinToString(" · ") + "\n\n" + s
+                        }) { Text("Als Karte teilen") }
+                    }
+                }
+            }
+            kurz?.takeIf { it.startsWith("⚠") }?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            Zeile("📋", "Link kopieren") {
+                clip.setText(AnnotatedString(link))
+                Toast.makeText(ctx, "Link kopiert", Toast.LENGTH_SHORT).show()
+                zu()
+            }
+        }
+    }
 }
 AISNIP_EOF
 
