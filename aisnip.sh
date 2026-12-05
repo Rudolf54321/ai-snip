@@ -32668,21 +32668,27 @@ fun StartScreen(
             }
 
             item(key = "kopf_alt") {
+                // ⓘ Tipps: Pille in der Zeile, Text klappt darunter über die volle Breite auf
+                val tippGelesen = remember { Einst.p.getBoolean("info_chats", false) }
+                var tippOffen by remember { mutableStateOf(false) }
+                Column {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
                     Text(
                         "Nachrichten ${sichtbar.size}" + if (neuGesamt > 0) " · ● $neuGesamt neu" else "",
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    if (nachrichten.isNotEmpty()) InfoPille(
-                        "Nach rechts wischen = löschen (Chat oder ganze App, Profilbilder bleiben) · nach links = in WhatsApp & Co. öffnen · " +
-                            "lange drücken = Menü · 🗑 oben 1 Sekunde halten = alles löschen.",
-                        titel = "ⓘ Tipps", merken = "chats"
-                    )
+                    if (nachrichten.isNotEmpty() && !tippGelesen) InfoPilleKnopf("ⓘ Tipps", tippOffen, merken = "chats") { tippOffen = !tippOffen }
                     if (neuGesamt > 0) TextButton(onClick = {
                         Gelesen.markiere(ctx, nachrichten)
                         nachrichten.groupBy { it.app }.forEach { (app, l) -> ChatPflege.gelesen(ctx, app, null, l.first().pkg) }
                     }) { Text("Alle als gelesen") }
+                }
+                InfoPilleText(
+                    "Nach rechts wischen = löschen (Chat oder ganze App, Profilbilder bleiben) · nach links = in WhatsApp & Co. öffnen · " +
+                        "lange drücken = Menü · 🗑 oben 1 Sekunde halten = alles löschen.",
+                    tippOffen
+                )
                 }
             }
             if (nachrichten.isEmpty()) item(key = "leer") {
@@ -35748,18 +35754,30 @@ fun InfoPille(text: String, titel: String = "ⓘ Bedienung", dunkel: Boolean = f
     val schonGelesen = remember(merken) { merken != null && Einst.p.getBoolean("info_$merken", false) }
     if (schonGelesen) return
     var offen by remember { mutableStateOf(false) }
-    LaunchedEffect(offen) { if (offen && merken != null) Einst.p.edit().putBoolean("info_$merken", true).apply() }
-    val farbe = if (dunkel) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
     Column {
-        Text(
-            titel + if (offen) " ▴" else "", style = MaterialTheme.typography.labelMedium, color = farbe,
-            modifier = Modifier.clip(RoundedCornerShape(50))
-                .background(if (dunkel) Color.White.copy(alpha = 0.1f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f))
-                .clickable { offen = !offen }.padding(horizontal = 10.dp, vertical = 4.dp)
-        )
-        AnimatedVisibility(offen) {
-            Text(text, style = MaterialTheme.typography.bodySmall, color = farbe, modifier = Modifier.padding(start = 6.dp, top = 6.dp, end = 6.dp))
-        }
+        InfoPilleKnopf(titel, offen, dunkel, merken) { offen = !offen }
+        InfoPilleText(text, offen, dunkel)
+    }
+}
+
+/** Nur die Pille (für Kopfzeilen) – der Text kommt mit [InfoPilleText] darunter über die volle Breite. */
+@Composable
+fun InfoPilleKnopf(titel: String, offen: Boolean, dunkel: Boolean = false, merken: String? = null, onClick: () -> Unit) {
+    val farbe = if (dunkel) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+    LaunchedEffect(offen) { if (offen && merken != null) Einst.p.edit().putBoolean("info_$merken", true).apply() }
+    Text(
+        titel + if (offen) " ▴" else "", style = MaterialTheme.typography.labelMedium, color = farbe, maxLines = 1,
+        modifier = Modifier.clip(RoundedCornerShape(50))
+            .background(if (dunkel) Color.White.copy(alpha = 0.1f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f))
+            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp)
+    )
+}
+
+@Composable
+fun InfoPilleText(text: String, offen: Boolean, dunkel: Boolean = false) {
+    val farbe = if (dunkel) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+    AnimatedVisibility(offen) {
+        Text(text, style = MaterialTheme.typography.bodySmall, color = farbe, modifier = Modifier.padding(start = 6.dp, top = 6.dp, end = 6.dp))
     }
 }
 
