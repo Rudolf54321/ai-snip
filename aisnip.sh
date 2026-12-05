@@ -28,6 +28,8 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 ## Neu in AI Snip 3.38 – Weiterschauen aufräumen
 
 - ▶ **Weiterschauen aufräumen:** Oben im Feed eine Karte **nach oben wischen = entfernen**, **nach unten = in die 📺 Playlist**. In der Liste unter dem Video **nach rechts = entfernen**, **nach links = in die Playlist**. Der Fortschritt bleibt erhalten.
+- 🔴 **Lives oben im Feed:** Laufende Livestreams stehen ganz oben unter „🔴 Jetzt live“ – der zuletzt gestartete zuerst. Ist ein Live vorbei, rutscht es nach seiner Endzeit in den Feed: das zuletzt beendete oben.
+- 🔗 **Auch Links ohne Adresse als Karte:** WhatsApp schickt manchmal nur „Titel (www.youtube.com)“. AI Snip zeigt trotzdem eine Karte – YouTube-Videos werden über den Titel gefunden und bekommen Vorschaubild, Länge und ▶. Leichtere Schrift in allen Link-Karten.
 - 🔗 **Link-Bilder in voller Größe:** Die Karte passt sich dem Bild an, nichts wird mehr abgeschnitten.
 - 🔎 **„Was ist das?“** statt „Lohnt sich?“ – die KI erklärt das Produkt kurz: was es ist, wofür, das Besondere, Preis.
 - 🐞 Bei „Lohnt sich?“ erschien unsauberer Code-Text, und Preise aus manchen Shops waren 100-mal zu hoch – behoben.
@@ -13146,6 +13148,78 @@ object Links {
     }
 }
 
+/**
+ * WhatsApp schickt bei Links oft nur „🔗 Titel (www.seite.de)“ – ohne Adresse.
+ * Dann zeigt AI Snip eine Karte mit Titel und Seite; bei YouTube wird das Video über den Titel gesucht.
+ */
+object LinkOhneAdresse {
+    private val MUSTER = Regex("^\\s*🔗\\s*(.*?)\\s*\\(([A-Za-z0-9.-]+\\.[A-Za-z]{2,})\\)\\s*$", RegexOption.DOT_MATCHES_ALL)
+    private val gefunden = mutableStateMapOf<String, String>()
+    private val sucht = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private fun sp() = App.ctx.getSharedPreferences("links", Context.MODE_PRIVATE)
+
+    /** (Titel, Seite) – Titel leer, wenn WhatsApp nur die Seite nennt */
+    fun erkennen(text: String): Pair<String, String>? {
+        val m = MUSTER.find(text) ?: return null
+        val host = m.groupValues[2].trim()
+        val titel = m.groupValues[1].trim().let { if (it.equals(host, true)) "" else it }
+        return titel to host
+    }
+
+    fun istYoutube(host: String) = host.lowercase().let { it.endsWith("youtube.com") || it.endsWith("youtu.be") }
+
+    /** Gefundene Video-Adresse zum Titel (gespeichert) */
+    fun adresse(titel: String): String? = gefunden[titel] ?: sp().getString("r_" + titel.hashCode(), null)?.also { gefunden[titel] = it }
+
+    /** YouTube-Video über den (oft gekürzten) Titel finden – nur wenn der Titel eindeutig passt */
+    suspend fun suchen(ctx: Context, titel: String) {
+        if (adresse(titel) != null || titel.length < 12 || !sucht.add(titel) || !VideoModul.da(ctx)) return
+        try {
+            if (!YtBremse.warten()) return
+            val anfang = titel.trimEnd('…', '.', ' ').lowercase()
+            val treffer = VideoModul.suche(ctx, anfang, 5).firstOrNull { it.titel.lowercase().startsWith(anfang.take(40)) } ?: return
+            gefunden[titel] = treffer.url
+            sp().edit().putString("r_" + titel.hashCode(), treffer.url).apply()
+        } catch (e: Exception) {
+            DevLog.log("E768", "YouTube-Link über Titel nicht gefunden", e)
+        } finally {
+            sucht.remove(titel)
+        }
+    }
+}
+
+/** Karte für „🔗 Titel (seite.de)“ ohne Adresse: YouTube-Video wird gesucht, sonst öffnet sie den Chat in WhatsApp */
+@Composable
+fun LinkKarteOhneAdresse(titel: String, host: String, ich: Boolean, imMessenger: () -> Unit) {
+    val ctx = LocalContext.current
+    val yt = LinkOhneAdresse.istYoutube(host)
+    if (yt && titel.isNotBlank()) LaunchedEffect(titel) { LinkOhneAdresse.suchen(ctx, titel) }
+    val url = if (yt && titel.isNotBlank()) LinkOhneAdresse.adresse(titel) else null
+    if (url != null) {
+        LinkKarte(url, ich)
+        return
+    }
+    val flaeche = MaterialTheme.colorScheme.surface.copy(alpha = if (ich) 0.35f else 0.45f)
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(flaeche).clickable { imMessenger() }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (yt) "▶" else "🔗", style = MaterialTheme.typography.labelMedium, color = if (yt) Color(0xFFFF0033) else MaterialTheme.colorScheme.primary)
+            Text(" " + host.removePrefix("www."), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+        Text(
+            titel.ifBlank { if (yt) "YouTube-Video" else "Link" },
+            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Normal, maxLines = 3, overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            "Die Adresse zeigt WhatsApp nur im Chat – antippen öffnet ihn",
+            style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Light, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
 /** ✨ Antworten der KI zu Links (Worum geht's? / Lohnt sich?) – gespeichert, kostet nur einmal */
 object LinkKi {
     private fun sp() = App.ctx.getSharedPreferences("links", Context.MODE_PRIVATE)
@@ -13248,7 +13322,7 @@ fun LinkKarte(url: String, ich: Boolean = false) {
                     Text(
                         " " + (if (i.art == "yt" && i.kanal.isNotBlank()) i.kanal else host) +
                             (if (umgeleitet) "  ← ${Links.host(url)}" else ""),
-                        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Normal,
                         color = if (i.warnung.isNotBlank()) Color(0xFFFFB300) else MaterialTheme.colorScheme.primary,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
                     )
@@ -13257,12 +13331,12 @@ fun LinkKarte(url: String, ich: Boolean = false) {
                     }
                 }
                 if (i.titel.isNotBlank()) Text(
-                    i.titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                    i.titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Normal,
                     maxLines = 2, overflow = TextOverflow.Ellipsis
                 )
                 if (i.text.isNotBlank()) Text(
-                    i.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                    i.text, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Light,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis
                 )
                 // Extras je Art
                 val extras = listOfNotNull(
@@ -15893,6 +15967,10 @@ fun suchText(m: Msg): String =
  */
 fun suchAlternativen(text: String): String {
     val links = Links.finden(text)
+    // „🔗 Titel (www.youtube.com)“ ohne Adresse: in WhatsApp stehen Titel und Seite der Vorschau
+    LinkOhneAdresse.erkennen(text)?.let { (titel, host) ->
+        return listOf(titel.trimEnd('…', '.', ' '), host, host.removePrefix("www."), text).filter { it.isNotBlank() }.distinct().joinToString("\n||\n")
+    }
     if (links.isEmpty()) return text
     val alt = mutableListOf<String>()
     // „🔗 Titel | https://…“ aus der Benachrichtigung → Titel
@@ -34173,8 +34251,16 @@ fun ChatKarte(
                             // 🔗 Links als Karten – der Text zeigt dann nur noch, was außer der Adresse dasteht
                             val links = remember(m.text) { Links.finden(m.text) }
                             links.forEach { u -> LinkKarte(u, ich) }
+                            // WhatsApp ohne Adresse: „🔗 Titel (www.youtube.com)“
+                            val ohneAdresse = remember(m.text) { if (links.isEmpty()) LinkOhneAdresse.erkennen(m.text) else null }
+                            ohneAdresse?.let { (lt, lh) ->
+                                LinkKarteOhneAdresse(lt, lh, ich) {
+                                    val meldung = Antworten.ueberMessenger(ctx, schluessel, "", m.pkg, if (einzelChat) m.chat else null)
+                                    if (meldung.isNotBlank()) android.widget.Toast.makeText(ctx, meldung, android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
                             val ohneLinks = if (links.isNotEmpty()) Links.ohneLinks(m.text, links.firstOrNull()?.let { Links.info(it)?.titel }) else m.text
-                            if (links.isNotEmpty() && ohneLinks.isBlank()) {
+                            if ((links.isNotEmpty() && ohneLinks.isBlank()) || ohneAdresse != null) {
                                 Text(
                                     zeitText, style = MaterialTheme.typography.labelSmall,
                                     color = LocalContentColor.current.copy(alpha = 0.65f), modifier = Modifier.align(Alignment.End)
@@ -40182,6 +40268,10 @@ object LiveStatus {
     private val ab = androidx.compose.runtime.mutableStateMapOf<String, Long>()
     /** Zuletzt als live gesehen (ms) */
     private val live = androidx.compose.runtime.mutableStateMapOf<String, Long>()
+    /** Seit wann live (erstes Mal als live gesehen) – für die Reihenfolge oben im Feed */
+    private val seit = androidx.compose.runtime.mutableStateMapOf<String, Long>()
+    /** Wann der Livestream vorbei war (beim Nachfragen bemerkt) – beendete Lives sortieren nach dieser Zeit */
+    private val ende = androidx.compose.runtime.mutableStateMapOf<String, Long>()
     private var geladen = false
 
     private fun laden() {
@@ -40191,6 +40281,8 @@ object LiveStatus {
             val o = JSONObject(sp().getString("d", "{}") ?: "{}")
             o.optJSONObject("ab")?.let { j -> j.keys().forEach { ab[it] = j.optLong(it) } }
             o.optJSONObject("live")?.let { j -> j.keys().forEach { live[it] = j.optLong(it) } }
+            o.optJSONObject("seit")?.let { j -> j.keys().forEach { seit[it] = j.optLong(it) } }
+            o.optJSONObject("ende")?.let { j -> j.keys().forEach { ende[it] = j.optLong(it) } }
         } catch (_: Exception) {
         }
     }
@@ -40201,7 +40293,11 @@ object LiveStatus {
         ab.entries.toList().takeLast(300).forEach { (k, v) -> a.put(k, v) }
         val l = JSONObject()
         live.entries.filter { jetzt - it.value < 24 * 3_600_000L }.forEach { (k, v) -> l.put(k, v) }
-        sp().edit().putString("d", JSONObject().put("ab", a).put("live", l).toString()).apply()
+        val s = JSONObject()
+        seit.entries.filter { jetzt - it.value < 3 * 86_400_000L }.forEach { (k, v) -> s.put(k, v) }
+        val e = JSONObject()
+        ende.entries.filter { jetzt - it.value < 7 * 86_400_000L }.forEach { (k, v) -> e.put(k, v) }
+        sp().edit().putString("d", JSONObject().put("ab", a).put("live", l).put("seit", s).put("ende", e).toString()).apply()
     } catch (_: Exception) {
     }
 
@@ -40232,8 +40328,20 @@ object LiveStatus {
         }
     }
 
+    /** Seit wann live (ms) bzw. wann beendet (ms) – null = unbekannt */
+    fun liveSeit(url: String): Long? {
+        laden()
+        return seit[id(url)]
+    }
+
+    fun beendetAm(url: String): Long? {
+        laden()
+        return ende[id(url)]
+    }
+
     fun setzeLive(url: String) {
         laden()
+        if (!istLive(url) || seit[id(url)] == null) seit[id(url)] = System.currentTimeMillis()
         live[id(url)] = System.currentTimeMillis()
         ab.remove(id(url))
         schreiben()
@@ -40249,7 +40357,9 @@ object LiveStatus {
     /** Normales Video (Stream vorbei / Premiere gelaufen) */
     fun fertig(url: String) {
         laden()
-        if (ab.remove(id(url)) != null || live.remove(id(url)) != null) schreiben()
+        val warLive = live.remove(id(url)) != null
+        if (warLive) ende[id(url)] = System.currentTimeMillis()
+        if (ab.remove(id(url)) != null || warLive) schreiben()
     }
 
     /** Aus YouTubes Meldung („Premieres in 8 hours“, „This live event will begin in 3 days“) die Startzeit lesen */
@@ -40908,7 +41018,7 @@ private fun LazyListScope.feedListe() {
     item(key = "weiterschauen") { WeiterschauenLeiste() }
     val f = VideosWahl.feedFilter
     val gruppeVon = Abos.liste.associate { it.id to it.gruppe }
-    val l = VideoFeed.videos.filter { v ->
+    val l0 = VideoFeed.videos.filter { v ->
         !VideoFeed.ausgeblendet(v.t.url) && when {
             f == "alle" -> true
             f == "neu" -> !Fortschritt.gesehen(v.t.url)
@@ -40917,16 +41027,20 @@ private fun LazyListScope.feedListe() {
             else -> true
         }
     }
-    if (l.isEmpty()) {
+    if (l0.isEmpty()) {
         item(key = "feedfilterleer") { Text("Keine Videos für diesen Filter.", style = MaterialTheme.typography.bodySmall) }
         return
     }
+    // 🔴 Laufende Lives ganz oben (zuletzt gestartet zuerst) · beendete Lives zählen ab ihrem Ende (zuletzt beendet zuerst)
+    val (lives, rest) = l0.partition { LiveStatus.istLive(it.t.url) }
+    val l = lives.sortedByDescending { LiveStatus.liveSeit(it.t.url) ?: it.t.datum } +
+        rest.sortedByDescending { LiveStatus.beendetAm(it.t.url) ?: it.t.datum }
     val treffer = l.map { it.t.mitDauer() }
     VideoFeed.bekanntRev
     val letzteNeue = l.indexOfLast { VideoFeed.istNeu(it.t.url) }
     var letzte = ""
     l.forEachIndexed { i, v ->
-        val g = tagGruppe(v.t.datum)
+        val g = if (LiveStatus.istLive(v.t.url)) "🔴 Jetzt live" else tagGruppe(LiveStatus.beendetAm(v.t.url) ?: v.t.datum)
         if (g != letzte) {
             letzte = g
             item(key = "tag_" + g) {
