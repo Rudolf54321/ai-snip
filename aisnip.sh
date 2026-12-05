@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.43 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.44 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,14 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.44 – Playlists: großer ▶ & Aufräumen
+
+- ▶ **Großer Abspiel-Knopf:** runder Knopf mit großem Dreieck. Beim Start leuchtet das Dreieck grün auf, ein Ring pulst nach außen, der Knopf federt.
+- 🟢 **Läuft:** grünes ‖ (antippen = Pause, nochmal = weiter) mit grünem Ring, der zeigt, wie weit die ganze Playlist ist. Oben steht „▶ läuft · 3/16“, das laufende Video hat einen grünen Streifen und tanzende Balken.
+- 🔀 **Lange auf ▶ drücken = Zufallswiedergabe.**
+- 🧹 **Aufräumen ▾** neben „Sortieren“: Gesehene entfernen · Älter als 3/5/7/14 Tage · Nur Angefangene behalten · Doppelte entfernen · Liste leeren bzw. Playlist löschen. Danach 10 Sekunden „↶ zurück“. Schalter „🤖 Gesehene automatisch entfernen“.
+- Dasselbe bei deinen eigenen Playlists (etwas kleinerer Knopf).
+
 ## Neu in AI Snip 3.43 – Mehr Artikel lesbar
 
 - 📰 **Artikel ohne normale Absätze:** Seiten, die ihren Text mit Zeilenumbrüchen statt Absätzen setzen (z. B. aktiencheck.de) oder ihn nur im Seiten-Code mitliefern, liest AI Snip jetzt auch.
@@ -583,7 +591,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.43
+3.44
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -16060,6 +16068,202 @@ fun PaketKarte(p: Paket, nr: Int, offen: Boolean, umschalten: () -> Unit, zeigeA
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/PlayKnopf.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/PlayKnopf.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** Grün für „läuft“ */
+val SPIELT_GRUEN = Color(0xFF43D17A)
+
+/**
+ * ▶ Großer runder Abspiel-Knopf für Playlists:
+ * Dreieck fast so groß wie der Kreis · beim Start grünes Aufleuchten, Puls-Ring und Federn ·
+ * läuft = grünes ‖ mit Fortschrittsring der ganzen Playlist · lange drücken = 🔀 Zufall
+ */
+@Composable
+fun PlayKnopf(
+    groesse: Dp,
+    aktiv: Boolean,
+    spielt: Boolean,
+    fortschritt: Float,
+    onStart: () -> Unit,
+    onPause: () -> Unit,
+    onWeiter: () -> Unit,
+    onZufall: () -> Unit
+) {
+    val akzent = MaterialTheme.colorScheme.primary
+    val scope = rememberCoroutineScope()
+    val federn = remember { Animatable(1f) }
+    val puls = remember { Animatable(0f) }
+    var zufall by remember { mutableStateOf(false) }
+    LaunchedEffect(zufall) {
+        if (zufall) {
+            delay(1_200)
+            zufall = false
+        }
+    }
+    val farbe by animateColorAsState(if (aktiv) SPIELT_GRUEN else Color.White, tween(450), label = "play")
+
+    fun anim() {
+        scope.launch {
+            federn.snapTo(0.9f)
+            federn.animateTo(1f, spring(dampingRatio = 0.35f, stiffness = 380f))
+        }
+        scope.launch {
+            puls.snapTo(0.01f)
+            puls.animateTo(1f, tween(700))
+            puls.snapTo(0f)
+        }
+    }
+
+    Box(
+        Modifier
+            .size(groesse)
+            .graphicsLayer {
+                scaleX = federn.value
+                scaleY = federn.value
+            }
+            .pointerInput(aktiv, spielt) {
+                detectTapGestures(
+                    onTap = {
+                        when {
+                            !aktiv -> {
+                                anim()
+                                // Kurz das grüne Aufleuchten zeigen, dann öffnet sich das Video
+                                scope.launch {
+                                    delay(380)
+                                    onStart()
+                                }
+                            }
+                            spielt -> onPause()
+                            else -> {
+                                anim()
+                                onWeiter()
+                            }
+                        }
+                    },
+                    onLongPress = {
+                        anim()
+                        zufall = true
+                        scope.launch {
+                            delay(380)
+                            onZufall()
+                        }
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val r = size.minDimension / 2f
+            val m = center
+            // Puls-Ring nach außen
+            val p = puls.value
+            if (p > 0f) drawCircle(SPIELT_GRUEN.copy(alpha = 0.7f * (1f - p)), radius = r * (1f + 0.7f * p), center = m, style = Stroke(3.dp.toPx()))
+            drawCircle(akzent, radius = r, center = m)
+            // Fortschritt der ganzen Playlist
+            if (aktiv) {
+                val st = 3.dp.toPx()
+                val rr = r - st / 2f - 1.dp.toPx()
+                drawCircle(Color.Black.copy(alpha = 0.18f), radius = rr, center = m, style = Stroke(st))
+                drawArc(
+                    SPIELT_GRUEN, -90f, 360f * fortschritt.coerceIn(0f, 1f), false,
+                    topLeft = Offset(m.x - rr, m.y - rr), size = Size(rr * 2, rr * 2), style = Stroke(st, cap = StrokeCap.Round)
+                )
+            }
+            if (zufall) return@Canvas
+            if (aktiv && spielt) {
+                // ‖ Pause
+                val h = r * 0.9f
+                val b = r * 0.24f
+                listOf(-1f, 1f).forEach { s ->
+                    drawRoundRect(
+                        farbe, topLeft = Offset(m.x + s * r * 0.2f - b / 2f, m.y - h / 2f), size = Size(b, h),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(b / 3f)
+                    )
+                }
+            } else {
+                // ▶ Dreieck fast so groß wie der Kreis, optisch mittig (Schwerpunkt in der Mitte)
+                fun dreieck(k: Float) = Path().apply {
+                    moveTo(m.x + k, m.y)
+                    lineTo(m.x - k / 2f, m.y - k * 0.866f)
+                    lineTo(m.x - k / 2f, m.y + k * 0.866f)
+                    close()
+                }
+                val k = r * 0.64f
+                if (aktiv) drawPath(dreieck(k * 1.2f), SPIELT_GRUEN.copy(alpha = 0.35f)) // grüner Schein
+                drawPath(dreieck(k), farbe)
+            }
+        }
+        if (zufall) Text("🔀", fontSize = (groesse.value * 0.42f).sp)
+    }
+}
+
+/** Drei kleine tanzende Balken: „spielt gerade“ */
+@Composable
+fun SpieltBalken(farbe: Color = SPIELT_GRUEN, laeuft: Boolean = true) {
+    val t = rememberInfiniteTransition(label = "balken")
+    val hoehen = listOf(0, 180, 360).map { versatz ->
+        t.animateFloat(
+            0.3f, 1f, infiniteRepeatable(tween(420, delayMillis = 0, easing = androidx.compose.animation.core.LinearEasing), RepeatMode.Reverse,
+                initialStartOffset = androidx.compose.animation.core.StartOffset(versatz)), label = "b$versatz"
+        )
+    }
+    Canvas(Modifier.size(14.dp, 12.dp)) {
+        val b = size.width / 5f
+        hoehen.forEachIndexed { i, h ->
+            val hh = size.height * (if (laeuft) h.value else 0.45f)
+            drawRect(farbe, topLeft = Offset(i * 2f * b, size.height - hh), size = Size(b, hh))
+        }
+    }
+}
+
+/** Anteil der ganzen Wiedergabe (0..1): erledigte Videos + Stelle im laufenden */
+fun wiedergabeAnteil(): Float {
+    val (i, n) = VideoListe.position() ?: return 0f
+    val teil = if (Sprecher.dauerMs > 0) (Sprecher.posMs.toFloat() / Sprecher.dauerMs).coerceIn(0f, 1f) else 0f
+    return ((i - 1) + teil) / n.coerceAtLeast(1)
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Reaktionen.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Reaktionen.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -28607,6 +28811,7 @@ val HILFE = listOf(
         "🔴 Live ohne Chat: AI Snip sagt dir, warum (z. B. „vom Kanal abgeschaltet“ oder „gerade nicht abrufbar“) – „↻ Nochmal“ versucht es erneut.",
         "🔴 Live-Chat: mitlesen ohne Konto (auch die Aufzeichnung vergangener Livestreams, passend zur Videostelle). Spam wird gefiltert, Fragen sind markiert. KI: „Was ist gerade los?“, Übersetzen, Antwortvorschläge (antippen = kopieren und YouTube öffnen).",
         "🎨 Kanalfarben: Jeder Kanal hat seine eigene Farbe – ändern unter Videos → Abos → ⋮ → 🎨 Farbe.",
+        "▶ Playlists: runder ▶ startet (grün = läuft, Ring = Fortschritt der ganzen Liste, antippen = Pause/weiter, lange drücken = 🔀 Zufall). 🧹 Aufräumen ▾: Gesehene, Älter als …, nur Angefangene, Doppelte, Liste leeren bzw. Playlist löschen – 10 s „↶ zurück“.",
         "📺 Reiter „Videos“ (unten): Feed · Abos · Playlists – und 🔎 Suche, sobald du oben etwas suchst. Der Verlauf ist jetzt ein Chip in „Gemerkt“.",
         "📺 Feed: neue Videos deiner Abos, nach Tagen sortiert, ganz ohne YouTube-Konto. Filter: Alle · Ungesehen · deine Gruppen. → wischen = ausblenden, ← wischen = in die Wiedergabe, lange drücken = in eine Playlist.",
         "📥 Abos importieren: aus YouTube (takeout.google.com → nur „YouTube und YouTube Music“ → Abos.csv oder das .zip), NewPipe oder PipePipe (Abos exportieren als .json oder Datenbank-Sicherung .zip). Oder im Video auf „＋ Abonnieren“ tippen bzw. „＋ Kanal“ mit @name.",
@@ -38407,6 +38612,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.layout.width
 
 /** Ein Video in der 📺 Playlist ([dauer] in Sekunden) */
 data class VideoEintrag(val url: String, val titel: String, val kanal: String, val bild: String, val dauer: Long, val datum: Long = 0L)
@@ -38497,6 +38704,8 @@ object VideoListe {
         private set
     var aktuell by mutableStateOf<String?>(null)
         private set
+    /** Aus welcher Playlist gestartet („“ = Wiedergabe selbst) – für den grünen ▶-Knopf */
+    var quelle by mutableStateOf("")
     private var gesehen = setOf<String>()
     private var geladen = false
 
@@ -38698,6 +38907,8 @@ fun VideoListeListe(
                 if (kopf) "${l.size} Videos" + (VideoListe.sekunden().takeIf { it > 0 }?.let { " · " + dauerLang(it) } ?: "") else "",
                 style = MaterialTheme.typography.labelMedium, color = leise, modifier = Modifier.weight(1f), maxLines = 1
             )
+            AufraeumKnopf(l, dunkel, behalten = VideoListe.aktuell?.takeIf { VideoListe.aktiv() }, wiedergabe = true) { VideoListe.setzen(it) }
+            Spacer(Modifier.width(6.dp))
             SortierKnopf(l, dunkel) { VideoListe.setzen(it) }
             Text("Auto", style = MaterialTheme.typography.labelMedium, color = leise, modifier = Modifier.padding(start = 8.dp))
             Switch(checked = Einst.videoAutoWeiter, onCheckedChange = { Einst.videoAutoWeiter = it }, modifier = Modifier.padding(start = 4.dp))
@@ -38714,6 +38925,8 @@ fun VideoListeListe(
                             if (laeuft) akzent.copy(alpha = 0.25f)
                             else if (dunkel) Color(0xFF2A2633) else MaterialTheme.colorScheme.surfaceVariant
                         )
+                        // Läuft gerade: grüner Streifen links
+                        .drawBehind { if (laeuft) drawRect(SPIELT_GRUEN, size = androidx.compose.ui.geometry.Size(4.dp.toPx(), size.height)) }
                         .clickable {
                             if (oeffneVideo != null) {
                                 VideoListe.waehlen(e.url)
@@ -38725,11 +38938,15 @@ fun VideoListeListe(
                 ) {
                     VideoVorschau(e.bild, e.dauer, Modifier.size(width = 112.dp, height = 63.dp), url = e.url)
                     Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                        Text(
-                            (if (laeuft) "▶ " else "${i + 1}. ") + e.titel, style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (laeuft) FontWeight.Bold else FontWeight.Normal, color = schrift,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis
-                        )
+                        Row(verticalAlignment = Alignment.Top) {
+                            // 🎶 Tanzende Balken = spielt gerade
+                            if (laeuft) Box(Modifier.padding(top = 4.dp, end = 6.dp)) { SpieltBalken(laeuft = Sprecher.spricht) }
+                            Text(
+                                (if (laeuft) "" else "${i + 1}. ") + e.titel, style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (laeuft) FontWeight.Bold else FontWeight.Normal, color = schrift,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         KanalUndAlter(e, dunkel)
                     }
                     Box {
@@ -38764,7 +38981,6 @@ fun VideoListeListe(
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { VideoListe.gesehenEntfernen() }) { Text("Gesehene entfernen", color = akzent) }
             Spacer(Modifier.weight(1f))
             InfoPille("Antippen = abspielen · ☰ ziehen = Reihenfolge · nach rechts wischen = entfernen · ⋮ = Menü", dunkel = dunkel)
         }
@@ -41090,6 +41306,7 @@ object Playlists {
     fun abspielen(ctx: Context, p: Pl, ab: String? = null) {
         if (p.videos.isEmpty()) return
         VideoListe.uebernehmen(ctx, p.videos)
+        VideoListe.quelle = p.id
         val start = p.videos.firstOrNull { it.url == ab } ?: p.videos.first()
         VideoListe.waehlen(start.url)
         VideoOverlay.oeffnen(ctx, VideoTreffer(start.url, start.titel, start.kanal, start.bild, start.dauer, 0, false, "yt"))
@@ -41771,16 +41988,42 @@ private fun WiedergabeKarte(rollen: LazyListState) {
             Row(Modifier.fillMaxWidth().clickable { PlOffen.umschalten("wiedergabe") }, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("📺 Wiedergabe", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Text(
-                        "${VideoListe.liste.size} Videos" + (VideoListe.sekunden().takeIf { it > 0 }?.let { " · " + dauerLang(it) } ?: "") + " · der Reihe nach",
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    val pos = VideoListe.position()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${VideoListe.liste.size} Videos" + (VideoListe.sekunden().takeIf { it > 0 }?.let { " · " + dauerLang(it) } ?: "") + " · ",
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        // Läuft: „▶ läuft · 3/16“ in Grün
+                        if (pos != null) Text(
+                            (if (Sprecher.spricht) "▶ läuft · " else "‖ pausiert · ") + "${pos.first}/${pos.second}",
+                            style = MaterialTheme.typography.labelSmall, color = SPIELT_GRUEN, fontWeight = FontWeight.Bold
+                        ) else Text("der Reihe nach", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
-                if (VideoListe.liste.isNotEmpty()) TextButton(onClick = {
-                    val e = VideoListe.liste.first()
-                    VideoListe.waehlen(e.url)
-                    VideoOverlay.oeffnen(ctx, VideoTreffer(e.url, e.titel, e.kanal, e.bild, e.dauer, 0, false, "yt"))
-                }) { Text("▶") }
+                if (VideoListe.liste.isNotEmpty()) {
+                    PlayKnopf(
+                        44.dp, aktiv = VideoListe.aktiv(), spielt = Sprecher.spricht, fortschritt = wiedergabeAnteil(),
+                        onStart = {
+                            // Weiter beim zuletzt gewählten Video, sonst von vorn
+                            val e = VideoListe.liste.firstOrNull { it.url == VideoListe.aktuell } ?: VideoListe.liste.first()
+                            VideoListe.quelle = ""
+                            VideoListe.waehlen(e.url)
+                            VideoOverlay.oeffnen(ctx, VideoTreffer(e.url, e.titel, e.kanal, e.bild, e.dauer, 0, false, "yt"))
+                        },
+                        onPause = { Sprecher.pause() },
+                        onWeiter = { Sprecher.weiter(ctx) },
+                        onZufall = {
+                            val l = VideoListe.liste.shuffled()
+                            VideoListe.setzen(l)
+                            val e = l.first()
+                            VideoListe.quelle = ""
+                            VideoListe.waehlen(e.url)
+                            VideoOverlay.oeffnen(ctx, VideoTreffer(e.url, e.titel, e.kanal, e.bild, e.dauer, 0, false, "yt"))
+                        }
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
                 KlappPfeil(offen, MaterialTheme.colorScheme.onSurface)
             }
             Aufklappen(offen) {
@@ -41809,7 +42052,16 @@ private fun PlaylistKarte(p: Playlists.Pl, rollen: LazyListState) {
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (p.videos.isNotEmpty()) TextButton(onClick = { Playlists.abspielen(ctx, p) }) { Text("▶") }
+                if (p.videos.isNotEmpty()) {
+                    val dieseLaeuft = VideoListe.aktiv() && VideoListe.quelle == p.id
+                    PlayKnopf(
+                        38.dp, aktiv = dieseLaeuft, spielt = Sprecher.spricht, fortschritt = if (dieseLaeuft) wiedergabeAnteil() else 0f,
+                        onStart = { Playlists.abspielen(ctx, p) },
+                        onPause = { Sprecher.pause() },
+                        onWeiter = { Sprecher.weiter(ctx) },
+                        onZufall = { Playlists.abspielen(ctx, Playlists.Pl(p.id, p.name, p.videos.shuffled())) }
+                    )
+                }
                 Box {
                     IconButton(onClick = { menue = true }) { Text("⋮", fontSize = 18.sp) }
                     DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
@@ -41820,7 +42072,18 @@ private fun PlaylistKarte(p: Playlists.Pl, rollen: LazyListState) {
             }
             Aufklappen(offen) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (p.videos.size > 1) Row { Spacer(Modifier.weight(1f)); SortierKnopf(p.videos, false) { Playlists.setzen(p.id, it) } }
+                    if (p.videos.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Spacer(Modifier.weight(1f))
+                        AufraeumKnopf(
+                            p.videos, false,
+                            loeschenText = if (p.id == Playlists.SPAETER) "🗑 Liste leeren" else "🗑 Playlist löschen",
+                            loeschen = if (p.id == Playlists.SPAETER) null else ({ Playlists.loeschen(p.id) })
+                        ) { Playlists.setzen(p.id, it) }
+                        if (p.videos.size > 1) {
+                            Spacer(Modifier.width(6.dp))
+                            SortierKnopf(p.videos, false) { Playlists.setzen(p.id, it) }
+                        }
+                    }
                     if (p.videos.isEmpty()) Text(
                         if (p.id == Playlists.SPAETER) "Tippe bei einem Video auf 🕒 – es wartet dann hier." else "Lange auf ein Video drücken → „In Playlist …“",
                         style = MaterialTheme.typography.bodySmall
@@ -43392,6 +43655,111 @@ fun SortierKnopf(liste: List<VideoEintrag>, dunkel: Boolean, setzen: (List<Video
             }
         }
     }
+}
+
+/**
+ * 🧹 Aufräumen ▾ – Gesehene raus, Älter als …, nur Angefangene behalten, Doppelte, Liste leeren / Playlist löschen.
+ * Danach 10 Sekunden „↶ Rückgängig“. [behalten] = das gerade laufende Video bleibt immer drin.
+ */
+@Composable
+fun AufraeumKnopf(
+    liste: List<VideoEintrag>,
+    dunkel: Boolean,
+    behalten: String? = null,
+    wiedergabe: Boolean = false,
+    loeschenText: String = "🗑 Ganze Liste leeren",
+    loeschen: (() -> Unit)? = null,
+    setzen: (List<VideoEintrag>) -> Unit
+) {
+    val ctx = LocalContext.current
+    var offen by remember { mutableStateOf(false) }
+    var alter by remember { mutableStateOf(false) }
+    var frage by remember { mutableStateOf(false) }
+    var vorher by remember { mutableStateOf<Pair<List<VideoEintrag>, Int>?>(null) }
+    LaunchedEffect(vorher) {
+        if (vorher != null) {
+            delay(10_000)
+            vorher = null
+        }
+    }
+    val farbe = if (dunkel) Color.White else MaterialTheme.colorScheme.primary
+
+    fun anwenden(neu: List<VideoEintrag>) {
+        offen = false
+        alter = false
+        val weg = liste.size - neu.size
+        if (weg <= 0) {
+            Toast.makeText(ctx, "Nichts zu entfernen", Toast.LENGTH_SHORT).show()
+            return
+        }
+        vorher = liste to weg
+        setzen(neu)
+    }
+
+    val gesehene = liste.count { Fortschritt.gesehen(it.url) && it.url != behalten }
+    val doppelte = liste.size - liste.distinctBy { it.url }.size
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        vorher?.let { (v, n) ->
+            Text(
+                "↶ $n zurück", color = farbe, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                    setzen(v)
+                    vorher = null
+                }.padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+        Box {
+            Text(
+                "🧹 Aufräumen ▾", color = farbe, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(farbe.copy(alpha = 0.12f)).clickable { offen = true }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+            DropdownMenu(expanded = offen, onDismissRequest = { offen = false; alter = false }) {
+                if (alter) {
+                    listOf(3, 5, 7, 14).forEach { t ->
+                        DropdownMenuItem(text = { Text("⏳ Älter als $t Tage") }, onClick = {
+                            val grenze = System.currentTimeMillis() - t * 86_400_000L
+                            // Ohne bekanntes Datum bleibt ein Video drin
+                            anwenden(liste.filter { val d = VideoDatum.von(it); d <= 0 || d >= grenze || it.url == behalten })
+                        })
+                    }
+                    DropdownMenuItem(text = { Text("‹ Zurück") }, onClick = { alter = false })
+                } else {
+                    DropdownMenuItem(text = { Text("✓ Gesehene entfernen ($gesehene)") }, onClick = {
+                        anwenden(liste.filter { !Fortschritt.gesehen(it.url) || it.url == behalten })
+                    })
+                    DropdownMenuItem(text = { Text("⏳ Älter als … ›") }, onClick = { alter = true })
+                    DropdownMenuItem(text = { Text("⏸ Nur Angefangene behalten") }, onClick = {
+                        anwenden(liste.filter { val a = Fortschritt.anteil(it.url); (a != null && a > 0f && a < 1f) || it.url == behalten })
+                    })
+                    if (doppelte > 0) DropdownMenuItem(text = { Text("🔁 Doppelte entfernen ($doppelte)") }, onClick = {
+                        anwenden(liste.distinctBy { it.url })
+                    })
+                    androidx.compose.material3.HorizontalDivider()
+                    if (wiedergabe) DropdownMenuItem(
+                        text = { Text((if (Einst.videoGesehenWeg) "☑" else "☐") + " 🤖 Gesehene automatisch entfernen") },
+                        onClick = { Einst.videoGesehenWeg = !Einst.videoGesehenWeg }
+                    )
+                    DropdownMenuItem(text = { Text(loeschenText, color = Color(0xFFE53935)) }, onClick = {
+                        offen = false
+                        frage = true
+                    })
+                }
+            }
+        }
+    }
+    if (frage) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { frage = false },
+        title = { Text(loeschenText) },
+        text = { Text(if (loeschen != null) "Die Playlist wird gelöscht." else "Alle Videos werden aus der Liste genommen (das laufende bleibt). Rückgängig geht 10 Sekunden lang.") },
+        confirmButton = {
+            TextButton(onClick = {
+                frage = false
+                if (loeschen != null) loeschen() else anwenden(liste.filter { it.url == behalten })
+            }) { Text("Ja", color = Color(0xFFE53935)) }
+        },
+        dismissButton = { TextButton(onClick = { frage = false }) { Text("Abbrechen") } }
+    )
 }
 
 /** Kanal-Pill und Alter in einer Zeile (Playlists) */
