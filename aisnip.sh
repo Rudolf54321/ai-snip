@@ -29,12 +29,12 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 
 - ▶ **Weiterschauen aufräumen:** Oben im Feed eine Karte **nach oben wischen = entfernen**, **nach unten = in die 📺 Playlist**. In der Liste unter dem Video **nach rechts = entfernen**, **nach links = in die Playlist**. Der Fortschritt bleibt erhalten.
 - 🔴 **Lives oben im Feed:** Laufende Livestreams stehen ganz oben unter „🔴 Jetzt live“ – der zuletzt gestartete zuerst. Ist ein Live vorbei, rutscht es nach seiner Endzeit in den Feed: das zuletzt beendete oben.
-- 🔗 **Auch Links ohne Adresse als Karte:** WhatsApp schickt manchmal nur „Titel (www.youtube.com)“. AI Snip zeigt trotzdem eine Karte – YouTube-Videos werden über den Titel gefunden und bekommen Vorschaubild, Länge und ▶. Leichtere Schrift in allen Link-Karten.
+- 🔗 **Auch Links ohne Adresse als Karte:** WhatsApp schickt manchmal nur „Titel (www.youtube.com)“. AI Snip zeigt trotzdem eine Karte – YouTube-Videos werden über den Titel gesucht; findet die Suche sie nicht, holt der Sende-Helfer die Adresse beim Antippen direkt aus WhatsApp – danach Vorschaubild, Länge und ▶. Leichtere Schrift in allen Link-Karten.
 - 🔗 **Link-Bilder in voller Größe:** Die Karte passt sich dem Bild an, nichts wird mehr abgeschnitten.
 - 🔎 **„Was ist das?“** statt „Lohnt sich?“ – die KI erklärt das Produkt kurz: was es ist, wofür, das Besondere, Preis.
 - 🐞 Bei „Lohnt sich?“ erschien unsauberer Code-Text, und Preise aus manchen Shops waren 100-mal zu hoch – behoben.
 - 🐞 **Zitat auf Links:** Antwortest du per Wischen auf einen Link, findet der Sende-Helfer die Nachricht in WhatsApp jetzt über den Titel der Vorschau bzw. die Seite – das Zitat kommt mit.
-- ✍ **Leichte Schrift in den Sprechblasen** – neue Nachrichten nur etwas kräftiger.
+- ✍ **Schrift in den Sprechblasen normal** – neue Nachrichten etwas kräftiger.
 - ⚡ **KI-Wechsel ohne Warten:** Ist „automatisch wechseln“ an, springt AI Snip bei Limit oder Überlastung sofort zum nächsten Anbieter – auch bei Fragen mit Websuche. Hängt ein Anbieter, wird nach spätestens 45 Sekunden gewechselt.
 
 ## Neu in AI Snip 3.37 – Links als schöne Karten
@@ -13168,6 +13168,12 @@ object LinkOhneAdresse {
 
     fun istYoutube(host: String) = host.lowercase().let { it.endsWith("youtube.com") || it.endsWith("youtu.be") }
 
+    /** Adresse von Hand bzw. vom Sende-Helfer gefunden (aus dem WhatsApp-Chat gelesen) */
+    fun setzen(titel: String, url: String) {
+        gefunden[titel] = url
+        sp().edit().putString("r_" + titel.hashCode(), url).apply()
+    }
+
     /** Gefundene Video-Adresse zum Titel (gespeichert) */
     fun adresse(titel: String): String? = gefunden[titel] ?: sp().getString("r_" + titel.hashCode(), null)?.also { gefunden[titel] = it }
 
@@ -13185,12 +13191,15 @@ object LinkOhneAdresse {
                 val w = woerter(t).toSet()
                 return gesucht.count { it in w } >= (gesucht.size * 0.75).toInt().coerceAtLeast(1)
             }
-            var liste = VideoModul.suche(ctx, anfang, 8)
-            var treffer = liste.firstOrNull { passt(it.titel) }
-            if (treffer == null && gesucht.size > 6) {
-                // Zweiter Versuch mit den ersten Wörtern
-                liste = VideoModul.suche(ctx, gesucht.take(6).joinToString(" "), 8)
+            // Mehrere Anläufe: genauer Wortlaut in Anführungszeichen (findet auch Shorts), dann frei, dann die ersten Wörter
+            val anfragen = listOf("\"$anfang\"", anfang, gesucht.take(6).joinToString(" ") + " shorts").distinct()
+            var liste: List<VideoModul.Treffer> = emptyList()
+            var treffer: VideoModul.Treffer? = null
+            for ((nr, q) in anfragen.withIndex()) {
+                if (nr > 0 && !YtBremse.warten(nutzer = true)) break
+                liste = VideoModul.suche(ctx, q, 10)
                 treffer = liste.firstOrNull { passt(it.titel) }
+                if (treffer != null) break
             }
             if (treffer == null) {
                 DevLog.log("E768", "YouTube-Link nicht gefunden: „$anfang“ – erster Treffer: „${liste.firstOrNull()?.titel ?: "keiner"}“")
@@ -13203,6 +13212,33 @@ object LinkOhneAdresse {
         } finally {
             sucht.remove(titel)
         }
+    }
+}
+
+/**
+ * 🔎 Steht die Adresse nur in WhatsApp, liest der Sende-Helfer sie dort ab, sobald du den Chat über die Karte öffnest
+ * (die unterste sichtbare YouTube-Adresse) – danach hat die Karte Bild, Länge und ▶.
+ */
+object LinkSammler {
+    @Volatile
+    var bis = 0L
+        private set
+    @Volatile
+    private var titel = ""
+
+    fun scharf(t: String) {
+        titel = t
+        bis = System.currentTimeMillis() + 90_000L
+    }
+
+    fun aktiv() = titel.isNotBlank() && System.currentTimeMillis() < bis
+
+    fun gefunden(url: String) {
+        val t = titel
+        if (t.isBlank()) return
+        LinkOhneAdresse.setzen(t, url)
+        titel = ""
+        bis = 0L
     }
 }
 
@@ -13219,7 +13255,11 @@ fun LinkKarteOhneAdresse(titel: String, host: String, ich: Boolean, imMessenger:
     }
     val flaeche = MaterialTheme.colorScheme.surface.copy(alpha = if (ich) 0.35f else 0.45f)
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(flaeche).clickable { imMessenger() }
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(flaeche).clickable {
+            // Sende-Helfer an: er liest die Adresse in WhatsApp ab
+            if (yt && titel.isNotBlank()) LinkSammler.scharf(titel)
+            imMessenger()
+        }
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
@@ -13232,7 +13272,8 @@ fun LinkKarteOhneAdresse(titel: String, host: String, ich: Boolean, imMessenger:
             style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Light, maxLines = 3, overflow = TextOverflow.Ellipsis
         )
         Text(
-            "Die Adresse zeigt WhatsApp nur im Chat – antippen öffnet ihn",
+            if (yt && titel.isNotBlank()) "Antippen öffnet den Chat in WhatsApp – mit Sende-Helfer holt AI Snip dabei das Video, danach läuft es hier"
+            else "Die Adresse zeigt WhatsApp nur im Chat – antippen öffnet ihn",
             style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Light, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
@@ -17670,6 +17711,20 @@ class SendeHelfer : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (WaEinrichter.laeuft) return
+        // 🔎 Link-Sammler: YouTube-Adresse aus dem offenen WhatsApp-Chat ablesen (nur kurz nach dem Antippen einer Link-Karte)
+        if (LinkSammler.aktiv() && event?.packageName?.toString()?.startsWith("com.whatsapp") == true) {
+            val jetzt = System.currentTimeMillis()
+            if (jetzt - linkZuletzt > 400) {
+                linkZuletzt = jetzt
+                try {
+                    val yt = Regex("https?://(www\\.|m\\.)?(youtube\\.com/(watch\\?v=|shorts/|live/)|youtu\\.be/)[A-Za-z0-9_\\-?=&]+")
+                    val treffer = suche(wurzeln()) { n -> n.isVisibleToUser && yt.containsMatchIn(n.text?.toString() ?: "") }
+                        .maxByOrNull { oben(it) }
+                    treffer?.text?.toString()?.let { yt.find(it)?.value }?.let { LinkSammler.gefunden(it) }
+                } catch (_: Exception) {
+                }
+            }
+        }
         // Zitat / Reaktion / Anruf in WhatsApp (geht vor normalem Einsetzen)
         aktion?.let { x ->
             if (event?.packageName?.toString() == x.pkg) {
@@ -17715,6 +17770,8 @@ class SendeHelfer : AccessibilityService() {
     }
 
     override fun onInterrupt() {}
+
+    private var linkZuletzt = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -34294,7 +34351,7 @@ fun ChatKarte(
                                 // Uhrzeit klein unten rechts – in der letzten Zeile, wenn Platz ist
                                 TextMitZeit(
                                     anzeige, zeitFmt.format(Date(m.ts)),
-                                    fett = if (istNeu) FontWeight.Normal else FontWeight.Light
+                                    fett = if (istNeu) FontWeight.Medium else FontWeight.Normal
                                 )
                             } else if (!zeitAufFoto && !zeitInTon) {
                                 Text(
@@ -34459,7 +34516,7 @@ fun absenderFarbe(name: String): Color {
  * sonst in einer eigenen kleinen Zeile darunter.
  */
 @Composable
-fun TextMitZeit(text: String, zeit: String, fett: FontWeight = FontWeight.Light) {
+fun TextMitZeit(text: String, zeit: String, fett: FontWeight = FontWeight.Normal) {
     val farbe = LocalContentColor.current.copy(alpha = 0.65f)
     var textLayout: androidx.compose.ui.text.TextLayoutResult? = null
     androidx.compose.ui.layout.Layout(content = {
