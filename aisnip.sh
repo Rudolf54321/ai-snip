@@ -31,6 +31,7 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - ⏩ **1× · 1,5× · 2×** zum Antippen, solange die Nachricht läuft. Beim Abspielen zählt die Zeit mit.
 - 🟢 **Ungehört / gehört:** Neue Sprachnachrichten haben einen grünen Punkt, bis du sie abspielst.
 - 📖 **Chat aufklappen:** Alles gelesen → er springt ans Ende, die letzte Nachricht steht direkt über dem Schreibfeld. Gibt es Neues → die erste neue Nachricht steht oben, du kannst gleich loslesen.
+- 🐞 Nach einer Antwort entstand manchmal ein falscher Chat „Du“ (WhatsApp nennt dich im Titel so) – jetzt landet alles im richtigen Chat, schon entstandene „Du“-Chats werden automatisch einsortiert.
 - 🙋 **Deine eigenen** stehen rechts in deiner Farbe – mit der Tonwelle deiner Aufnahme und „✓ übergeben“.
 
 ## Neu in AI Snip 3.35 – Lebendige 🎤-Taste & Foto-Collagen
@@ -7019,6 +7020,14 @@ object ChatName {
         Regex("""\s*[:·–-]\s*\d+\s+(neue\s+|new\s+)?(nachrichten|nachricht|messages?)\s*$""", I)
     )
 
+    /** So nennen Messenger dich selbst – nie ein echter Chat-Name */
+    val SELBST = setOf("du", "you", "ich", "me")
+
+    fun istSelbst(name: String?, eigener: String? = null): Boolean {
+        val n = normal(name ?: return false).lowercase()
+        return n in SELBST || (eigener != null && n == normal(eigener).lowercase())
+    }
+
     fun normal(chat: String): String {
         val sauber = LEER.replace(UNSICHTBAR.replace(chat, ""), " ").trim()
         var c = sauber
@@ -7815,6 +7824,38 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "aisnip.db", 
         db.execSQL("CREATE TABLE IF NOT EXISTS merk(url TEXT PRIMARY KEY, titel TEXT, quelle TEXT, ts INTEGER, bild TEXT DEFAULT '', text TEXT DEFAULT '', paket INTEGER DEFAULT 0)")
         db.execSQL("CREATE TABLE IF NOT EXISTS quellen(url TEXT PRIMARY KEY, name TEXT, aktiv INTEGER, fav INTEGER DEFAULT 0)")
         db.execSQL("CREATE TABLE IF NOT EXISTS feed(link TEXT PRIMARY KEY, titel TEXT, quelle TEXT, beschreibung TEXT, ts INTEGER, gelesen INTEGER DEFAULT 0, bild TEXT DEFAULT '', herkunft TEXT DEFAULT '', herkunft_url TEXT DEFAULT '', video INTEGER DEFAULT 0, weg INTEGER DEFAULT 0, region TEXT DEFAULT '', interesse TEXT DEFAULT '', original TEXT DEFAULT '', thema TEXT DEFAULT '', bezahl INTEGER DEFAULT 0)")
+    }
+
+    /**
+     * Reparatur: Falsche Chats „Du“/„You“ (entstanden nach einer Antwort) in den richtigen Chat einsortieren –
+     * der richtige ist die eine andere Person darin. Doppelte Nachrichten fallen dabei weg.
+     */
+    fun selbstChatsReparieren(): Int {
+        var n = 0
+        val db = writableDatabase
+        val chats = db.rawQuery("SELECT DISTINCT pkg, chat FROM msg", null).use { c ->
+            val l = mutableListOf<Pair<String, String>>()
+            while (c.moveToNext()) l += c.getString(0) to c.getString(1)
+            l
+        }.filter { ChatName.istSelbst(it.second) }
+        for ((pkg, chat) in chats) {
+            val andere = db.rawQuery("SELECT DISTINCT sender FROM msg WHERE pkg = ? AND chat = ? AND sender != 'Ich'", arrayOf(pkg, chat)).use { c ->
+                val l = mutableListOf<String>()
+                while (c.moveToNext()) l += c.getString(0)
+                l
+            }.filter { !ChatName.istSelbst(it) }
+            if (andere.size != 1) continue
+            val ziel = andere[0]
+            // Gleiche Nachricht schon im richtigen Chat → hier löschen, sonst umziehen
+            db.execSQL(
+                "DELETE FROM msg WHERE pkg = ? AND chat = ? AND EXISTS (SELECT 1 FROM msg z WHERE z.pkg = msg.pkg AND z.chat = ? " +
+                    "AND z.sender = msg.sender AND z.text = msg.text AND ABS(z.ts - msg.ts) < 120000)",
+                arrayOf(pkg, chat, ziel)
+            )
+            val cv = ContentValues().apply { put("chat", ziel) }
+            n += db.update("msg", cv, "pkg = ? AND chat = ?", arrayOf(pkg, chat))
+        }
+        return n
     }
 
     fun insertMsg(m: Msg, schluessel: String): Boolean {
@@ -12938,7 +12979,18 @@ class Listener : NotificationListenerService() {
         val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
         var letzterChat: String? = null
         if (style != null && style.messages.isNotEmpty()) {
-            val chat = ChatName.normal(style.conversationTitle?.toString() ?: titel ?: label)
+            // Nach einer Antwort schickt WhatsApp die Benachrichtigung neu – bei Einzelchats steht dann oft „Du“ als Titel.
+            // Dann zählt der Name der anderen Person aus den Nachrichten, sonst entstünde ein falscher Chat „Du“.
+            val eigenerName = style.user.name?.toString()
+            val titelRoh = style.conversationTitle?.toString() ?: titel ?: label
+            val chatRoh = if (style.conversationTitle == null && ChatName.istSelbst(titelRoh, eigenerName)) {
+                style.messages.lastOrNull { m ->
+                    val p = m.person
+                    p != null && !(style.user.key != null && p.key == style.user.key) && !ChatName.istSelbst(p.name?.toString(), eigenerName)
+                }?.person?.name?.toString() ?: titelRoh
+            } else titelRoh
+            if (ChatName.istSelbst(chatRoh, eigenerName)) return
+            val chat = ChatName.normal(chatRoh)
             if ("$pkg|$chat" in excl) return
             letzterChat = chat
             for (m in style.messages) {
@@ -13405,6 +13457,14 @@ class MainActivity : FragmentActivity() {
         Start.seite = intent?.getStringExtra("seite")
         Start.vorlesen = intent?.getBooleanExtra("vorlesen", false) == true
         videoAnnehmen(intent)
+        // Falsche Chats „Du“ (nach einer Antwort entstanden) still in den richtigen Chat einsortieren
+        Thread {
+            try {
+                if (Db.get(applicationContext).selbstChatsReparieren() > 0) Live.rev++
+            } catch (e: Exception) {
+                DevLog.log("E120", "Chat „Du“ nicht einsortierbar", e)
+            }
+        }.start()
         scanAnnehmen(intent)
         hoerlisteAnnehmen(intent)
         setContent {
