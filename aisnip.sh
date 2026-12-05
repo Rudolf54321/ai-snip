@@ -29,6 +29,8 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 
 - 📰 **Artikel ohne normale Absätze:** Seiten, die ihren Text mit Zeilenumbrüchen statt Absätzen setzen (z. B. aktiencheck.de) oder ihn nur im Seiten-Code mitliefern, liest AI Snip jetzt auch.
 - 🎬 **Video-Abzeichen schlanker:** „Beendet · 56:05“ ohne Haken, grün, leicht durchscheinend; alle Abzeichen (Länge, LIVE) liegen eng um die Schrift.
+- 🐞 **Kanalnamen in den Playlists** waren im dunklen Design kaum lesbar – jetzt in heller Kanalfarbe.
+- 📺 **Playlists bleiben, wie du sie verlassen hast:** aufgeklappt oder zu – auch nach einem Neustart.
 - 🌐 **Text kommt erst per JavaScript?** Dann lädt AI Snip die Seite automatisch im unsichtbaren Browser und liest sie nochmal – statt gleich „Kein Artikeltext gefunden“.
 
 ## Neu in AI Snip 3.42 – Feed kompakter
@@ -9211,6 +9213,8 @@ object Einst {
     var videoRunter by BoolP("video_runter", true)
     /** 3.40: Schwarze Ränder – "auto" (weg, wenn erkannt) · "fuellen" · "ganz" */
     var videoFuellen by StrP("video_fuellen", "auto")
+    /** 3.43: aufgeklappte Playlists (IDs, „wiedergabe“) */
+    var playlistsOffen by StrP("playlists_offen", "")
     var videoMini by BoolP("video_mini", true)
     /** 3.27: 📺 Playlist automatisch weiter · ⏭ SponsorBlock */
     var videoAutoWeiter by BoolP("video_auto_weiter", true)
@@ -41748,13 +41752,23 @@ private fun LazyListScope.playlistsListe(rollen: LazyListState) {
     item(key = "pl_neu") { NeuePlaylist() }
 }
 
+/** Merkt sich, welche Playlists aufgeklappt sind – auch nach dem Verlassen und Neustart */
+private object PlOffen {
+    private fun alle() = Einst.playlistsOffen.split(',').filter { it.isNotBlank() }
+    fun ist(id: String) = id in alle()
+    fun umschalten(id: String) {
+        val l = alle()
+        Einst.playlistsOffen = (if (id in l) l - id else l + id).joinToString(",")
+    }
+}
+
 @Composable
 private fun WiedergabeKarte(rollen: LazyListState) {
     val ctx = LocalContext.current
-    var offen by remember { mutableStateOf(false) }
+    val offen = PlOffen.ist("wiedergabe")
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth().clickable { offen = !offen }, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().clickable { PlOffen.umschalten("wiedergabe") }, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("📺 Wiedergabe", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text(
@@ -41780,12 +41794,12 @@ private fun WiedergabeKarte(rollen: LazyListState) {
 @Composable
 private fun PlaylistKarte(p: Playlists.Pl, rollen: LazyListState) {
     val ctx = LocalContext.current
-    var offen by remember { mutableStateOf(false) }
+    val offen = PlOffen.ist(p.id)
     var menue by remember { mutableStateOf(false) }
     var umbenennen by remember { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth().clickable { offen = !offen }, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().clickable { PlOffen.umschalten(p.id) }, verticalAlignment = Alignment.CenterVertically) {
                 val erstes = p.videos.firstOrNull()
                 VideoVorschau(erstes?.bild.orEmpty(), 0, Modifier.size(width = 72.dp, height = 40.dp))
                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
@@ -43385,7 +43399,7 @@ fun SortierKnopf(liste: List<VideoEintrag>, dunkel: Boolean, setzen: (List<Video
 fun KanalUndAlter(e: VideoEintrag, dunkel: Boolean) {
     val d = VideoDatum.von(e)
     Row(verticalAlignment = Alignment.CenterVertically) {
-        KanalPill(e.kanal, Modifier.weight(1f, fill = false), dunkel = dunkel)
+        KanalPill(e.kanal, Modifier.weight(1f, fill = false), dunkel = if (dunkel) true else null) // sonst nach Hell/Dunkel-Modus
         if (d > 0) Text(
             "  " + vorZeit(d), style = MaterialTheme.typography.labelSmall, maxLines = 1,
             color = if (dunkel) Color.White.copy(alpha = 0.6f) else MaterialTheme.colorScheme.onSurfaceVariant
