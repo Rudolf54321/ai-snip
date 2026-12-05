@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.37 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.38 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,15 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.38 – Weiterschauen aufräumen
+
+- ▶ **Weiterschauen aufräumen:** Oben im Feed eine Karte **nach oben wischen = entfernen**, **nach unten = in die 📺 Playlist**. In der Liste unter dem Video **nach rechts = entfernen**, **nach links = in die Playlist**. Der Fortschritt bleibt erhalten.
+- 🔗 **Link-Bilder in voller Größe:** Die Karte passt sich dem Bild an, nichts wird mehr abgeschnitten.
+- 🔎 **„Was ist das?“** statt „Lohnt sich?“ – die KI erklärt das Produkt kurz: was es ist, wofür, das Besondere, Preis.
+- 🐞 Bei „Lohnt sich?“ erschien unsauberer Code-Text, und Preise aus manchen Shops waren 100-mal zu hoch – behoben.
+- 🐞 **Zitat auf Links:** Antwortest du per Wischen auf einen Link, findet der Sende-Helfer die Nachricht in WhatsApp jetzt über den Titel der Vorschau bzw. die Seite – das Zitat kommt mit.
+- ⚡ **KI-Wechsel ohne Warten:** Ist „automatisch wechseln“ an, springt AI Snip bei Limit oder Überlastung sofort zum nächsten Anbieter – auch bei Fragen mit Websuche. Hängt ein Anbieter, wird nach spätestens 45 Sekunden gewechselt.
+
 ## Neu in AI Snip 3.37 – Links als schöne Karten
 
 - 🔗 **Link-Karten im Chat:** Bild, Titel, Beschreibung und die Seite – statt langer, kryptischer Adressen.
@@ -533,7 +542,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.37
+3.38
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -2032,8 +2041,10 @@ object Ai {
                 if (e.code != "E202" && e.code != "E203") throw e
                 letzter = e
                 DevLog.log(e.code, "Versuch ${versuch + 1}/3: ${e.message}")
-                // Limit: sofort zum nächsten Anbieter; ohne Ausweich nur kurze Wartezeiten (≤ 15 s) einmal abwarten
-                if (e.code == "E202" && (e.warte < 0 || e.warte > 15 || ausweichBereit.get() == true || versuch >= 1)) throw e
+                // Gibt es einen Ausweich-Anbieter: bei Limit UND Überlastung sofort wechseln – kein Warten, kein zweiter Versuch
+                if (ausweichBereit.get() == true) throw e
+                // Ohne Ausweich: nur kurze Wartezeiten (≤ 15 s) einmal abwarten
+                if (e.code == "E202" && (e.warte < 0 || e.warte > 15 || versuch >= 1)) throw e
                 if (versuch < 2) {
                     if (e.code == "E202") warten((if (e.warte > 0) e.warte + 1 else 8).coerceIn(3, 16))
                     else Thread.sleep(if (versuch == 0) 2_000L else 5_000L)
@@ -2109,8 +2120,10 @@ object Ai {
             val c = URL(url).openConnection() as HttpURLConnection
             con = c
             c.requestMethod = "POST"
-            c.connectTimeout = 20_000
-            c.readTimeout = 120_000
+            // Mit Ausweich-Anbieter nicht ewig auf einen hängenden Anbieter warten (Websuche braucht aber etwas Zeit)
+            val ausweich = ausweichBereit.get() == true
+            c.connectTimeout = if (ausweich) 10_000 else 20_000
+            c.readTimeout = if (ausweich) 45_000 else 120_000
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             for ((k, v) in headers) c.setRequestProperty(k, v)
@@ -12892,6 +12905,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -13041,7 +13055,8 @@ object Links {
         var preis = meta(html, "product:price:amount", "og:price:amount", "price")
         var waehrung = meta(html, "product:price:currency", "og:price:currency", "priceCurrency")
         if (preis.isBlank()) {
-            Regex("\"price\"\\s*:\\s*\"?([0-9]+(?:[.,][0-9]{1,2})?)\"?").find(html)?.let { preis = it.groupValues[1] }
+            // Nur Preise mit Komma/Punkt-Cents (z. B. "135.99") – reine Zahlen sind oft Cent-Beträge
+            Regex("\"price\"\\s*:\\s*\"?([0-9]+[.,][0-9]{2})\"?").find(html)?.let { preis = it.groupValues[1] }
             if (waehrung.isBlank()) Regex("\"priceCurrency\"\\s*:\\s*\"([A-Z]{3})\"").find(html)?.let { waehrung = it.groupValues[1] }
         }
         val istShop = preis.isNotBlank() || ogTyp.contains("product") || html.contains("\"@type\":\"Product\"") || html.contains("\"@type\": \"Product\"")
@@ -13107,11 +13122,12 @@ object Links {
     fun istKurzlink(url: String) = host(url).lowercase() in KURZ
 
     private fun schreiben(i: LinkInfo) = JSONObject().put("u", i.url).put("z", i.ziel).put("t", i.titel).put("x", i.text).put("b", i.bild)
-        .put("a", i.art).put("p", i.preis).put("m", i.minuten).put("w", i.warnung).put("k", i.kanal).toString()
+        .put("a", i.art).put("p", i.preis).put("m", i.minuten).put("w", i.warnung).put("k", i.kanal).put("v", 2).toString()
 
     private fun lesen(s: String): LinkInfo? = try {
         val o = JSONObject(s)
-        LinkInfo(
+        // Ältere Vorschauen (falscher Preis aus Cent-Beträgen) neu laden
+        if (o.optInt("v") < 2) null else LinkInfo(
             o.optString("u"), o.optString("z"), o.optString("t"), o.optString("x"), o.optString("b"), o.optString("a", "seite"),
             o.optString("p"), o.optInt("m"), o.optString("w"), o.optString("k"), fertig = true
         )
@@ -13133,19 +13149,20 @@ object Links {
 object LinkKi {
     private fun sp() = App.ctx.getSharedPreferences("links", Context.MODE_PRIVATE)
     /** [url] = Link wie im Chat (Schlüssel), [ziel] = aufgelöste Adresse (wird gelesen) */
-    fun gespeichert(art: String, url: String): String? = sp().getString("$art${url.hashCode()}", null)
+    private fun k(art: String, url: String) = "ki_${art}_${url.hashCode()}"
+    fun gespeichert(art: String, url: String): String? = sp().getString(k(art, url), null)?.takeIf { !it.trimStart().startsWith("{") }
 
     suspend fun fragen(art: String, url: String, ziel: String, frage: String): String {
         gespeichert(art, url)?.let { return it }
         val a = ArtikelLeser.ladeOnline(ziel)
         val t = Ai.frage(a, frage).text.trim()
-        sp().edit().putString("$art${url.hashCode()}", t).apply()
+        sp().edit().putString(k(art, url), t).apply()
         return t
     }
 
     const val WORUM = "Worum geht es auf dieser Seite? Antworte in genau einem kurzen Satz, ohne Einleitung."
-    const val LOHNT = "Lohnt sich das? Antworte kurz und ehrlich in 4 Punkten mit Emoji: ✅ Was es kann · 👤 Für wen es taugt · ⚠ Haken / worauf achten · 💡 Fazit in einem Satz. " +
-        "Nur aus der Seite, keine erfundenen Fakten; fehlt etwas, sag es."
+    const val WAS = "Was ist das? Erkläre es einfach und kurz auf Deutsch in 4 kurzen Zeilen mit Emoji am Anfang: " +
+        "🔎 Was es ist · 🛠 Wofür man es braucht · ✨ Das Besondere · 💶 Preis (falls genannt). Nur aus der Seite, nichts erfinden."
 }
 
 /**
@@ -13211,8 +13228,8 @@ fun LinkKarte(url: String, ich: Boolean = false) {
                 VideoVorschau(i.bild, 0L, Modifier.fillMaxWidth().aspectRatio(16f / 9f), url = i.url)
             } else if (i.bild.isNotBlank()) {
                 AsyncImage(
-                    model = i.bild, contentDescription = null, contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(1.91f)
+                    model = i.bild, contentDescription = null, contentScale = ContentScale.FillWidth,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
                 )
             }
             Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -13264,7 +13281,7 @@ fun LinkKarte(url: String, ich: Boolean = false) {
                 // Kleine Aktionen
                 if (i.art != "yt" && i.art != "pdf" && i.art != "karte") Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     LinkChip("📝 Zusammenfassen") { oeffnen() }
-                    if (i.art == "shop") LinkChip("💡 Lohnt sich?") { ki("💡 Lohnt sich das?", "l", LinkKi.LOHNT) }
+                    if (i.art == "shop") LinkChip("🔎 Was ist das?") { ki("🔎 Was ist das?", "was", LinkKi.WAS) }
                     else if (worum == null && !Einst.linkWorum) LinkChip("✨ Worum geht's?") {
                         worumLaeuft = true
                         scope.launch {
@@ -13975,6 +13992,8 @@ class MainActivity : FragmentActivity() {
                     VideoOverlayAnsicht()
                     // 📤 Teilen-Auswahl für Videos (aus Overlay, Feed, Playlists)
                     TeilenAuswahl()
+                    // Bild-in-Bild: nur das Video zeigen – egal, ob es aus dem Overlay, dem Feed oder der Video-Seite kam
+                    if (Video.pip) Box(Modifier.fillMaxSize().background(Color.Black)) { VideoFlaeche(Modifier.fillMaxSize()) }
                     if (!entsperrt) {
                         SperrScreen(onZurueck = { moveTaskToBack(true) }) { entsperren() }
                     }
@@ -15867,6 +15886,26 @@ object Zitieren {
 fun suchText(m: Msg): String =
     if (istPlatzhalter(m.text)) "" else m.text.replace(Regex("^\\s*[📷📸🖼🎥🎬📹🎤🎙]\\s*"), "").trim()
 
+/**
+ * Wie die Nachricht in WhatsApp aussieht – mehrere Möglichkeiten, getrennt durch „\n||\n“.
+ * Links zeigt WhatsApp als Vorschau (Titel, Seite) statt als Text aus der Benachrichtigung.
+ */
+fun suchAlternativen(text: String): String {
+    val links = Links.finden(text)
+    if (links.isEmpty()) return text
+    val alt = mutableListOf<String>()
+    // „🔗 Titel | https://…“ aus der Benachrichtigung → Titel
+    Regex("^\\s*🔗\\s*(.+?)\\s*\\|").find(text)?.groupValues?.get(1)?.trim()?.let { alt += it }
+    links.forEach { u ->
+        Links.info(u)?.titel?.takeIf { it.isNotBlank() }?.let { alt += it }
+        Links.host(u).takeIf { it.isNotBlank() }?.let { alt += it }
+    }
+    Links.ohneLinks(text).takeIf { it.length > 3 }?.let { alt += it }
+    alt += links
+    alt += text
+    return alt.map { it.trim() }.filter { it.isNotBlank() }.distinct().joinToString("\n||\n")
+}
+
 fun zitatZiel(m: Msg): ZitatZiel = ZitatZiel(m.id, m.sender, suchText(m), m.fotos().firstOrNull(), m.ts)
 
 private fun istWhatsApp(pkg: String) = pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b"
@@ -15905,7 +15944,7 @@ private fun anWhatsApp(ctx: Context, schluessel: String, m: Msg, emoji: String, 
         return
     }
     SendeHelfer.aktion = HelferAktion(
-        "reaktion", m.pkg, zielText = suchText(m), zeiten = HelferAktion.zeiten(m.ts), emoji = emoji,
+        "reaktion", m.pkg, zielText = suchAlternativen(suchText(m)), zeiten = HelferAktion.zeiten(m.ts), emoji = emoji,
         bis = System.currentTimeMillis() + 20_000
     ).also { it.entfernen = entfernen }
     if (HelferAktion.chatOeffnen(ctx, schluessel, m.pkg, einzelName)) {
@@ -17651,11 +17690,12 @@ class SendeHelfer : AccessibilityService() {
     /** Die Nachricht im offenen Chat finden – Text (bzw. Foto) und Uhrzeit, die unterste gewinnt. */
     private fun findeNachricht(a: HelferAktion, w: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
         if (a.zielText.isNotBlank()) {
-            val ziel = a.zielText.trim()
+            // Mehrere Möglichkeiten (z. B. bei Links: Titel der Vorschau, Seite, Adresse)
+            val ziele = a.zielText.split("\n||\n").map { it.trim() }.filter { it.isNotBlank() }
             val kandidaten = suche(w) { n ->
                 if (n.isEditable || !n.isVisibleToUser) return@suche false
                 val t = n.text?.toString()?.trim() ?: return@suche false
-                t == ziel || (ziel.length > 30 && t.startsWith(ziel.take(30)))
+                ziele.any { z -> t == z || (z.length > 30 && t.startsWith(z.take(30))) || (z.length >= 15 && t.contains(z)) }
             }
             if (kandidaten.isEmpty()) return null
             val mitZeit = kandidaten.filter { hatZeit(blase(it), a.zeiten) }
@@ -24917,7 +24957,7 @@ fun AntwortBereich(
                     // Echtes Zitat: Sende-Helfer öffnet WhatsApp, hält die Nachricht gedrückt, tippt „Antworten“ und sendet
                     Eigene.merken(key, t)
                     SendeHelfer.aktion = HelferAktion(
-                        "zitat", pkg, zielText = z.text, zeiten = HelferAktion.zeiten(z.ts), antwort = t,
+                        "zitat", pkg, zielText = suchAlternativen(z.text), zeiten = HelferAktion.zeiten(z.ts), antwort = t,
                         bis = System.currentTimeMillis() + 25_000, key = key
                     )
                     if (HelferAktion.chatOeffnen(ctx, key, pkg, if (einzel) chatName else null)) {
@@ -28071,8 +28111,9 @@ val HILFE = listOf(
     "Antworten aus AI Snip" to listOf(
         "🎤 Im leeren Schreibfeld: kurz tippen = diktieren (Text erscheint im Feld). Gedrückt halten = Sprachnachricht aufnehmen (Taste wird groß und grün) – loslassen = fertig, nach links ziehen = verwerfen (wird rot, fliegt in den 🗑), nach oben = einrasten und freihändig weiter (✓ antippen = fertig). Danach ▶ anhören, 🗑 oder ➤ Senden: AI Snip übergibt sie an WhatsApp, der Sende-Helfer tippt auf Senden (bei Gruppen wählst du den Chat). In WhatsApp kommt sie als Audiodatei an.",
         "🎤 Sprachnachrichten im Chat: ▶ abspielen, in der Tonwelle antippen = an die Stelle springen, 1× / 1,5× / 2× antippen = schneller. Grüner Punkt = noch nicht gehört. 📝 = abschreiben.",
-        "🔗 Links im Chat werden zu Karten: Bild, Titel, Beschreibung und Seite – bei YouTube mit Länge bzw. ● LIVE, bei Shops mit Preis, bei Artikeln mit Lesezeit. Antippen öffnet die Artikel-Ansicht (Zusammenfassen, Fragen, Vorlesen, Übersetzen, Merken) bzw. das Video. 💡 „Lohnt sich?“ bei Produkten, ✨ „Worum geht's?“ in einem Satz. Lange drücken = Browser, kopieren, teilen.",
+        "🔗 Links im Chat werden zu Karten: Bild, Titel, Beschreibung und Seite – bei YouTube mit Länge bzw. ● LIVE, bei Shops mit Preis, bei Artikeln mit Lesezeit. Antippen öffnet die Artikel-Ansicht (Zusammenfassen, Fragen, Vorlesen, Übersetzen, Merken) bzw. das Video. 🔎 „Was ist das?“ bei Produkten, ✨ „Worum geht's?“ in einem Satz. Lange drücken = Browser, kopieren, teilen.",
         "🛡 Link-Check: Kurzlinks (bit.ly & Co.) zeigen ihr echtes Ziel. Verdächtige Adressen (falsche Paket-/Bank-Seiten, seltsame Endungen) bekommen eine gelbe Warnung und fragen vor dem Öffnen nach.",
+        "▶ Weiterschauen: oben im Feed eine Karte nach oben wischen = entfernen, nach unten = in die 📺 Playlist. In der Liste unter dem Video nach rechts = entfernen, nach links = Playlist.",
         "🔗 Alle Links eines Chats: lange auf den Chat-Kopf drücken → „Links in diesem Chat“.",
         "🖼 Foto-Collagen: Mehrere Fotos derselben Person kurz hintereinander stehen in einer Blase. Antippen = Galerie mit ⤴ Weiterleiten, 💾 Speichern (Bilder/AI Snip), ✨ Beschreiben / 📝 Serie zusammenfassen, ▦ Übersicht mit Auswahl, ↩ Antworten.",
         "✨ bei leerem Feld: Antwortvorschläge – Sprachnachrichten im Chat werden dafür vorher automatisch abgeschrieben.",
@@ -36301,6 +36342,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.draw.alpha
 
 // =====================================================================
 // ▶ Fortschritt („wie weit geschaut?“), ✓ gesehen, Video-Längen
@@ -36324,6 +36366,25 @@ object Fortschritt {
     var weiterAb by mutableStateOf<Pair<String, Long>?>(null)
 
     fun schluessel(url: String) = SponsorBlock.id(url) ?: ("h" + url.hashCode())
+
+    /** Aus „▶ Weiterschauen“ ausgeblendet (der Fortschritt bleibt erhalten) */
+    var weiterWeg by mutableStateOf<Set<String>>(emptySet())
+        private set
+    private var wegGeladen = false
+
+    fun weiterVersteckt(url: String): Boolean {
+        if (!wegGeladen) {
+            wegGeladen = true
+            weiterWeg = spG(App.ctx).getStringSet("weiter_weg", emptySet())?.toSet() ?: emptySet()
+        }
+        return schluessel(url) in weiterWeg
+    }
+
+    fun weiterAusblenden(ctx: Context, url: String, weg: Boolean = true) {
+        weiterVersteckt(url)
+        weiterWeg = if (weg) weiterWeg + schluessel(url) else weiterWeg - schluessel(url)
+        spG(ctx).edit().putStringSet("weiter_weg", weiterWeg.toList().takeLast(500).toSet()).apply()
+    }
 
     private fun laden(ctx: Context) {
         if (geladen) return
@@ -36754,10 +36815,10 @@ fun KachelUmschalter() {
 @Composable
 fun WeiterschauenLeiste() {
     val ctx = LocalContext.current
-    val l = remember(VideoVerlauf.rev, Fortschritt.gesehenIds) {
+    val l = remember(VideoVerlauf.rev, Fortschritt.gesehenIds, Fortschritt.weiterWeg) {
         VideoVerlauf.eintraege(ctx).filter { j ->
             val a = Fortschritt.anteil(j.optString("url"))
-            a != null && a < 1f
+            a != null && a < 1f && !Fortschritt.weiterVersteckt(j.optString("url"))
         }.take(12)
     }
     if (l.isEmpty()) return
@@ -36768,15 +36829,70 @@ fun WeiterschauenLeiste() {
         Text("▶ Weiterschauen", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             treffer.forEach { t ->
-                Column(Modifier.width(168.dp).clickable {
-                    VideoListe.verlassen()
-                    VideoOverlay.oeffnen(ctx, t, treffer, "Weiterschauen")
-                }) {
-                    VideoVorschau(t.bild, t.dauer, Modifier.fillMaxWidth().aspectRatio(16f / 9f), false, t.url)
-                    Text(t.titel, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
-                }
+                androidx.compose.runtime.key(t.url) { WeiterKarte(t) { VideoListe.verlassen(); VideoOverlay.oeffnen(ctx, t, treffer, "Weiterschauen") } }
             }
         }
+    }
+}
+
+/** Eine Karte in „▶ Weiterschauen“: nach oben wischen = ausblenden, nach unten = in die 📺 Playlist */
+@Composable
+private fun WeiterKarte(t: VideoTreffer, tippen: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val grenze = with(LocalDensity.current) { 64.dp.toPx() }
+    val dy = remember { androidx.compose.animation.core.Animatable(0f) }
+    val hoch = (-dy.value / grenze).coerceIn(0f, 1f)
+    val runter = (dy.value / grenze).coerceIn(0f, 1f)
+    Column(
+        Modifier
+            .width(168.dp)
+            .graphicsLayer {
+                translationY = dy.value
+                alpha = 1f - 0.6f * hoch
+            }
+            .pointerInput(t.url) {
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        scope.launch {
+                            when {
+                                dy.value < -grenze -> {
+                                    dy.animateTo(-grenze * 3f, androidx.compose.animation.core.tween(180))
+                                    Fortschritt.weiterAusblenden(ctx, t.url)
+                                    android.widget.Toast.makeText(ctx, "Aus „Weiterschauen“ entfernt", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                                dy.value > grenze -> {
+                                    VideoListe.dazu(ctx, t.eintrag())
+                                    dy.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.6f))
+                                }
+                                else -> dy.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.7f))
+                            }
+                        }
+                    },
+                    onDragCancel = { scope.launch { dy.animateTo(0f) } }
+                ) { change, d ->
+                    change.consume()
+                    scope.launch { dy.snapTo((dy.value + d).coerceIn(-grenze * 2f, grenze * 1.5f)) }
+                }
+            }
+            .clickable { tippen() }
+    ) {
+        Box {
+            VideoVorschau(t.bild, t.dauer, Modifier.fillMaxWidth().aspectRatio(16f / 9f), false, t.url)
+            // Was beim Loslassen passiert
+            if (hoch > 0.05f || runter > 0.05f) Box(
+                Modifier.matchParentSize().background(
+                    (if (hoch > 0f) Color(0xFFD32F2F) else MaterialTheme.colorScheme.primary).copy(alpha = 0.55f * maxOf(hoch, runter))
+                ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    if (hoch > 0f) "🗑 Entfernen" else "📺＋ Playlist", color = Color.White, fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelLarge, modifier = Modifier.alpha(maxOf(hoch, runter))
+                )
+            }
+        }
+        Text(t.titel, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
@@ -38930,6 +39046,11 @@ object VideoOverlay {
     /** Videos, deren „Ähnliche“ schon geholt wurden (für endloses Nachladen) */
     private val erweitert = mutableSetOf<String>()
 
+    /** Ein Video aus der Liste darunter nehmen (z. B. aus „Weiterschauen“ ausgeblendet) */
+    fun ausListe(url: String) {
+        liste = liste.filter { it.url != url }
+    }
+
     /** Video öffnen – [liste] = Vorschläge darunter (leer = bei YouTube „Ähnliche Videos“) */
     fun oeffnen(
         ctx: Context, t: VideoTreffer, liste: List<VideoTreffer> = emptyList(), titel: String = "Zum Thema",
@@ -39470,10 +39591,26 @@ private fun ListenBereich() {
         }
         LazyColumn(state = zustand, modifier = Modifier.fillMaxSize()) {
             items(liste, key = { it.url }) { t ->
-                OverlayZeile(t, zeile, t.url == jetzt) {
-                    VideoListe.verlassen()
-                    VideoOverlay.oeffnen(ctx, t)
+                val zeigen: @Composable () -> Unit = {
+                    OverlayZeile(t, zeile, t.url == jetzt) {
+                        VideoListe.verlassen()
+                        VideoOverlay.oeffnen(ctx, t)
+                    }
                 }
+                // ▶ Weiterschauen: nach rechts = entfernen, nach links = in die 📺 Playlist
+                if (VideoOverlay.listenTitel == "Weiterschauen" && t.url != jetzt) {
+                    WischWeg(
+                        onWeg = {
+                            Fortschritt.weiterAusblenden(ctx, t.url)
+                            VideoOverlay.ausListe(t.url)
+                        },
+                        text = "Aus Weiterschauen entfernen",
+                        modifier = Modifier.animateItem(),
+                        onLinks = { VideoListe.dazu(ctx, t.eintrag()) },
+                        linksText = "📺＋ In die Playlist",
+                        linksFarbe = akzent
+                    ) { zeigen() }
+                } else Box(Modifier.animateItem()) { zeigen() }
             }
             if (!VideoOverlay.mehrDa && liste.size > 5) item(key = "ende") {
                 Text(
