@@ -30,6 +30,7 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - 🔊 **Vorlesen:** Neben „Kurz · Mittel · Ausführlich“ liest ein auffälliger Knopf die Auswertung der Kommentare vor – mit deiner gewohnten Stimme, ohne [#12]-Nummern. Läuft: grün mit Zeit und tanzenden Balken, antippen = Pause. Das Video hält dafür an und läuft danach an derselben Stelle weiter. Noch keine Auswertung da? Dann fasst AI Snip erst zusammen und liest dann vor.
 - ✨ **Mehr ▾:** Stimmung, Häufigste Fragen, Pro & Contra, Korrekturen – neu: 🔥 Meistgelikte Meinungen und 💡 Was fehlt im Video? Die zuletzt gewählte steht auf dem Knopf und lässt sich direkt wiederholen.
 - 🔊 📋 **In jeder Antwort-Karte:** vorlesen oder kopieren.
+- ⌨ **Tastatur schließt nach dem Senden** einer Nachricht.
 - ⌨ **Großer Anfangsbuchstabe:** Im Antwortfeld der Chats (und beim Fragen an die KI, Übersetzer, Playlist-Namen) beginnt die Tastatur jetzt mit einem Großbuchstaben.
 - 🐞 **Falscher Titel nach dem Weiterspringen der Playlist:** Titel, Kanal und Kommentare folgen jetzt dem laufenden Video.
 
@@ -25355,6 +25356,9 @@ fun AntwortFeld(
     val senden: () -> Unit = {
         emojis = false
         onSenden()
+        // Nach dem Absenden: Tastatur zu
+        fokusVerwalter.clearFocus()
+        tastatur?.hide()
     }
     BackHandler(enabled = emojis) { emojis = false }
     // Emoji-Auswahl offen: die umgebende Leiste scrollt nicht mit – sonst nimmt sie der Emoji-Liste das Wischen weg
