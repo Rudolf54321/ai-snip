@@ -678,7 +678,7 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
             android:launchMode="singleTop"
             android:resizeableActivity="true"
             android:supportsPictureInPicture="true"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="stateHidden|adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -696,7 +696,7 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
             android:label="AI Snip"
             android:taskAffinity=""
             android:theme="@style/Theme.AISnip.Overlay"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="stateHidden|adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -24189,7 +24189,15 @@ fun AntwortFeld(
     val gedrueckt by quelle.collectIsPressedAsState()
     LaunchedEffect(gedrueckt) { if (gedrueckt) emojis = false }
     // Zurück aus dem Messenger: Emoji-Auswahl zu
-    LaunchedEffect(Vordergrund.zurueck) { emojis = false }
+    // Zurück aus dem Hintergrund: keine Tastatur von allein – erst, wenn du ins Feld tippst
+    val fokusVerwalter = androidx.compose.ui.platform.LocalFocusManager.current
+    LaunchedEffect(Vordergrund.zurueck) {
+        emojis = false
+        if (Vordergrund.zurueck > 1) {
+            fokusVerwalter.clearFocus()
+            tastatur?.hide()
+        }
+    }
     val senden: () -> Unit = {
         emojis = false
         onSenden()
