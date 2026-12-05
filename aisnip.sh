@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.47 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.48 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,17 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.48 – Auswertung teilen
+
+- 📤 **In jeder Antwort-Karte der Kommentare:** teilen als
+  - 🖼 **Karte** (4:5, passt in WhatsApp ohne Beschnitt): Vorschaubild, Titel, Kanal, die wichtigsten Punkte und – wenn genannt – die Stimmung in Prozent,
+  - 📝 **ganzer Text** in WhatsApp-Schreibweise (*fett*, • Punkte),
+  - 🔊 **Sprachnachricht** – die Auswertung vorgelesen (KI- oder Handy-Stimme, höchstens ~5 Min.). Mit Sende-Helfer tippt AI Snip nach der Chat-Wahl selbst auf Senden,
+  - 📄 **PDF** mit allem: Bild, ganze Auswertung und die 10 meistgelikten Kommentare im Wortlaut,
+  - 🔗 **Video-Link**.
+- 🐞 Nach dem Senden blieb der Text manchmal im Eingabefeld stehen (die Tastatur schickte ihn beim Schließen nochmal) – behoben.
+- Auswahl und Ziel (WhatsApp oder andere App) bleiben gemerkt. Die Schritte werden nach dem Senden grün abgehakt.
+
 ## Neu in AI Snip 3.47 – Kommentare: mehr Wissen, mehrere Auswertungen
 
 - 💬 **Die KI kennt viel mehr Kommentare:** AI Snip lädt bis 1.000 Kommentare langsam von selbst nach (wie ein Mensch beim Scrollen) – dazu die **Antworten** der meistdiskutierten Kommentare (YouTube zählt sie in der Gesamtzahl mit, deshalb stand vorher „144 von 244“). „Alle auswerten“ geht bis 3.000. Bei einer YouTube-Sperre hört AI Snip sofort auf; das Video-Modul versucht es dann über Mobilfunk.
@@ -613,7 +624,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.47
+3.48
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -9247,6 +9258,9 @@ object Einst {
     var playlistsOffen by StrP("playlists_offen", "")
     /** 3.47: ✨ Mehr – angewählte Auswertungen (Kommentare) */
     var kommentarMehr by StrP("kommentar_mehr", "")
+    /** 3.48: 📤 Auswertung teilen – was mit soll und wohin */
+    var kommentarTeilen by StrP("kommentar_teilen", "karte,text,audio,link")
+    var kommentarZiel by StrP("kommentar_ziel", "wa")
     var videoMini by BoolP("video_mini", true)
     /** 3.27: 📺 Playlist automatisch weiter · ⏭ SponsorBlock */
     var videoAutoWeiter by BoolP("video_auto_weiter", true)
@@ -13012,6 +13026,437 @@ object KiStimme {
             throw AiFehler("E300", "Keine Verbindung für die KI-Stimme (${e.javaClass.simpleName})")
         } finally {
             con?.disconnect()
+        }
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/KommentarTeilen.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/KommentarTeilen.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
+import android.net.Uri
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * 📤 Kommentar-Auswertung teilen: 🖼 Karte · 📝 ganzer Text · 🔊 Sprachnachricht · 📄 PDF · 🔗 Video-Link.
+ * WhatsApp nimmt Bild, Audio und langen Text nicht als eine Nachricht – deshalb 3 Schritte hintereinander.
+ */
+class KommentarPaket(
+    val url: String, val titel: String, val kanal: String, val bild: String,
+    val frage: String, val text: String, val anzahl: Int
+)
+
+object KommentarTeilen {
+    private fun ordner(ctx: Context) = File(ctx.cacheDir, "teilen/kommentare").apply { mkdirs() }
+
+    fun link(url: String) = if (istYoutube(url)) kurzLink(url) else url
+
+    /** [#12]-Verweise weg */
+    private fun ohneNummern(t: String) = t.replace(Regex("\\s*\\[#\\d+(?:\\s*,\\s*#\\d+)*]"), "")
+
+    /** Markdown → WhatsApp-Schreibweise (*fett*, _kursiv_, • Punkte) */
+    fun waText(p: KommentarPaket, mitLink: Boolean): String {
+        var t = ohneNummern(p.text)
+        t = t.lines().joinToString("\n") { z ->
+            val s = z.trimEnd()
+            when {
+                Regex("^#{1,6}\\s+").containsMatchIn(s) -> "*" + s.replace(Regex("^#{1,6}\\s+"), "").replace("**", "").trim() + "*"
+                Regex("^\\s*[-*+]\\s+").containsMatchIn(s) -> s.replace(Regex("^(\\s*)[-*+]\\s+"), "$1• ")
+                else -> s
+            }
+        }
+        t = t.replace(Regex("\\*\\*(.+?)\\*\\*"), "\u0001$1\u0001")
+            .replace(Regex("(?<![*\\w])\\*(?!\\s)(.+?)(?<!\\s)\\*(?![*\\w])"), "_$1_")
+            .replace('\u0001', '*')
+        val kopf = "💬 *Was die Zuschauer sagen* – ${p.frage}\n🎬 ${p.titel}" + (if (p.kanal.isNotBlank()) " (${p.kanal})" else "") + "\n\n"
+        return kopf + t.trim() + (if (mitLink) "\n\n▶ " + link(p.url) else "") + "\n\n– zusammengefasst mit AI Snip"
+    }
+
+    /** 3–5 Kernpunkte für die Karte */
+    fun kernpunkte(text: String): String {
+        val klar = ohneNummern(text)
+        val punkte = klar.lines().map { it.trim() }
+            .filter { Regex("^[-*+•]\\s+").containsMatchIn(it) }
+            .map { it.replace(Regex("^[-*+•]\\s+"), "").replace("**", "").replace(Regex("(?<!\\w)\\*|\\*(?!\\w)"), "").trim() }
+            .filter { it.length > 8 }
+            .take(5)
+            .map { if (it.length > 120) it.take(117).trimEnd() + "…" else it }
+        if (punkte.isNotEmpty()) return punkte.joinToString("\n") { "• $it" }
+        val saetze = Regex("(?<=[.!?])\\s+").split(klar.replace(Regex("[#*]"), "").replace('\n', ' ')).filter { it.length > 20 }
+        return saetze.take(3).joinToString(" ").take(420)
+    }
+
+    /** „😊 62 % · 😐 20 % · 😠 18 %“, falls die Auswertung Prozente nennt */
+    fun stimmung(text: String): String? {
+        fun prozent(wort: String): Int? =
+            Regex("(\\d{1,3})\\s?%[^\\n]{0,25}?$wort", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)?.toIntOrNull()
+                ?: Regex("$wort[^\\n\\d]{0,25}?(\\d{1,3})\\s?%", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)?.toIntOrNull()
+        val pos = prozent("positiv")
+        val neu = prozent("neutral")
+        val neg = prozent("negativ")
+        if (listOfNotNull(pos, neu, neg).size < 2) return null
+        return listOfNotNull(pos?.let { "😊 $it %" }, neu?.let { "😐 $it %" }, neg?.let { "😠 $it %" }).joinToString(" · ")
+    }
+
+    suspend fun karte(ctx: Context, p: KommentarPaket): Bitmap {
+        val foto = if (p.bild.startsWith("http")) ladeBitmap(ctx, p.bild) else null
+        val text = "💬 Was die Zuschauer sagen\n\n" + kernpunkte(p.text) + (stimmung(p.text)?.let { "\n\n$it" } ?: "")
+        val quelle = "▶ " + listOf(p.kanal, if (p.anzahl > 0) "${p.anzahl} Kommentare" else "").filter { it.isNotBlank() }.joinToString(" · ")
+        return SnipKarte.erstelle(p.titel, quelle, text, foto, "chat", Einst.kartenStil)
+    }
+
+    suspend fun bildDatei(ctx: Context, b: Bitmap): File = withContext(Dispatchers.IO) {
+        File(ordner(ctx), "karte_${System.currentTimeMillis()}.png").also { f -> f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 92, it) } }
+    }
+
+    suspend fun audio(ctx: Context, p: KommentarPaket, fortschritt: (Int, Int) -> Unit): File {
+        val klar = ohneNummern(p.text).replace(Regex("[#*_`>]"), " ").replace(Regex("[ \\t]+"), " ")
+        val vorspann = "Was die Zuschauer zu „${p.titel}“ sagen. "
+        return Tonband.erstellen(ctx, vorspann + klar, File(ordner(ctx), "auswertung_${System.currentTimeMillis()}.ogg"), fortschritt)
+    }
+
+    /** 📄 PDF: Bild, Titel, Link, ganze Auswertung und die meistgelikten Kommentare im Wortlaut */
+    suspend fun pdf(ctx: Context, p: KommentarPaket): File = withContext(Dispatchers.IO) {
+        val doc = PdfDocument()
+        val w = 595
+        val h = 842
+        val rand = 40f
+        val breite = (w - 2 * rand).toInt()
+        var nr = 0
+        var seite: PdfDocument.Page? = null
+        var c: Canvas? = null
+        var y = 0f
+        fun neueSeite() {
+            seite?.let { doc.finishPage(it) }
+            nr++
+            seite = doc.startPage(PdfDocument.PageInfo.Builder(w, h, nr).create())
+            c = seite!!.canvas
+            y = rand
+        }
+        fun stift(groesse: Float, fett: Boolean = false, farbe: Int = 0xFF111111.toInt()) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = groesse
+            color = farbe
+            typeface = if (fett) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+        // Text zeilenweise setzen und bei Bedarf umbrechen
+        fun absatz(text: CharSequence, paint: TextPaint, einzug: Float = 0f, danach: Float = 6f) {
+            val l = StaticLayout.Builder.obtain(text, 0, text.length, paint, (breite - einzug).toInt())
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL).setLineSpacing(2f, 1f).build()
+            for (i in 0 until l.lineCount) {
+                val zh = (l.getLineBottom(i) - l.getLineTop(i)).toFloat()
+                if (y + zh > h - rand) neueSeite()
+                val cv = c ?: return
+                cv.save()
+                cv.translate(rand + einzug, y - l.getLineTop(i))
+                cv.clipRect(0f, l.getLineTop(i).toFloat(), (breite - einzug).toFloat(), l.getLineBottom(i).toFloat())
+                l.draw(cv)
+                cv.restore()
+                y += zh
+            }
+            y += danach
+        }
+        neueSeite()
+        // Kopf: Vorschaubild
+        val foto = if (p.bild.startsWith("http")) ladeBitmap(ctx, p.bild) else null
+        if (foto != null) {
+            val bh = (breite * 9f / 16f).toInt()
+            c!!.drawBitmap(foto, null, Rect(rand.toInt(), y.toInt(), (rand + breite).toInt(), y.toInt() + bh), Paint(Paint.FILTER_BITMAP_FLAG))
+            y += bh + 12f
+        }
+        absatz(p.titel, stift(17f, true), danach = 4f)
+        absatz(listOf(p.kanal, if (p.anzahl > 0) "${p.anzahl} Kommentare ausgewertet" else "").filter { it.isNotBlank() }.joinToString(" · "), stift(10f, farbe = 0xFF666666.toInt()), danach = 2f)
+        absatz("▶ " + link(p.url), stift(10f, farbe = 0xFF1A73E8.toInt()), danach = 14f)
+        absatz("💬 " + p.frage, stift(14f, true), danach = 8f)
+        // Auswertung (einfaches Markdown)
+        ohneNummern(p.text).lines().forEach { z ->
+            val s = z.trim()
+            when {
+                s.isBlank() -> y += 4f
+                s.startsWith("#") -> absatz(s.replace(Regex("^#+\\s*"), "").replace("**", ""), stift(12.5f, true), danach = 4f)
+                Regex("^[-*+•]\\s+").containsMatchIn(s) -> absatz("•  " + s.replace(Regex("^[-*+•]\\s+"), "").replace("**", "").replace("*", ""), stift(10.5f), einzug = 8f, danach = 3f)
+                else -> absatz(s.replace("**", "").replace("*", ""), stift(10.5f), danach = 4f)
+            }
+        }
+        // Meistgelikte Kommentare im Wortlaut
+        val top = if (Kommentare.url == p.url) Kommentare.liste.sortedByDescending { it.likes }.take(10) else emptyList()
+        if (top.isNotEmpty()) {
+            y += 10f
+            absatz("🔥 Meistgelikte Kommentare", stift(13f, true), danach = 6f)
+            top.forEach { k ->
+                absatz(k.autor + (if (k.likes > 0) "  ·  👍 ${k.likes}" else ""), stift(10f, true, 0xFF444444.toInt()), danach = 1f)
+                absatz(k.text.take(1200), stift(10f), danach = 8f)
+            }
+        }
+        y += 8f
+        absatz("Erstellt mit AI Snip", stift(8.5f, farbe = 0xFF999999.toInt()), danach = 0f)
+        seite?.let { doc.finishPage(it) }
+        val f = File(ordner(ctx), "Kommentare_${p.titel.take(40).replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim().replace(' ', '_')}.pdf")
+        f.outputStream().use { doc.writeTo(it) }
+        doc.close()
+        f
+    }
+
+    private fun uri(ctx: Context, f: File): Uri = FileProvider.getUriForFile(ctx, "com.mishkarockheart.aisnip.dateien", f)
+
+    private fun waDa(ctx: Context) = try {
+        ctx.packageManager.getPackageInfo("com.whatsapp", 0)
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun starten(ctx: Context, i: Intent, nachWa: Boolean) {
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (nachWa && waDa(ctx)) {
+            i.setPackage("com.whatsapp")
+            ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } else ctx.startActivity(Intent.createChooser(i, "Teilen").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    }
+
+    /** ① Karte (+ PDF) mit Titel und Link als Bildunterschrift */
+    fun karteSenden(ctx: Context, p: KommentarPaket, karte: File?, pdf: File?, mitLink: Boolean, nachWa: Boolean) {
+        val unter = "💬 " + p.titel + if (mitLink) "\n▶ " + link(p.url) else ""
+        val dateien = listOfNotNull(karte, pdf)
+        if (dateien.isEmpty()) return
+        val i = if (dateien.size == 1) Intent(Intent.ACTION_SEND).setType(if (karte != null) "image/png" else "application/pdf")
+            .putExtra(Intent.EXTRA_STREAM, uri(ctx, dateien[0]))
+        else Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
+            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(dateien.map { uri(ctx, it) }))
+        starten(ctx, i.putExtra(Intent.EXTRA_TEXT, unter), nachWa)
+    }
+
+    /** ② Ganzer Text */
+    fun textSenden(ctx: Context, p: KommentarPaket, mitLink: Boolean, nachWa: Boolean) {
+        starten(ctx, Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, waText(p, mitLink)), nachWa)
+    }
+
+    /** ③ Sprachnachricht – mit Sende-Helfer tippt AI Snip nach der Chat-Wahl selbst auf Senden */
+    fun audioSenden(ctx: Context, datei: File, nachWa: Boolean) {
+        val i = Intent(Intent.ACTION_SEND).setType("audio/ogg").putExtra(Intent.EXTRA_STREAM, uri(ctx, datei))
+        val wa = nachWa && waDa(ctx)
+        if (wa && SendeHelfer.aktiv(ctx)) {
+            SendeHelfer.aktion = HelferAktion("audio", "com.whatsapp", bis = System.currentTimeMillis() + 45_000)
+            Toast.makeText(ctx, "🔊 Chat in WhatsApp wählen – gesendet wird automatisch", Toast.LENGTH_LONG).show()
+        }
+        starten(ctx, i, nachWa)
+    }
+}
+
+/** 📤 Teilen-Bogen für eine Kommentar-Auswertung */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun KommentarTeilenBogen(p: KommentarPaket, schliessen: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val gewaehlt = Einst.kommentarTeilen.split(',').filter { it.isNotBlank() }.toSet()
+    fun an(k: String) = k in gewaehlt
+    fun umschalten(k: String) {
+        Einst.kommentarTeilen = (if (an(k)) gewaehlt - k else gewaehlt + k).joinToString(",")
+    }
+    val nachWa = Einst.kommentarZiel != "andere"
+    var karte by remember(p) { mutableStateOf<Bitmap?>(null) }
+    var karteDatei by remember(p) { mutableStateOf<File?>(null) }
+    var pdf by remember(p) { mutableStateOf<File?>(null) }
+    var pdfLaeuft by remember(p) { mutableStateOf(false) }
+    var ton by remember(p) { mutableStateOf<File?>(null) }
+    var tonStand by remember(p) { mutableStateOf<String?>(null) }
+    var erledigt by remember(p) { mutableStateOf(setOf<String>()) }
+
+    // Karte sofort bauen, Audio und PDF im Hintergrund vorbereiten
+    LaunchedEffect(p) {
+        karte = try {
+            KommentarTeilen.karte(ctx, p)
+        } catch (e: Exception) {
+            DevLog.log("E772", "Kommentar-Karte nicht erstellt", e)
+            null
+        }
+        karteDatei = karte?.let { KommentarTeilen.bildDatei(ctx, it) }
+    }
+    LaunchedEffect(p, an("audio")) {
+        if (!an("audio") || ton != null || tonStand != null) return@LaunchedEffect
+        tonStand = "🔊 Audio wird erstellt …"
+        try {
+            ton = KommentarTeilen.audio(ctx, p) { fertig, gesamt -> tonStand = "🔊 Audio wird erstellt … $fertig/$gesamt" }
+            tonStand = null
+        } catch (e: Exception) {
+            DevLog.log("E771", "Vorgelesenes Audio nicht erstellt", e)
+            tonStand = "⚠ Audio: " + fehlerText(e)
+        }
+    }
+    LaunchedEffect(p, an("pdf")) {
+        if (!an("pdf") || pdf != null || pdfLaeuft) return@LaunchedEffect
+        pdfLaeuft = true
+        pdf = try {
+            KommentarTeilen.pdf(ctx, p)
+        } catch (e: Exception) {
+            DevLog.log("E773", "PDF nicht erstellt", e)
+            null
+        }
+        pdfLaeuft = false
+    }
+
+    ModalBottomSheet(onDismissRequest = schliessen) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding().padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("📤 Auswertung teilen", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            // Vorschau der Karte
+            val k = karte
+            if (k != null) Image(
+                k.asImageBitmap(), "Vorschau", contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxWidth().aspectRatio(k.width.toFloat() / k.height).clip(RoundedCornerShape(12.dp))
+            ) else Box(Modifier.fillMaxWidth().height(140.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+
+            // Was soll mit?
+            @Composable
+            fun Wahl(key: String, text: String) {
+                val ja = an(key)
+                Text(
+                    (if (ja) "✓ " else "") + text, style = MaterialTheme.typography.labelLarge,
+                    color = if (ja) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .background(if (ja) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { umschalten(key) }.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Wahl("karte", "🖼 Karte"); Wahl("text", "📝 Text"); Wahl("audio", "🔊 Audio")
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Wahl("pdf", "📄 PDF"); Wahl("link", "🔗 Link")
+            }
+            // Wohin?
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("An:", style = MaterialTheme.typography.labelMedium)
+                listOf("wa" to "WhatsApp", "andere" to "Andere App").forEach { (key, n) ->
+                    val ja = (key == "andere") != nachWa
+                    Text(
+                        n, style = MaterialTheme.typography.labelMedium,
+                        color = if (ja) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.clip(RoundedCornerShape(50))
+                            .background(if (ja) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable { Einst.kommentarZiel = key }.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            Text(
+                "WhatsApp nimmt Bild, langen Text und Audio nicht als eine Nachricht – tippe die Schritte nacheinander, jeweils denselben Chat wählen.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            // Schritte
+            @Composable
+            fun Schritt(key: String, text: String, bereit: Boolean, hinweis: String? = null, tun: () -> Unit) {
+                val fertig = key in erledigt
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .background(if (fertig) SPIELT_GRUEN.copy(alpha = 0.2f) else MaterialTheme.colorScheme.primary.copy(alpha = if (bereit) 0.9f else 0.35f))
+                        .clickable(enabled = bereit) {
+                            try {
+                                tun()
+                                erledigt = erledigt + key
+                            } catch (e: Exception) {
+                                Toast.makeText(ctx, "⚠ " + fehlerText(e), Toast.LENGTH_LONG).show()
+                            }
+                        }.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            (if (fertig) "✓ " else "") + text, fontWeight = FontWeight.Bold,
+                            color = if (fertig) SPIELT_GRUEN else MaterialTheme.colorScheme.onPrimary
+                        )
+                        if (hinweis != null) Text(hinweis, style = MaterialTheme.typography.labelSmall, color = if (fertig) SPIELT_GRUEN else MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f))
+                    }
+                    if (!bereit) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                }
+            }
+            var n = 0
+            val mitLink = an("link")
+            if (an("karte") || an("pdf")) {
+                n++
+                val teile = listOfNotNull(if (an("karte")) "Karte" else null, if (an("pdf")) "PDF" else null).joinToString(" + ")
+                Schritt(
+                    "karte", "$n · 🖼 $teile senden",
+                    bereit = (!an("karte") || karteDatei != null) && (!an("pdf") || pdf != null),
+                    hinweis = if (mitLink) "mit Titel und Video-Link" else null
+                ) {
+                    KommentarTeilen.karteSenden(ctx, p, if (an("karte")) karteDatei else null, if (an("pdf")) pdf else null, mitLink, nachWa)
+                }
+            }
+            if (an("text")) {
+                n++
+                Schritt("text", "$n · 📝 Ganze Zusammenfassung senden", bereit = true, hinweis = "${p.text.length} Zeichen, fett & Punkte wie in WhatsApp") {
+                    KommentarTeilen.textSenden(ctx, p, mitLink && !an("karte") && !an("pdf"), nachWa)
+                }
+            }
+            if (an("audio")) {
+                n++
+                val t = ton
+                Schritt(
+                    "audio", "$n · 🔊 " + (if (nachWa) "Sprachnachricht" else "Audio") + " senden", bereit = t != null,
+                    hinweis = tonStand ?: "vorgelesen, höchstens ~5 Minuten"
+                ) { t?.let { KommentarTeilen.audioSenden(ctx, it, nachWa) } }
+            }
+            if (!an("karte") && !an("pdf") && !an("text") && mitLink) {
+                Schritt("link", "🔗 Nur Link senden", bereit = true) { teilen(ctx, p.titel + "\n" + KommentarTeilen.link(p.url)) }
+            }
         }
     }
 }
@@ -24669,6 +25114,300 @@ object Themen {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Tonband.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Tonband.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.nio.ByteOrder
+import java.util.Locale
+import kotlin.coroutines.resume
+
+/**
+ * 🔊 Text → eine Audiodatei (OGG/Opus, wie eine WhatsApp-Sprachnachricht).
+ * KI-Stimme (falls eingestellt) oder Handy-Stimme; mehrere Teile werden zu einer Datei zusammengefügt.
+ */
+object Tonband {
+    private const val RATE = 48_000
+
+    /** Höchstens ~5 Minuten vorlesen (≈ 4.500 Zeichen) */
+    const val MAX_ZEICHEN = 4_500
+
+    /** Text in Stücke an Satzgrenzen teilen */
+    fun stuecke(text: String, max: Int): List<String> {
+        val saetze = Regex("(?<=[.!?…:])\\s+|\\n+").split(text).map { it.trim() }.filter { it.isNotBlank() }
+        val raus = mutableListOf<String>()
+        val sb = StringBuilder()
+        saetze.forEach { s ->
+            if (sb.isNotEmpty() && sb.length + s.length + 1 > max) {
+                raus += sb.toString()
+                sb.clear()
+            }
+            if (sb.isNotEmpty()) sb.append(' ')
+            sb.append(s.take(max))
+        }
+        if (sb.isNotEmpty()) raus += sb.toString()
+        return raus
+    }
+
+    /** Ganze Datei erzeugen – [fortschritt] meldet (fertig, gesamt) */
+    suspend fun erstellen(ctx: Context, text: String, ziel: File, fortschritt: (Int, Int) -> Unit = { _, _ -> }): File = withContext(Dispatchers.IO) {
+        val c = ctx.applicationContext
+        var klar = text
+        if (klar.length > MAX_ZEICHEN) {
+            val schnitt = klar.take(MAX_ZEICHEN).lastIndexOfAny(charArrayOf('.', '!', '?')).let { if (it > 1000) it + 1 else MAX_ZEICHEN }
+            klar = klar.take(schnitt) + " Den ganzen Text findest du in der Nachricht."
+        }
+        val ordner = File(ziel.parentFile, "tb_" + System.currentTimeMillis()).apply { mkdirs() }
+        try {
+            val teile: List<File> = if (KiStimme.aktiv()) {
+                val s = stuecke(klar, 900)
+                s.mapIndexed { i, t ->
+                    fortschritt(i, s.size)
+                    KiStimme.datei(c, t)
+                }
+            } else {
+                val s = stuecke(klar, 3_000)
+                fortschritt(0, s.size)
+                handyStimme(c, s, ordner)
+            }
+            if (teile.isEmpty()) throw AiFehler("E771", "Keine Stimme verfügbar – ist eine Sprachausgabe installiert?")
+            fortschritt(teile.size, teile.size)
+            zusammen(teile, ziel)
+            ziel
+        } finally {
+            ordner.deleteRecursively()
+        }
+    }
+
+    /** Handy-Stimme spricht in WAV-Dateien */
+    private suspend fun handyStimme(ctx: Context, teile: List<String>, ordner: File): List<File> =
+        withContext(Dispatchers.Main) {
+            withTimeoutOrNull(180_000L) {
+                suspendCancellableCoroutine<List<File>> { fort ->
+                    var tts: TextToSpeech? = null
+                    tts = TextToSpeech(ctx) { status -> sprechen(status, tts, teile, ordner) { if (fort.isActive) fort.resume(it) } }
+                    fort.invokeOnCancellation { tts?.shutdown() }
+                }
+            } ?: emptyList()
+        }
+
+    private fun sprechen(status: Int, tts: TextToSpeech?, teile: List<String>, ordner: File, fertig: (List<File>) -> Unit) {
+                        val t = tts
+                        if (status != TextToSpeech.SUCCESS || t == null) {
+                            fertig(emptyList())
+                            return
+                        }
+                        val gewaehlt = Einst.stimme.takeIf { it.isNotEmpty() }?.let { n -> t.voices?.firstOrNull { it.name == n } }
+                        if (gewaehlt != null) t.voice = gewaehlt else t.language = Locale.GERMANY
+                        t.setSpeechRate(Einst.tempo.coerceIn(0.5f, 2.5f))
+                        val dateien = teile.indices.map { File(ordner, "t$it.wav") }
+                        var offen = teile.size
+                        t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(id: String?) {}
+                            override fun onDone(id: String?) {
+                                offen--
+                                if (offen <= 0) {
+                                    t.shutdown()
+                                    fertig(dateien.filter { it.exists() && it.length() > 100 })
+                                }
+                            }
+
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(id: String?) = onDone(id)
+                        })
+                        teile.forEachIndexed { i, s -> t.synthesizeToFile(s, Bundle(), dateien[i], "t$i") }
+    }
+
+    /** Mehrere Audiodateien (mp3, wav …) → eine OGG/Opus-Datei, 48 kHz mono, kurze Pause dazwischen */
+    fun zusammen(dateien: List<File>, ziel: File) {
+        ziel.delete()
+        val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+        val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, RATE, 1).apply {
+            setInteger(MediaFormat.KEY_BIT_RATE, 32_000)
+        }
+        enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        enc.start()
+        val mux = MediaMuxer(ziel.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG)
+        var spur = -1
+        var muxLaeuft = false
+        var proben = 0L
+        val info = MediaCodec.BufferInfo()
+
+        fun abholen(ende: Boolean) {
+            var versuche = 0
+            while (true) {
+                val i = enc.dequeueOutputBuffer(info, if (ende) 10_000 else 0)
+                when {
+                    i == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (!ende || ++versuche > 300) return
+                    }
+                    i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        spur = mux.addTrack(enc.outputFormat)
+                        mux.start()
+                        muxLaeuft = true
+                    }
+                    i >= 0 -> {
+                        val buf = enc.getOutputBuffer(i)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
+                        if (buf != null && info.size > 0 && muxLaeuft) {
+                            buf.position(info.offset)
+                            buf.limit(info.offset + info.size)
+                            mux.writeSampleData(spur, buf, info)
+                        }
+                        enc.releaseOutputBuffer(i, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+                    }
+                }
+            }
+        }
+
+        fun einspeisen(pcm: ShortArray, ende: Boolean) {
+            var pos = 0
+            while (pos < pcm.size || ende) {
+                val i = enc.dequeueInputBuffer(10_000)
+                if (i < 0) {
+                    abholen(false)
+                    continue
+                }
+                val buf = enc.getInputBuffer(i) ?: continue
+                buf.clear()
+                buf.order(ByteOrder.LITTLE_ENDIAN)
+                // 20-ms-Häppchen (960 Proben)
+                val n = minOf(pcm.size - pos, 960, buf.capacity() / 2)
+                for (k in 0 until n) buf.putShort(pcm[pos + k])
+                val zeit = proben * 1_000_000L / RATE
+                proben += n
+                pos += n
+                val letzte = ende && pos >= pcm.size
+                enc.queueInputBuffer(i, 0, n * 2, zeit, if (letzte) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
+                abholen(false)
+                if (letzte) break
+            }
+        }
+
+        try {
+            dateien.forEachIndexed { idx, f ->
+                if (idx > 0) einspeisen(ShortArray(RATE * 4 / 10), false) // 0,4 s Pause
+                dekodieren(f) { einspeisen(it, false) }
+            }
+            einspeisen(ShortArray(0), true)
+            abholen(true)
+        } finally {
+            try {
+                enc.stop()
+            } catch (_: Exception) {
+            }
+            enc.release()
+            try {
+                if (muxLaeuft) mux.stop()
+            } catch (_: Exception) {
+            }
+            mux.release()
+        }
+    }
+
+    /** Eine Datei zu PCM (16 Bit, mono, 48 kHz) dekodieren */
+    private fun dekodieren(datei: File, raus: (ShortArray) -> Unit) {
+        val ex = MediaExtractor()
+        ex.setDataSource(datei.absolutePath)
+        val t = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
+        if (t == null) {
+            ex.release()
+            return
+        }
+        ex.selectTrack(t)
+        val f = ex.getTrackFormat(t)
+        var rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        var kanaele = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        val dec = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME)!!)
+        dec.configure(f, null, null, 0)
+        dec.start()
+        val info = MediaCodec.BufferInfo()
+        var eingabeEnde = false
+        var fertig = false
+        var leer = 0
+        try {
+            while (!fertig && leer < 500) {
+                if (!eingabeEnde) {
+                    val i = dec.dequeueInputBuffer(10_000)
+                    if (i >= 0) {
+                        val b = dec.getInputBuffer(i)!!
+                        val n = ex.readSampleData(b, 0)
+                        if (n < 0) {
+                            dec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            eingabeEnde = true
+                        } else {
+                            dec.queueInputBuffer(i, 0, n, ex.sampleTime, 0)
+                            ex.advance()
+                        }
+                    }
+                }
+                val o = dec.dequeueOutputBuffer(info, 10_000)
+                when {
+                    o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val of = dec.outputFormat
+                        rate = of.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        kanaele = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    }
+                    o >= 0 -> {
+                        leer = 0
+                        val b = dec.getOutputBuffer(o)!!.order(ByteOrder.LITTLE_ENDIAN)
+                        b.position(info.offset)
+                        b.limit(info.offset + info.size)
+                        val sb = b.asShortBuffer()
+                        val alle = ShortArray(sb.remaining())
+                        sb.get(alle)
+                        val k = kanaele.coerceAtLeast(1)
+                        val mono = if (k == 1) alle else ShortArray(alle.size / k) { i ->
+                            var s = 0
+                            for (c in 0 until k) s += alle[i * k + c]
+                            (s / k).toShort()
+                        }
+                        if (mono.isNotEmpty()) raus(umrechnen(mono, rate))
+                        dec.releaseOutputBuffer(o, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) fertig = true
+                    }
+                    else -> if (eingabeEnde) leer++
+                }
+            }
+        } finally {
+            try {
+                dec.stop()
+            } catch (_: Exception) {
+            }
+            dec.release()
+            ex.release()
+        }
+    }
+
+    /** Einfache lineare Umrechnung auf 48 kHz */
+    private fun umrechnen(x: ShortArray, rate: Int): ShortArray {
+        if (rate == RATE || rate <= 0) return x
+        val n = (x.size.toLong() * RATE / rate).toInt()
+        return ShortArray(n) { i ->
+            val p = i.toDouble() * rate / RATE
+            val a = p.toInt().coerceAtMost(x.size - 1)
+            val b = (a + 1).coerceAtMost(x.size - 1)
+            val t = p - a
+            (x[a] * (1 - t) + x[b] * t).toInt().toShort()
+        }
+    }
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Ueberblick.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/Ueberblick.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -25316,6 +26055,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.draw.alpha
+import androidx.compose.runtime.mutableLongStateOf
 
 /**
  * Eingabefeld wie bei WhatsApp: 😊 links tauscht die Tastatur gegen alle Emojis (zuletzt benutzte oben,
@@ -25363,8 +26103,13 @@ fun AntwortFeld(
             tastatur?.hide()
         }
     }
+    // Nach dem Senden schickt die Tastatur beim Schließen manchmal den alten Text nochmal – kurz ignorieren
+    var gesendet by remember { mutableStateOf<String?>(null) }
+    var gesendetBis by remember { mutableLongStateOf(0L) }
     val senden: () -> Unit = {
         emojis = false
+        gesendet = if (sendenAktiv) wert.text else null
+        gesendetBis = System.currentTimeMillis() + 1_500
         onSenden()
         // Nach dem Absenden: Tastatur zu
         fokusVerwalter.clearFocus()
@@ -25398,8 +26143,14 @@ fun AntwortFeld(
         OutlinedTextField(
             value = wert,
             onValueChange = {
-                wert = it
-                onText(it.text)
+                val alt = gesendet
+                if (alt != null && alt.isNotBlank() && System.currentTimeMillis() < gesendetBis && it.text.trim() == alt.trim()) {
+                    wert = TextFieldValue("")
+                    onText("")
+                } else {
+                    wert = it
+                    onText(it.text)
+                }
             },
             label = etikett,
             placeholder = platzhalter,
@@ -27973,6 +28724,9 @@ val FEHLERCODES = listOf(
     "E755" to "Video-Modul: Download fehlgeschlagen",
     "E756" to "YouTube: Abspiel-Anleitung (DASH) unlesbar",
     "E757" to "Videos zum Thema: Suche fehlgeschlagen",
+    "E773" to "Kommentar-Auswertung: PDF nicht erstellt",
+    "E772" to "Kommentar-Auswertung: Karte nicht erstellt",
+    "E771" to "Vorgelesenes Audio nicht erstellt (Stimme oder Umwandlung)",
     "E770" to "Video-Zoom: Standbild nicht lesbar oder Zoom-Berechnung fehlgeschlagen",
     "E769" to "Live-Chat nicht abrufbar (vom Kanal abgeschaltet oder YouTube antwortet nicht)",
     "E768" to "Link-Vorschau: Seite nicht ladbar (Karte zeigt nur die Adresse)",
@@ -38363,6 +39117,8 @@ private fun KiAntwortKarte(a: KiAntwort) {
     val ctx = LocalContext.current
     val ablage = LocalClipboardManager.current
     var zeige by remember { mutableStateOf<Int?>(null) }
+    var teilen by remember { mutableStateOf<KommentarPaket?>(null) }
+    teilen?.let { p -> KommentarTeilenBogen(p) { teilen = null } }
     val nummern = remember(a.text) { Regex("\\[#(\\d+)]").findAll(a.text).map { it.groupValues[1].toInt() }.distinct().take(12).toList() }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -38374,6 +39130,15 @@ private fun KiAntwortKarte(a: KiAntwort) {
                 // 🔊 diese Antwort vorlesen · 📋 kopieren
                 Text("🔊", fontSize = 18.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
                     KommentarVorleser.lesen(ctx, a.frage, a.text)
+                }.padding(6.dp))
+                // 📤 Als Karte, Text, Sprachnachricht, PDF teilen
+                if (!a.text.startsWith("⚠")) Text("📤", fontSize = 18.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                    val url = Sprecher.videoSeite.ifBlank { VideoOverlay.seite }
+                    teilen = KommentarPaket(
+                        url, Sprecher.titel.ifBlank { Video.titel },
+                        Sprecher.ytDaten?.optString("kanal")?.ifBlank { null } ?: VideoOverlay.treffer?.kanal.orEmpty(),
+                        Video.bild, a.frage, a.text, a.basis
+                    )
                 }.padding(6.dp))
                 Text("📋", fontSize = 18.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
                     ablage.setText(AnnotatedString(a.frage + "\n\n" + a.text))
