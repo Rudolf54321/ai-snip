@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.33 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.34 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,18 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.34 – Mit Stimme antworten & mehr Platz
+
+- 🎤 **Mit Stimme antworten:** Im leeren Schreibfeld sitzt ein Mikrofon. **Kurz tippen = diktieren** – der Text erscheint im Feld. **Gedrückt halten = Sprachnachricht aufnehmen:** loslassen = fertig, nach links ziehen = verwerfen, nach oben = freihändig weiter. Danach ▶ anhören und ➤ senden – der Sende-Helfer tippt in WhatsApp auf Senden (kommt dort als Audiodatei an). Deine Sprachnachricht steht auch in AI Snip.
+- ✨ **Vorschläge zu Sprachnachrichten:** Sprachnachrichten werden vorher automatisch abgeschrieben – die Antwortvorschläge passen.
+- 👋 **Begrüßung nur einmal am Tag** – beim ersten Öffnen, nach ein paar Sekunden gleitet sie weg.
+- 📝 **Zusammenfassen als kleine Pille** („📝 Zusammenfassen · Heute“), ▾ klappt den Zeitraum auf.
+- ⓘ **Info-Pillen statt Tipp-Texten** – im Chats-Reiter, bei Quellen und Scans. Einmal gelesen, verschwinden sie.
+- 🗂 **Chat-Karten wie die Videos:** enger zusammen, im Wechsel hell und dunkel.
+- 💬 **Offene Chats dichter:** weniger Abstand zwischen den Blasen und Zeilen. Fotos mit Uhrzeit auf dem Bild und „✨ Was ist drauf?“ als Chip – „Hat 1 Bild gesendet“ fällt weg.
+- 🎤 **Sprachnachricht in einer Zeile:** ▶ · Fortschritt · Dauer · 📝 · Uhrzeit.
+- 🐞 Die Schreibleiste stand unten, obwohl die WhatsApp-Gruppe zugeklappt war.
+
 ## Neu in AI Snip 3.33 – WhatsApp-Bilder einfach einstellen
 
 - 🤖 **Automatisch einstellen:** Der Sende-Helfer öffnet WhatsApp und tippt selbst über „Du“ (ältere WhatsApp: ⋮ → Einstellungen) zu „Speicher und Daten“ → „Automatische Downloads“ – Fotos ✓ und Audio ✓ (im WLAN auch Videos). Du schaust nur zu, danach geht es zurück zu AI Snip mit „✅ Eingestellt“. Kommt er nicht weiter, hält er an und sagt, was du tippen musst.
@@ -490,7 +502,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.33
+3.34
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -600,6 +612,7 @@ cat > 'app/src/main/AndroidManifest.xml' <<'AISNIP_EOF'
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
 
@@ -3611,7 +3624,24 @@ object Antworten {
 
     /** KI: drei kurze, passende Antwortvorschläge. */
     suspend fun vorschlaege(liste: List<Msg>): List<String> = withContext(Dispatchers.IO) {
-        val verlauf = liste.sortedBy { it.ts }.takeLast(20).joinToString("\n") { "${it.sender}: ${it.text}" }
+        val letzte = liste.sortedBy { it.ts }.takeLast(20)
+        // 🎤 Sprachnachrichten ohne Abschrift zuerst abschreiben (die letzten 3) – dann passen die Vorschläge
+        var neu = false
+        letzte.filter { it.sender != "Ich" && MedienText.ton(it.id) == null }.takeLast(3).forEach { m ->
+            m.medien().firstOrNull { istTonDatei(it) }?.let { pfad ->
+                try {
+                    MedienText.setTon(m.id, Ai.transkribieren(java.io.File(pfad)))
+                    neu = true
+                } catch (e: Exception) {
+                    DevLog.log("E766", "Vorschläge: Sprachnachricht nicht abschreibbar", e)
+                }
+            }
+        }
+        if (neu) Live.rev++
+        val verlauf = letzte.joinToString("\n") {
+            "${it.sender}: ${it.text}" + (MedienText.bild(it.id)?.let { b -> " [Foto: $b]" } ?: "") +
+                (MedienText.ton(it.id)?.let { t -> " [Sprachnachricht: $t]" } ?: "")
+        }
         Ai.antwortVorschlaege(verlauf)
     }
 }
@@ -6149,6 +6179,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 import java.io.File
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.layout.widthIn
 
 /** Gespeicherte Bildbeschreibungen („✨ Was ist drauf?“) und Abschriften von Sprachnachrichten – je Nachricht. */
 object MedienText {
@@ -6188,6 +6219,53 @@ fun BilderRaster(bilder: List<String>, onTipp: (Int) -> Unit) {
                 else Box(Modifier.weight(1f))
             }
         }
+    }
+}
+
+/**
+ * Foto(s) in der Blase wie bei WhatsApp: [zeit] klein unten rechts auf dem Foto, „✨ Was ist drauf?“ als Chip unten links.
+ * Die Beschreibung steht danach kursiv unter dem Foto.
+ */
+@Composable
+fun FotoBlase(id: Long, bilder: List<String>, zeit: String?, onTipp: (Int) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var text by remember(id) { mutableStateOf(MedienText.bild(id)) }
+    var laeuft by remember(id) { mutableStateOf(false) }
+    var fehler by remember(id) { mutableStateOf<String?>(null) }
+    val dunkel = Color.Black.copy(alpha = 0.5f)
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Box {
+            BilderRaster(bilder, onTipp)
+            if (text == null) Text(
+                if (laeuft) "⏳ Schaut hin …" else "✨ Was ist drauf?",
+                style = MaterialTheme.typography.labelMedium, color = Color.White,
+                modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(50)).background(dunkel)
+                    .clickable(enabled = !laeuft) {
+                        laeuft = true
+                        fehler = null
+                        scope.launch {
+                            try {
+                                val daten = bilder.take(4).mapNotNull { ChatBilder.fuerKi(it) }
+                                val b = Ai.bildBeschreiben(daten)
+                                MedienText.setBild(id, b)
+                                text = b
+                            } catch (e: Exception) {
+                                fehler = fehlerText(e)
+                            } finally {
+                                laeuft = false
+                            }
+                        }
+                    }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+            if (zeit != null) Text(
+                zeit, style = MaterialTheme.typography.labelSmall, color = Color.White,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(50)).background(dunkel)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            )
+        }
+        text?.let { Text("✨ $it", style = MaterialTheme.typography.bodySmall, fontStyle = FontStyle.Italic, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        fehler?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
     }
 }
 
@@ -6282,10 +6360,10 @@ object SprachPlayer {
 
 /** 🎤 Sprachnachricht: abspielen mit Fortschritt, „📝 Abschreiben“ durch die KI. */
 @Composable
-fun SprachZeile(id: Long, pfad: String, titel: String) {
+fun SprachZeile(id: Long, pfad: String, titel: String, zeit: String? = null) {
     val scope = rememberCoroutineScope()
     val meins = SprachPlayer.aktuell == pfad
-    var abschrift by remember(id) { mutableStateOf(MedienText.ton(id)) }
+    var abschrift by remember(id, Live.rev) { mutableStateOf(MedienText.ton(id)) }
     var laeuft by remember(id) { mutableStateOf(false) }
     var fehler by remember(id) { mutableStateOf<String?>(null) }
     val dauer = remember(pfad) {
@@ -6305,49 +6383,51 @@ fun SprachZeile(id: Long, pfad: String, titel: String) {
             kotlinx.coroutines.delay(200)
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    fun abschreiben() {
+        laeuft = true
+        fehler = null
+        scope.launch {
+            try {
+                val t = Ai.transkribieren(File(pfad))
+                MedienText.setTon(id, t)
+                abschrift = t
+            } catch (e: Exception) {
+                fehler = fehlerText(e)
+            } finally {
+                laeuft = false
+            }
+        }
+    }
+    // Eine Zeile: ▶ · Fortschritt · 0:05 · 📝 · Uhrzeit – die Abschrift klappt darunter auf
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.widthIn(min = 230.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).clickable { SprachPlayer.umschalten(pfad) },
+                Modifier.size(34.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).clickable { SprachPlayer.umschalten(pfad) },
                 contentAlignment = Alignment.Center
-            ) { WiedergabeSymbol(meins && SprachPlayer.spielt, MaterialTheme.colorScheme.onPrimary, 16.dp) }
-            Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                LinearProgressIndicator(
-                    progress = { if (meins) SprachPlayer.anteil else 0f },
-                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
-                )
-                Text(
-                    "🎤 " + (if (dauer > 0) "%d:%02d".format(dauer / 60_000, (dauer / 1000) % 60) else "Sprachnachricht"),
-                    style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 3.dp)
-                )
+            ) { WiedergabeSymbol(meins && SprachPlayer.spielt, MaterialTheme.colorScheme.onPrimary, 14.dp) }
+            LinearProgressIndicator(
+                progress = { if (meins) SprachPlayer.anteil else 0f },
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp).height(3.dp).clip(RoundedCornerShape(2.dp))
+            )
+            Text(
+                if (dauer > 0) "%d:%02d".format(dauer / 60_000, (dauer / 1000) % 60) else "🎤",
+                style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold
+            )
+            if (abschrift == null) Box(
+                Modifier.padding(start = 4.dp).size(30.dp).clip(CircleShape).clickable(enabled = !laeuft) { abschreiben() },
+                contentAlignment = Alignment.Center
+            ) {
+                if (laeuft) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                else Text("📝", style = MaterialTheme.typography.titleSmall)
             }
+            if (zeit != null) Text(
+                zeit, style = MaterialTheme.typography.labelMedium,
+                color = androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.75f),
+                modifier = Modifier.padding(start = 6.dp)
+            )
         }
-        val a = abschrift
-        if (a != null) {
-            Text("📝 $a", style = MaterialTheme.typography.bodyMedium, fontStyle = FontStyle.Italic)
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = {
-                    laeuft = true
-                    fehler = null
-                    scope.launch {
-                        try {
-                            val t = Ai.transkribieren(File(pfad))
-                            MedienText.setTon(id, t)
-                            abschrift = t
-                        } catch (e: Exception) {
-                            fehler = fehlerText(e)
-                        } finally {
-                            laeuft = false
-                        }
-                    }
-                }, enabled = !laeuft) {
-                    if (laeuft) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                    Text(if (laeuft) "  Schreibt ab …" else "📝 Abschreiben")
-                }
-                fehler?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
-            }
-        }
+        abschrift?.let { Text("📝 $it", style = MaterialTheme.typography.bodyMedium, fontStyle = FontStyle.Italic) }
+        fehler?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
     }
 }
 
@@ -8093,6 +8173,16 @@ val VIDEO_TEXT = Regex("🎥|🎬|📹|\\b(Video|GIF)\\b", RegexOption.IGNORE_CA
 val TON_TEXT = Regex("🎤|🎙|\\b(Sprachnachricht|Sprachmemo|Audio|Voice message)\\b", RegexOption.IGNORE_CASE)
 
 /** Nur Platzhalter wie „📷 Hat 2 Bilder gesendet“, „📷 Foto“, „🎤 Sprachnachricht (0:12)“ – ohne eigenen Text. */
+/**
+ * Nur ein Platzhalter wie „Hat 1 Bild gesendet“? WhatsApp setzt unsichtbare Zeichen (z. B. U+2068/U+2069) um Zahlen –
+ * darum vorher alles außer Buchstaben, Ziffern, Doppelpunkt und Klammern entfernen.
+ */
+fun istPlatzhalter(text: String): Boolean {
+    if (NUR_PLATZHALTER.matches(text)) return true
+    val sauber = text.replace(Regex("[^\\p{L}\\p{N}:() ]"), " ").replace(Regex("\\s+"), " ").trim()
+    return NUR_PLATZHALTER.matches(sauber)
+}
+
 val NUR_PLATZHALTER = Regex(
     "^\\s*[📷📸🖼🎥🎬📹🎤🎙]*\\s*(Foto|Bild|Photo|Image|Video|GIF|Sprachnachricht|Audio|Hat (ein|eine|\\d+) (Bild|Bilder|Foto|Fotos|Video|Videos|Sprachnachricht\\w*) gesendet)?\\s*(\\(\\d+:\\d+\\))?\\s*$",
     RegexOption.IGNORE_CASE
@@ -8479,6 +8569,8 @@ object Einst {
     var hgMuster by StrP("hg_muster", "wellen")
     var buchSchrift by BoolP("buch_schrift", true)
     var begruessung by BoolP("begruessung", true)
+    /** Tag, an dem die Begrüßung zuletzt kam (sie erscheint einmal am Tag) */
+    var grussTag by StrP("gruss_tag", "")
     var nutzerName by StrP("nutzer_name", "")
     var dekoZweig by BoolP("deko_zweig", true)
     var dekoTrenner by BoolP("deko_trenner", true)
@@ -12935,6 +13027,7 @@ class MainActivity : FragmentActivity() {
         // Zurück aus WhatsApp: nachträglich geladene Bilder den Nachrichten zuordnen
         WaOrdner.zurueck(this)
         Vordergrund.sichtbar = true
+        Gruss.pruefen()
         Vordergrund.zurueck++
     }
 
@@ -14749,7 +14842,7 @@ object Zitieren {
 
 /** Text einer Nachricht ohne Medien-Platzhalter („📷 Foto“ → „“) – zum Wiederfinden in WhatsApp. */
 fun suchText(m: Msg): String =
-    if (NUR_PLATZHALTER.matches(m.text)) "" else m.text.replace(Regex("^\\s*[📷📸🖼🎥🎬📹🎤🎙]\\s*"), "").trim()
+    if (istPlatzhalter(m.text)) "" else m.text.replace(Regex("^\\s*[📷📸🖼🎥🎬📹🎤🎙]\\s*"), "").trim()
 
 fun zitatZiel(m: Msg): ZitatZiel = ZitatZiel(m.id, m.sender, suchText(m), m.fotos().firstOrNull(), m.ts)
 
@@ -16610,6 +16703,10 @@ class SendeHelfer : AccessibilityService() {
                 a.schritt = 2
                 a.ohneZitat = true
                 a.bis = jetzt + 6_000
+            } else if (a.art == "audio") {
+                // Zeit um: wurde schon getippt, ist sie wohl raus – sonst bitte selbst senden
+                fertig(a, a.scrolls > 0, if (a.scrolls > 0) "🎤 Sprachnachricht gesendet ✓" else "Bitte in WhatsApp selbst auf Senden tippen")
+                return
             } else {
                 fertig(a, false, if (a.art == "reaktion") "Reaktion nicht möglich – nur in AI Snip gespeichert" else "Hat nicht geklappt")
                 return
@@ -16625,6 +16722,19 @@ class SendeHelfer : AccessibilityService() {
         }
         if (a.art == "anruf") {
             anruf(a, w, jetzt)
+            return
+        }
+        // 🎤 Sprachnachricht wurde an WhatsApp übergeben: Senden tippen (bei Gruppen erst, wenn du den Chat gewählt hast)
+        if (a.art == "audio") {
+            val knopf = suche(w) { n -> n.isVisibleToUser && istSenden(n) }.firstOrNull()
+            if (knopf != null && jetzt - a.zuletzt > 900 && a.scrolls < 3) {
+                if (klicken(knopf)) {
+                    a.scrolls++
+                    a.zuletzt = jetzt
+                }
+            } else if (knopf == null && a.scrolls > 0 && jetzt - a.zuletzt > 2_500) {
+                fertig(a, true, "🎤 Sprachnachricht gesendet ✓")
+            }
             return
         }
         when (a.schritt) {
@@ -18023,6 +18133,367 @@ class SnipTile : TileService() {
             }
         } catch (e: Exception) {
             DevLog.log("E800", "Schnellkachel konnte die App nicht öffnen", e)
+        }
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/Sprachantwort.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/Sprachantwort.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaRecorder
+import android.speech.RecognizerIntent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import java.io.File
+
+/**
+ * 🎙 Eigene Sprachnachricht aufnehmen (Opus/OGG wie bei WhatsApp).
+ * Zustände: "aus" · "laeuft" (Finger liegt drauf) · "fest" (freihändig) · "fertig" (anhören / senden / verwerfen).
+ */
+object Aufnahme {
+    var zustand by mutableStateOf("aus")
+    var dauerMs by mutableLongStateOf(0L)
+    /** Finger nach links gezogen (für die „verwerfen“-Anzeige) */
+    var zugX by mutableFloatStateOf(0f)
+    var datei: File? = null
+        private set
+    private var start = 0L
+    private var rec: MediaRecorder? = null
+
+    fun laeuft() = zustand == "laeuft" || zustand == "fest"
+    fun vergangen(): Long = if (laeuft()) System.currentTimeMillis() - start else dauerMs
+
+    fun starten(ctx: Context): Boolean {
+        verwerfen()
+        SprachPlayer.stopp()
+        if (Sprecher.spricht) Sprecher.pause()
+        return try {
+            val d = File(ctx.cacheDir, "teilen/sprachnachricht_${System.currentTimeMillis()}.ogg").also { it.parentFile?.mkdirs() }
+            val r = MediaRecorder(ctx)
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.OGG)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
+            r.setAudioChannels(1)
+            r.setAudioSamplingRate(48_000)
+            r.setAudioEncodingBitRate(32_000)
+            r.setOutputFile(d.absolutePath)
+            r.prepare()
+            r.start()
+            rec = r
+            datei = d
+            start = System.currentTimeMillis()
+            zugX = 0f
+            zustand = "laeuft"
+            true
+        } catch (e: Exception) {
+            DevLog.log("E766", "Sprachnachricht: Aufnahme nicht startbar", e)
+            Toast.makeText(ctx, "⚠ E766: Aufnahme geht gerade nicht", Toast.LENGTH_SHORT).show()
+            freigeben()
+            zustand = "aus"
+            false
+        }
+    }
+
+    fun festhalten() {
+        if (zustand == "laeuft") zustand = "fest"
+    }
+
+    /** Aufnahme beenden → anhören / senden */
+    fun stoppen(ctx: Context) {
+        if (!laeuft()) return
+        val ms = System.currentTimeMillis() - start
+        val ok = try {
+            rec?.stop()
+            true
+        } catch (_: Exception) {
+            false // zu kurz – MediaRecorder hat nichts geschrieben
+        }
+        freigeben()
+        if (!ok || ms < 800) {
+            datei?.delete()
+            datei = null
+            zustand = "aus"
+            Toast.makeText(ctx, "🎤 Gedrückt halten und sprechen – kurz tippen = diktieren", Toast.LENGTH_SHORT).show()
+            return
+        }
+        dauerMs = ms
+        zustand = "fertig"
+    }
+
+    fun verwerfen() {
+        try {
+            rec?.stop()
+        } catch (_: Exception) {
+        }
+        freigeben()
+        if (SprachPlayer.aktuell == datei?.absolutePath) SprachPlayer.stopp()
+        datei?.delete()
+        datei = null
+        zustand = "aus"
+        zugX = 0f
+    }
+
+    /** Fertige Aufnahme übernehmen (Datei gehört dann dem Aufrufer) */
+    fun nehmen(): File? {
+        val d = datei
+        if (SprachPlayer.aktuell == d?.absolutePath) SprachPlayer.stopp()
+        datei = null
+        zustand = "aus"
+        return d
+    }
+
+    private fun freigeben() {
+        try {
+            rec?.release()
+        } catch (_: Exception) {
+        }
+        rec = null
+    }
+}
+
+fun msDauer(ms: Long): String = "%d:%02d".format(ms / 60_000, (ms / 1000) % 60)
+
+/**
+ * 🎤 im Schreibfeld (wenn es leer ist): kurz tippen = diktieren, gedrückt halten = Sprachnachricht aufnehmen.
+ * Beim Halten: nach links ziehen = verwerfen, nach oben = freihändig weiter aufnehmen.
+ */
+@Composable
+fun MikroKnopf(onDiktat: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val dichte = LocalDensity.current
+    val links = with(dichte) { 110.dp.toPx() }
+    val oben = with(dichte) { 70.dp.toPx() }
+    val diktat = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(onDiktat)
+    }
+    val erlaubnis = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        Toast.makeText(
+            ctx, if (ok) "🎤 Jetzt gedrückt halten und sprechen" else "Ohne Mikrofon-Erlaubnis geht nur Diktieren",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+    fun diktieren() {
+        try {
+            diktat.launch(
+                Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    .putExtra(RecognizerIntent.EXTRA_PROMPT, "Sprich deine Antwort")
+            )
+        } catch (_: Exception) {
+            Toast.makeText(ctx, "Spracheingabe ist auf diesem Handy nicht verfügbar", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val aktiv = Aufnahme.zustand == "laeuft"
+    Box(
+        Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(if (aktiv) Color(0xFFE53935) else Color.Transparent)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val runter = awaitFirstDown()
+                    var losgelassen = false
+                    val hoch = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        val u = waitForUpOrCancellation()
+                        losgelassen = true
+                        u
+                    }
+                    if (losgelassen) {
+                        if (hoch != null) diktieren()
+                    } else if (ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        erlaubnis.launch(android.Manifest.permission.RECORD_AUDIO)
+                    } else if (Aufnahme.starten(ctx)) {
+                        var weiter = true
+                        while (weiter) {
+                            val ev = awaitPointerEvent()
+                            val c = ev.changes.firstOrNull { it.id == runter.id }
+                            if (c == null) {
+                                Aufnahme.stoppen(ctx)
+                                weiter = false
+                            } else {
+                                val dx = c.position.x - runter.position.x
+                                val dy = c.position.y - runter.position.y
+                                Aufnahme.zugX = dx.coerceAtMost(0f) / links
+                                when {
+                                    dx < -links -> {
+                                        Aufnahme.verwerfen()
+                                        Toast.makeText(ctx, "🗑 Verworfen", Toast.LENGTH_SHORT).show()
+                                        weiter = false
+                                    }
+                                    dy < -oben -> {
+                                        Aufnahme.festhalten()
+                                        weiter = false
+                                    }
+                                    !c.pressed -> {
+                                        Aufnahme.stoppen(ctx)
+                                        weiter = false
+                                    }
+                                }
+                                c.consume()
+                            }
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Text("🎤", fontSize = 20.sp)
+    }
+}
+
+/** Leiste über dem Schreibfeld, solange aufgenommen wird bzw. die Aufnahme bereitliegt. */
+@Composable
+fun AufnahmeLeiste(onSenden: (File, Long) -> Unit) {
+    val ctx = LocalContext.current
+    val z = Aufnahme.zustand
+    if (z == "aus") return
+    var zeit by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(z) {
+        while (Aufnahme.laeuft()) {
+            zeit = Aufnahme.vergangen()
+            kotlinx.coroutines.delay(200)
+        }
+        zeit = Aufnahme.vergangen()
+    }
+    val rot = Color(0xFFE53935)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        when (z) {
+            "laeuft", "fest" -> {
+                // Roter Punkt pulsiert
+                val sek = (zeit / 500) % 2 == 0L
+                Box(Modifier.size(10.dp).clip(CircleShape).background(rot).alpha(if (sek) 1f else 0.35f))
+                Text(msDauer(zeit), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                if (z == "laeuft") {
+                    Text(
+                        "‹ ziehen = verwerfen · ↑ = festhalten",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f).alpha(1f + Aufnahme.zugX.coerceIn(-0.7f, 0f))
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { Aufnahme.verwerfen() }) { Text("🗑") }
+                    FilledTonalButton(onClick = { Aufnahme.stoppen(ctx) }) { Text("⏹ Fertig") }
+                }
+            }
+            "fertig" -> {
+                val pfad = Aufnahme.datei?.absolutePath ?: ""
+                val spielt = SprachPlayer.aktuell == pfad && SprachPlayer.spielt
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).clickable { SprachPlayer.umschalten(pfad) },
+                    contentAlignment = Alignment.Center
+                ) { WiedergabeSymbol(spielt, MaterialTheme.colorScheme.onPrimary, 14.dp) }
+                Text("🎤 " + msDauer(Aufnahme.dauerMs), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { Aufnahme.verwerfen() }) { Text("🗑") }
+                FilledTonalButton(onClick = {
+                    val ms = Aufnahme.dauerMs
+                    Aufnahme.nehmen()?.let { onSenden(it, ms) }
+                }) { Text("➤ Senden") }
+            }
+        }
+    }
+}
+
+/** Sprachnachricht an den Chat: im Messenger öffnen, der Sende-Helfer tippt auf Senden. Steht danach auch in AI Snip. */
+object Sprachantwort {
+    fun senden(ctx: Context, key: String, pkg: String, datei: File, dauerMs: Long, einzelName: String?) {
+        val chat = key.substringAfter(" · ")
+        // In AI Snip als eigene Sprachnachricht zeigen (abspielbar)
+        try {
+            val kopie = File(ChatBilder.ordner(ctx), "ich_v_${System.currentTimeMillis()}.ogg")
+            datei.copyTo(kopie, overwrite = true)
+            val ts = System.currentTimeMillis()
+            val text = "🎤 Sprachnachricht (${msDauer(dauerMs)})"
+            val msg = Msg(pkg = pkg, app = key.substringBefore(" · "), chat = chat, sender = "Ich", text = text, ts = ts, bild = kopie.absolutePath)
+            if (Db.get(ctx).insertMsg(msg, "$pkg|$chat|Ich|$text|$ts")) Live.rev++
+            Eigene.merken(key, text)
+        } catch (e: Exception) {
+            DevLog.log("E766", "Sprachnachricht: nicht in AI Snip gespeichert", e)
+        }
+        try {
+            val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "com.mishkarockheart.aisnip.dateien", datei)
+            val i = Intent(Intent.ACTION_SEND).setType("audio/ogg").putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (pkg.isNotBlank()) i.setPackage(pkg)
+            // Einzelchat mit bekannter Nummer: WhatsApp öffnet direkt diesen Chat
+            val whatsapp = pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b"
+            val nr = Antworten.nummer(ctx, key)?.trim()?.let { n ->
+                val d = n.filter { it.isDigit() }
+                if (n.startsWith("0") && !n.startsWith("00")) "49" + d.drop(1) else d.removePrefix("00")
+            }
+            val direkt = whatsapp && einzelName != null && !nr.isNullOrBlank()
+            if (direkt) i.putExtra("jid", "$nr@s.whatsapp.net")
+            val helfer = SendeHelfer.aktiv(ctx) && whatsapp
+            if (helfer) SendeHelfer.aktion = HelferAktion("audio", pkg, bis = System.currentTimeMillis() + 45_000, key = key)
+            ctx.startActivity(i)
+            Toast.makeText(
+                ctx,
+                when {
+                    direkt && helfer -> "🎤 Sprachnachricht geht an $chat …"
+                    direkt -> "🎤 In WhatsApp nur noch auf Senden tippen"
+                    helfer -> "🎤 Wähle in WhatsApp „$chat“ – gesendet wird dann automatisch"
+                    else -> "🎤 Wähle in WhatsApp „$chat“ und tippe auf Senden"
+                },
+                Toast.LENGTH_LONG
+            ).show()
+        } catch (e: Exception) {
+            SendeHelfer.aktion = null
+            DevLog.log("E766", "Sprachnachricht: Messenger nicht erreichbar", e)
+            Toast.makeText(ctx, "⚠ E766: " + fehlerText(e), Toast.LENGTH_LONG).show()
         }
     }
 }
@@ -19940,10 +20411,35 @@ fun Modifier.zierEcken(farbe: Color): Modifier = drawWithContent {
     rotate(180f) { ecke() }
 }
 
-/** Begrüßung je nach Tageszeit, darunter das Zweig-Ornament. */
+/** 👋 Begrüßung nur beim ersten Öffnen am Tag – nach ein paar Sekunden (oder beim Scrollen) gleitet sie weg. */
+object Gruss {
+    var sichtbar by androidx.compose.runtime.mutableStateOf(false)
+
+    /** Beim Start der App: neuer Tag → Begrüßung zeigen */
+    fun pruefen() {
+        val heute = java.time.LocalDate.now().toString()
+        if (Einst.grussTag != heute) {
+            Einst.grussTag = heute
+            sichtbar = true
+        }
+    }
+
+    /** Im Reiter zeigen? */
+    fun zeigen(): Boolean = Einst.begruessung && sichtbar
+
+    fun weg() {
+        if (sichtbar) sichtbar = false
+    }
+}
+
+/** Begrüßung je nach Tageszeit, darunter das Zweig-Ornament. [vorschau] = in den Einstellungen immer zeigen. */
 @Composable
-fun Begruessung(modifier: Modifier = Modifier) {
+fun Begruessung(modifier: Modifier = Modifier, vorschau: Boolean = false) {
     if (!Einst.begruessung) return
+    if (!vorschau) LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(4_500)
+        Gruss.weg()
+    }
     Column(modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             Stil.gruss(), fontFamily = if (Einst.buchSchrift) FontFamily.Serif else FontFamily.Default,
@@ -20027,7 +20523,7 @@ fun Belohnung(ausloeser: Int) {
 fun StilVorschau() {
     androidx.compose.material3.Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Begruessung()
+            Begruessung(vorschau = true)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Abzeichen("Alle", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
                 Abzeichen("🏛 Politik", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
@@ -22872,7 +23368,10 @@ fun AntwortFeld(
     onSenden: () -> Unit,
     modifier: Modifier = Modifier,
     kompakt: Boolean = false,
-    extra: (@Composable () -> Unit)? = null
+    extra: (@Composable () -> Unit)? = null,
+    /** 🎤 statt Senden, solange das Feld leer ist: tippen = diktieren, halten = Sprachnachricht */
+    mikro: Boolean = false,
+    onSprachnachricht: ((java.io.File, Long) -> Unit)? = null
 ) {
     var wert by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
     // Änderungen von außen (z. B. Feld nach dem Senden leeren, Vorschlag übernehmen)
@@ -22915,6 +23414,10 @@ fun AntwortFeld(
         { Text(label, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
     }
     Column(modifier.bringIntoViewRequester(sichtbar)) {
+        if (onSprachnachricht != null) {
+            AufnahmeLeiste(onSprachnachricht)
+            if (Aufnahme.zustand != "aus") androidx.compose.foundation.layout.Spacer(Modifier.height(6.dp))
+        }
         OutlinedTextField(
             value = wert,
             onValueChange = {
@@ -22941,7 +23444,13 @@ fun AntwortFeld(
             trailingIcon = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     extra?.invoke()
-                    IconButton(onClick = senden, enabled = sendenAktiv) {
+                    if (mikro && wert.text.isBlank()) {
+                        MikroKnopf { gesagt ->
+                            val neu = gesagt.trim()
+                            wert = TextFieldValue(neu, TextRange(neu.length))
+                            melden(neu)
+                        }
+                    } else IconButton(onClick = senden, enabled = sendenAktiv) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Senden", tint = MaterialTheme.colorScheme.primary)
                     }
                 }
@@ -23151,6 +23660,11 @@ fun AntwortBereich(
             sendenAktiv = text.isNotBlank(),
             onSenden = { senden() },
             kompakt = true,
+            mikro = !discord,
+            onSprachnachricht = { datei, ms ->
+                Sprachantwort.senden(ctx, key, pkg, datei, ms, if (einzel) chatName else null)
+                Gelesen.markiere(ctx, liste)
+            },
             extra = {
                 // 🌍: Text im Feld → in die Sprache des Chats übersetzen; Feld leer → Nachrichten des Chats übersetzen
                 IconButton(onClick = {
@@ -25467,6 +25981,7 @@ val FEHLERCODES = listOf(
     "E755" to "Video-Modul: Download fehlgeschlagen",
     "E756" to "YouTube: Abspiel-Anleitung (DASH) unlesbar",
     "E757" to "Videos zum Thema: Suche fehlgeschlagen",
+    "E766" to "Sprachnachricht: Aufnahme oder Übergabe an den Messenger fehlgeschlagen",
     "E765" to "WhatsApp automatisch einstellen: Schritt nicht gefunden (andere WhatsApp-Version?)",
     "E764" to "Ausschnitt: Schneiden fehlgeschlagen",
     "E763" to "Video: Premiere bzw. Livestream hat noch nicht begonnen",
@@ -26175,6 +26690,10 @@ val HILFE = listOf(
         "Im Chat: Alben als Raster (+n bei mehr als 4), antippen = Galerie (wischen, zoomen, ⤴ teilen, „In WhatsApp“). „✨ Was ist drauf?“ beschreibt Fotos kurz. 🎤 Sprachnachrichten abspielen und „📝 Abschreiben“ (braucht einen Schlüssel für Gemini, Groq oder OpenAI) – Beschreibungen und Abschriften fließen in Zusammenfassungen ein. 🎬 Videos: antippen spielt sie ab."
     ),
     "Antworten aus AI Snip" to listOf(
+        "🎤 Im leeren Schreibfeld: kurz tippen = diktieren (Text erscheint im Feld). Gedrückt halten = echte Sprachnachricht aufnehmen – loslassen = fertig, nach links ziehen = verwerfen, nach oben = freihändig weiter. Danach ▶ anhören, 🗑 oder ➤ Senden: AI Snip übergibt sie an WhatsApp, der Sende-Helfer tippt auf Senden (bei Gruppen wählst du den Chat). In WhatsApp kommt sie als Audiodatei an.",
+        "✨ bei leerem Feld: Antwortvorschläge – Sprachnachrichten im Chat werden dafür vorher automatisch abgeschrieben.",
+        "ⓘ-Pillen (z. B. „ⓘ Tipps“ im Chats-Reiter): antippen zeigt die Bedienung. Einmal gelesen, verschwinden sie – hier in der Hilfe steht alles weiter.",
+        "👋 Die Begrüßung erscheint nur beim ersten Öffnen am Tag und gleitet nach ein paar Sekunden weg.",
         "Die Antwortleiste unten ist nur noch das Schreibfeld (✨ darin = KI-Antwortvorschläge, 🌍 = übersetzen). Beim Schreiben (Tastatur oder Emojis) verschwindet die Reiterleiste ganz – mehr Platz für den Chat. Hinweise wie „Chat geöffnet“ blenden sich nach wenigen Sekunden aus.",
         "Chat aufklappen → unten „Antwort …“ eintippen und senden. ↩ an der Karte = die Antwort geht direkt raus (über das Antwortfeld der Benachrichtigung, wie bei einer Smartwatch).",
         "💬 an der Karte = die Benachrichtigung ist nicht mehr frisch. Dann öffnet AI Snip den Messenger: WhatsApp-Einzelchats und SMS mit fertigem Text (nur noch Senden tippen), sonst den Chat bzw. die App – dein Text liegt in der Zwischenablage.",
@@ -27323,7 +27842,7 @@ fun NewsScreen(
                 val voll: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
                 // Feed-Auswahl: Alle | 📍 Regionen | ⚙ Optionen
                 // Begrüßung je nach Tageszeit (nicht im Querformat – dort zählt der Platz)
-                if (Einst.begruessung && !quer) item(span = voll, key = "gruss") { Begruessung() }
+                if (Gruss.zeigen() && !quer) item(span = voll, key = "gruss") { Box(Modifier.animateItem()) { Begruessung() } }
                 item(span = voll, key = "feedwahl") {
                     FeedWahlLeiste(optionenOffen) { optionenOffen = !optionenOffen }
                 }
@@ -27585,7 +28104,7 @@ fun QuellenScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState(
 
         if (quellen.isNotEmpty()) {
             Karte("Meine Quellen") {
-                Text("★ = Favorit: neue Artikel erscheinen im Feed zuerst.", style = MaterialTheme.typography.bodySmall)
+                InfoPille("★ = Favorit: neue Artikel erscheinen im Feed zuerst.", titel = "ⓘ Info")
                 quellen.forEachIndexed { i, q ->
                     if (i > 0) HorizontalDivider()
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -27633,7 +28152,7 @@ fun QuellenScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState(
             )
         }
         Karte("Eilmeldungen") {
-            Text("Eilmeldungen stehen im Feed immer ganz oben (rot markiert, bis zu 6 Stunden).", style = MaterialTheme.typography.bodySmall)
+            InfoPille("Eilmeldungen stehen im Feed immer ganz oben (rot markiert, bis zu 6 Stunden).", titel = "ⓘ Info")
             Schalter("Bei Eilmeldungen benachrichtigen", Einst.eilAlarm) { an ->
                 Einst.eilAlarm = an
                 if (an && Build.VERSION.SDK_INT >= 33) erlaubnis.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -27648,7 +28167,7 @@ fun QuellenScreen(onBack: () -> Unit, scroll: ScrollState = rememberScrollState(
                 Alarm.planen(ctx)
             }
             Feld("Alarm-Stichwörter, z. B. Rente, Heizung", Einst.alarmWoerter) { Einst.alarmWoerter = it }
-            Text("AI Snip prüft etwa stündlich im Hintergrund. Das kostet keine KI-Gebühren.", style = MaterialTheme.typography.bodySmall)
+            InfoPille("AI Snip prüft etwa stündlich im Hintergrund. Das kostet keine KI-Gebühren.", titel = "ⓘ Info")
         }
     }
 }
@@ -29489,9 +30008,9 @@ fun ScanNeuScreen(onBack: () -> Unit, onFertig: (Long) -> Unit, onFertigSammlung
                                     }, label = { Text(l) })
                                 }
                             }
-                            if (modus == "mehrere") Text(
+                            if (modus == "mehrere") InfoPille(
                                 "Jeder Rahmen wird ein eigener Artikel. Antippen = herausnehmen · lange drücken, dann anderen Rahmen antippen = verbinden.",
-                                style = MaterialTheme.typography.bodySmall
+                                titel = "ⓘ Mehrere Artikel"
                             )
                         }
                 // Übersetzen: Zielsprache (Handschrift und fremde Schriften liest die Bild-KI)
@@ -30614,7 +31133,7 @@ fun SammlungAnsicht(
                         Formatiert(b.bisher)
                         if (!aktuell) Text("Neue Seiten sind dazugekommen.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
                     } else {
-                        Text("Eine Zusammenfassung von allem, was du bisher gescannt hast – ohne Vorgriff auf später.", style = MaterialTheme.typography.bodySmall)
+                        InfoPille("Eine Zusammenfassung von allem, was du bisher gescannt hast – ohne Vorgriff auf später.", titel = "ⓘ Info")
                     }
                     if (!aktuell) {
                         OutlinedButton(onClick = { bisherErstellen() }, enabled = !bisherLaeuft) {
@@ -30980,8 +31499,8 @@ fun StartScreen(
                 }
             }
             // Anzahl der Einträge oberhalb der Chats (für die Sprung-Berechnung)
-            val oben = (if (Einst.begruessung) 1 else 0) + (if (WaAuto.hinweis()) 1 else 0) + (if (!Einst.bereit(Einst.anbieter)) 1 else 0) + (if (!aktiv) 1 else 0) + 1 + (if (keineNeuen) 1 else 0) +
-                (if (fehler != null) 1 else 0) + (if (ergebnis != null) 1 else 0) + 2
+            val oben = (if (Gruss.zeigen()) 1 else 0) + (if (WaAuto.hinweis()) 1 else 0) + (if (!Einst.bereit(Einst.anbieter)) 1 else 0) + (if (!aktiv) 1 else 0) + 1 + (if (keineNeuen) 1 else 0) +
+                (if (fehler != null) 1 else 0) + (if (ergebnis != null) 1 else 0) + 1 + (if (nachrichten.isEmpty()) 1 else 0)
             val einklappen: (String) -> Unit = { k ->
                 // Danach so springen, dass der Chat, der darunter folgte, oben steht
                 val i = eintraege.indexOfFirst { it.key == "inhalt:$k" }
@@ -31084,7 +31603,7 @@ fun StartScreen(
                 UpdateLeiste()
         }) {
         // Aktiver offener Chat → feste Antwort-Leiste unten
-        val aktivKey = ChatZustand.aktiv?.takeIf { ChatZustand.offen[it] == true }
+        val aktivKey = ChatZustand.aktiv?.takeIf { k -> ChatZustand.offen[k] == true && eintraege.any { it.key == "inhalt:$k" } }
         val aktivChat = aktivKey?.let { k -> appGruppen.flatMap { it.second }.firstOrNull { it.first == k } }
         var leisteHoehe by remember { mutableStateOf(0) }
         val dichteL = androidx.compose.ui.platform.LocalDensity.current
@@ -31225,6 +31744,8 @@ fun StartScreen(
                 }
             }
         }
+        // 👋 Begrüßung gleitet beim ersten Scrollen weg
+        LaunchedEffect(listState.isScrollInProgress) { if (listState.isScrollInProgress) Gruss.weg() }
         // Knöpfe der Antwortleiste: beim Hochscrollen (ältere Nachrichten lesen) weg, beim Runterscrollen zurück
         var leisteKnoepfe by remember { mutableStateOf(true) }
         LaunchedEffect(listState) {
@@ -31250,10 +31771,10 @@ fun StartScreen(
                 bottom = pad.calculateBottomPadding() + untenFrei() +
                     (if (aktivChat != null) with(dichteL) { leisteHoehe.toDp() } else 0.dp)
             ),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // Begrüßung je nach Tageszeit mit Zweig-Ornament
-            if (Einst.begruessung) item(key = "gruss") { Begruessung() }
+            if (Gruss.zeigen()) item(key = "gruss") { Box(Modifier.animateItem()) { Begruessung() } }
             // 📥 WhatsApp lädt Fotos nicht automatisch → Hinweis mit Lotse (nur wenn erkannt und nicht abgewählt)
             if (WaAuto.hinweis()) item(key = "wa_auto") { WaAutoKarte() }
             val keyFehlt = !Einst.bereit(Einst.anbieter)
@@ -31286,9 +31807,48 @@ fun StartScreen(
                 }
             }
 
-            item {
-                Karte {
-                    Text("Zeitraum", style = MaterialTheme.typography.labelLarge)
+            item(key = "zf_pille") {
+                var zfOffen by remember { mutableStateOf(false) }
+                val zeitraum = when (Einst.zeitfilter) {
+                    "anzahl" -> "Letzte ${Einst.maxNachrichten}"
+                    "seit" -> "Seit letztem Mal"
+                    else -> "Heute"
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        androidx.compose.material3.FilledTonalButton(
+                            onClick = {
+                                val pr = Einst.profile()
+                                when {
+                                    pr.isEmpty() -> fehler = "Kein Profil vorhanden – lege eins in den Einstellungen an."
+                                    pr.size == 1 -> starte(pr[0])
+                                    else -> auswahl = true
+                                }
+                            },
+                            enabled = !laeuft,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier.height(38.dp)
+                        ) {
+                            if (laeuft) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(warteText("Wird zusammengefasst …"), style = MaterialTheme.typography.labelLarge)
+                            } else {
+                                Text(
+                                    "📝 " + (if (neuGesamt > 0) "$neuGesamt neue zusammenfassen" else "Zusammenfassen") + " · $zeitraum",
+                                    style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        // ▾ Zeitraum wählen
+                        Box(
+                            Modifier.size(38.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f))
+                                .clickable { zfOffen = !zfOffen },
+                            contentAlignment = Alignment.Center
+                        ) { KlappPfeil(zfOffen, MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                    Aufklappen(zfOffen, abstand = 0.dp) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Chips(
                         listOf(
                             "anzahl" to "Letzte ${Einst.maxNachrichten}",
@@ -31296,28 +31856,13 @@ fun StartScreen(
                             "seit" to "Seit letztem Mal"
                         ),
                         Einst.zeitfilter
-                    ) { Einst.zeitfilter = it }
-                    Button(
-                        onClick = {
-                            val pr = Einst.profile()
-                            when {
-                                pr.isEmpty() -> fehler = "Kein Profil vorhanden – lege eins in den Einstellungen an."
-                                pr.size == 1 -> starte(pr[0])
-                                else -> auswahl = true
-                            }
-                        },
-                        enabled = !laeuft,
-                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        if (laeuft) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text(warteText("Wird zusammengefasst …"))
-                        } else {
-                            Text(if (neuGesamt > 0) "$neuGesamt neue zusammenfassen" else "Zusammenfassen")
+                        Einst.zeitfilter = it
+                        zfOffen = false
+                    }
+                    InfoPille("Fasst nur ungelesene Nachrichten zusammen – immer kurz. Antippen nimmt den gewählten Zeitraum.", titel = "ⓘ Zusammenfassen", merken = "zf")
                         }
                     }
-                    Text("Fasst nur ungelesene Nachrichten zusammen – immer kurz.", style = MaterialTheme.typography.bodySmall)
                 }
             }
 
@@ -31390,11 +31935,16 @@ fun StartScreen(
             }
 
             item(key = "kopf_alt") {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
                     Text(
-                        "Gesammelte Nachrichten (${sichtbar.size})" + if (neuGesamt > 0) " · ● $neuGesamt neu" else "",
-                        style = MaterialTheme.typography.titleMedium,
+                        "Nachrichten ${sichtbar.size}" + if (neuGesamt > 0) " · ● $neuGesamt neu" else "",
+                        style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f)
+                    )
+                    if (nachrichten.isNotEmpty()) InfoPille(
+                        "Nach rechts wischen = löschen (Chat oder ganze App, Profilbilder bleiben) · nach links = in WhatsApp & Co. öffnen · " +
+                            "lange drücken = Menü · 🗑 oben 1 Sekunde halten = alles löschen.",
+                        titel = "ⓘ Tipps", merken = "chats"
                     )
                     if (neuGesamt > 0) TextButton(onClick = {
                         Gelesen.markiere(ctx, nachrichten)
@@ -31404,10 +31954,12 @@ fun StartScreen(
             }
             if (nachrichten.isEmpty()) item(key = "leer") {
                 LeerHinweis("Noch ganz ruhig hier", "Nachrichten erscheinen, sobald neue Benachrichtigungen eintreffen.")
-            } else item(key = "tipp_wisch") {
-                Text("Tipp: nach rechts wischen = löschen (Chat oder ganze App, Profilbilder bleiben). 🗑 oben 1 Sekunde halten = alles löschen.", style = MaterialTheme.typography.bodySmall)
             }
+            // Geschlossene Chat-Karten im Wechsel hell / dunkel (wie die Video-Karten)
+            var zuNr = 0
             eintraege.forEach { en ->
+                if (en.art == "app") zuNr = 0
+                val dunkelKarte = en.art == "zu" && zuNr++ % 2 == 1
                 when (en.art) {
                     "app" -> {
                         val t = appGruppen.first { it.first == en.app }
@@ -31436,7 +31988,7 @@ fun StartScreen(
                                     chatOeffnen(ctx, c.first, m0.pkg, if (einzel) m0.chat else null)
                                 },
                                 linksText = "In ${m0.app} öffnen"
-                            ) { ChatKarte(c.first, c.second, fmt) }
+                            ) { ChatKarte(c.first, c.second, fmt, dunkel = dunkelKarte) }
                         }
                     }
                     "kopf" -> {
@@ -31735,7 +32287,9 @@ fun ChatKarte(
     einklappen: (String) -> Unit = {},
     naechster: (String) -> Unit = {},
     leisteMax: androidx.compose.ui.unit.Dp = 400.dp,
-    knoepfe: Boolean = true
+    knoepfe: Boolean = true,
+    /** Geschlossene Karte im Wechsel dunkler getönt */
+    dunkel: Boolean = false
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -31857,7 +32411,11 @@ fun ChatKarte(
             // Gelesene Chats (zugeklappt) treten zurück
             .then(if (teil == "ganz" && neu == 0) Modifier.alpha(0.6f) else Modifier)
             .then(if (hell) Modifier.border(2.dp, akzent, form) else Modifier),
-        colors = if (hell) CardDefaults.cardColors(containerColor = hellFarbe()) else CardDefaults.cardColors()
+        colors = when {
+            hell -> CardDefaults.cardColors(containerColor = hellFarbe())
+            teil == "ganz" && dunkel -> CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+            else -> CardDefaults.cardColors()
+        }
     ) {
         Column(
             Modifier
@@ -32039,7 +32597,7 @@ fun ChatKarte(
                         ChatZustand.aktiv = schluessel
                     }
                     Column(
-                        Modifier.fillMaxWidth().padding(top = if (folge || neuerTag || nr == 0) 2.dp else 8.dp)
+                        Modifier.fillMaxWidth().padding(top = if (folge || neuerTag || nr == 0) 2.dp else 6.dp)
                             .onGloballyPositioned { c -> ChatNeu.y[m.id] = c.positionInRoot().y },
                         horizontalAlignment = if (ich) Alignment.End else Alignment.Start
                     ) {
@@ -32082,8 +32640,8 @@ fun ChatKarte(
                                     }
                                 )
                                 .drawBehind { if (glanz.value > 0f) drawRect(akzent.copy(alpha = 0.45f * glanz.value)) }
-                                .padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             if (gruppe && !ich && !folge) {
                                 Text(m.sender, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = absenderFarbe(m.sender))
@@ -32096,11 +32654,16 @@ fun ChatKarte(
                             // Medien: Fotos (Album-Raster), Sprachnachrichten, Videos
                             val medien = m.medien()
                             val bilder = medien.filter { !it.startsWith("video:") && !istTonDatei(it) }
+                            val toene = medien.filter { istTonDatei(it) }
+                            // Nur „Hat 1 Bild gesendet“ o. Ä.: Uhrzeit wandert aufs Foto bzw. in die Sprach-Zeile
+                            val nurMedien = medien.isNotEmpty() && istPlatzhalter(m.text)
+                            val zeitText = zeitFmt.format(Date(m.ts))
+                            val zeitAufFoto = nurMedien && bilder.isNotEmpty()
+                            val zeitInTon = nurMedien && !zeitAufFoto && toene.isNotEmpty()
                             if (bilder.isNotEmpty()) {
-                                BilderRaster(bilder) { i -> galerie = bilder to i }
-                                BildBeschreibung(m.id, bilder)
+                                FotoBlase(m.id, bilder, if (zeitAufFoto) zeitText else null) { i -> galerie = bilder to i }
                             }
-                            medien.filter { istTonDatei(it) }.forEach { SprachZeile(m.id, it, m.sender + " · " + m.chat) }
+                            toene.forEachIndexed { i, t -> SprachZeile(m.id, t, m.sender + " · " + m.chat, zeit = if (zeitInTon && i == toene.lastIndex) zeitText else null) }
                             medien.filter { it.startsWith("video:") }.forEach { VideoKachel(it) }
                             val istVideo = VIDEO_TEXT.containsMatchIn(m.text)
                             val istTon = TON_TEXT.containsMatchIn(m.text)
@@ -32131,16 +32694,16 @@ fun ChatKarte(
                                 if (frisch) LaunchedEffect(m.id) { WaOrdner.spaeter(ctx, sofort = true) }
                             }
                             // Platzhalter wie „📷 Hat 2 Bilder gesendet“ weglassen, wenn die Medien zu sehen sind
-                            if (medien.isEmpty() || !NUR_PLATZHALTER.matches(m.text)) {
+                            if (medien.isEmpty() || !istPlatzhalter(m.text)) {
                                 val anzeige = if (medien.isNotEmpty()) m.text.replace(Regex("^\\s*[📷📸🖼🎥🎬📹🎤🎙]\\s*"), "") else m.text
                                 // Uhrzeit klein unten rechts – in der letzten Zeile, wenn Platz ist
                                 TextMitZeit(
                                     anzeige, zeitFmt.format(Date(m.ts)),
                                     fett = if (istNeu) FontWeight.SemiBold else FontWeight.Medium
                                 )
-                            } else {
+                            } else if (!zeitAufFoto && !zeitInTon) {
                                 Text(
-                                    zeitFmt.format(Date(m.ts)), style = MaterialTheme.typography.labelSmall,
+                                    zeitText, style = MaterialTheme.typography.labelSmall,
                                     color = LocalContentColor.current.copy(alpha = 0.65f), modifier = Modifier.align(Alignment.End)
                                 )
                             }
@@ -32279,7 +32842,7 @@ fun TextMitZeit(text: String, zeit: String, fett: FontWeight = FontWeight.Medium
     val farbe = LocalContentColor.current.copy(alpha = 0.65f)
     var textLayout: androidx.compose.ui.text.TextLayoutResult? = null
     androidx.compose.ui.layout.Layout(content = {
-        Text(text, style = MaterialTheme.typography.bodyLarge, fontWeight = fett, onTextLayout = { textLayout = it })
+        Text(text, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 21.sp), fontWeight = fett, onTextLayout = { textLayout = it })
         Text(zeit, style = MaterialTheme.typography.labelSmall, color = farbe)
     }) { teile, grenzen ->
         val t = teile[0].measure(grenzen.copy(minWidth = 0, minHeight = 0))
@@ -34247,6 +34810,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.runtime.LaunchedEffect
 
 // =====================================================================
 // ▶ Fortschritt („wie weit geschaut?“), ✓ gesehen, Video-Längen
@@ -34403,8 +34967,12 @@ fun VideoTreffer.mitDauer() = if (dauer > 0) this else copy(dauer = VideoDauer.v
 // ⓘ Info-Pille: Bedienhinweise erst auf Wunsch
 // =====================================================================
 @Composable
-fun InfoPille(text: String, titel: String = "ⓘ Bedienung", dunkel: Boolean = false) {
+fun InfoPille(text: String, titel: String = "ⓘ Bedienung", dunkel: Boolean = false, merken: String? = null) {
+    // [merken]: einmal gelesen → beim nächsten Mal nicht mehr zeigen (steht weiter in der Hilfe)
+    val schonGelesen = remember(merken) { merken != null && Einst.p.getBoolean("info_$merken", false) }
+    if (schonGelesen) return
     var offen by remember { mutableStateOf(false) }
+    LaunchedEffect(offen) { if (offen && merken != null) Einst.p.edit().putBoolean("info_$merken", true).apply() }
     val farbe = if (dunkel) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
     Column {
         Text(
