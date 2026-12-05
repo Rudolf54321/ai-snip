@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.34 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.36 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,23 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.36 – Sprachnachrichten wie bei WhatsApp
+
+- 🎤 **Neue Audio-Karte:** Profilbild mit grünem 🎤, ▶ und die **echte Tonwelle** der Nachricht – der gespielte Teil wird grün, ein Punkt wandert mit. Antippen in der Welle springt an die Stelle.
+- ⏩ **1× · 1,5× · 2×** zum Antippen, solange die Nachricht läuft. Beim Abspielen zählt die Zeit mit.
+- 🟢 **Ungehört / gehört:** Neue Sprachnachrichten haben einen grünen Punkt, bis du sie abspielst.
+- 🙋 **Deine eigenen** stehen rechts in deiner Farbe – mit der Tonwelle deiner Aufnahme und „✓ übergeben“.
+
+## Neu in AI Snip 3.35 – Lebendige 🎤-Taste & Foto-Collagen
+
+- 🎤 **Taste zum Anfassen:** größer und leichter zu treffen, keine Konflikte mehr mit Wischen und Scrollen – schon nach ¼ Sekunde Halten geht die Aufnahme los.
+- 🟢 **Beim Aufnehmen** wird sie groß und hellgrün, ein Ring atmet mit deiner Stimme, darüber laufen live Tonbalken mit.
+- 🗑 **Nach links ziehen:** Die Taste färbt sich stufenlos rot, der Papierkorb wächst – am Ziel fliegt sie hinein und verschwindet.
+- 🔒 **Nach oben ziehen:** Die Säule füllt sich grün, die Taste blitzt auf und rastet ein – du kannst loslassen und weiterreden. **✓ antippen = fertig.**
+- ▶ **Vorschau mit Tonwelle** – antippen springt an die Stelle. Wer es wie bei WhatsApp mag: Einstellungen → Sende-Helfer → „Sofort senden“.
+- 🖼 **Foto-Collagen:** Schickt jemand mehrere Fotos kurz hintereinander, stehen sie in einer Blase. Antippen öffnet die Galerie mit ⤴ Weiterleiten (eins oder alle), 💾 Speichern, ✨ Beschreiben bzw. 📝 Serie zusammenfassen, ▦ Übersicht mit Auswahl und ↩ Antworten.
+- 🎤 Die Fortschrittslinie der Sprachnachricht ist wieder gut zu sehen – antippen springt an die Stelle.
+
 ## Neu in AI Snip 3.34 – Mit Stimme antworten & mehr Platz
 
 - 🎤 **Mit Stimme antworten:** Im leeren Schreibfeld sitzt ein Mikrofon. **Kurz tippen = diktieren** – der Text erscheint im Feld. **Gedrückt halten = Sprachnachricht aufnehmen:** loslassen = fertig, nach links ziehen = verwerfen, nach oben = freihändig weiter. Danach ▶ anhören und ➤ senden – der Sende-Helfer tippt in WhatsApp auf Senden (kommt dort als Audiodatei an). Deine Sprachnachricht steht auch in AI Snip.
@@ -502,7 +519,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.34
+3.36
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -6131,6 +6148,259 @@ object WaOrdner {
 }
 AISNIP_EOF
 
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/ChatGalerie.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/ChatGalerie.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * 🖼 Galerie für Chat-Fotos (auch Collagen aus mehreren Nachrichten):
+ * ⤴ weiterleiten · 💾 speichern · ✨ beschreiben / Serie zusammenfassen · ▦ Übersicht mit Mehrfachauswahl · ↩ antworten.
+ */
+@Composable
+fun ChatGalerie(
+    bilder: List<String>,
+    start: Int,
+    titel: String,
+    schluessel: String,
+    pkg: String,
+    onAntworten: ((Int) -> Unit)? = null,
+    onClose: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var ki by remember { mutableStateOf<String?>(null) }
+    var kiTitel by remember { mutableStateOf("") }
+    var kiLaeuft by remember { mutableStateOf(false) }
+    var uebersicht by remember { mutableStateOf(false) }
+
+    fun fragen(titelText: String, auswahl: List<String>) {
+        kiTitel = titelText
+        ki = ""
+        kiLaeuft = true
+        scope.launch {
+            ki = try {
+                val daten = withContext(Dispatchers.IO) { auswahl.take(8).mapNotNull { ChatBilder.fuerKi(it) } }
+                Ai.bildBeschreiben(daten)
+            } catch (e: Exception) {
+                "⚠ " + fehlerText(e)
+            } finally {
+                kiLaeuft = false
+            }
+        }
+    }
+
+    FotoGalerie(
+        bilder.map { Foto(File(it).toURI().toString()) }, start, titel,
+        aktionen = { i ->
+            var teilen by remember { mutableStateOf(false) }
+            var speichern by remember { mutableStateOf(false) }
+            var fragenMenue by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { teilen = true }) { Text("⤴", color = Color.White) }
+                DropdownMenu(expanded = teilen, onDismissRequest = { teilen = false }) {
+                    DropdownMenuItem(text = { Text("Dieses Foto weiterleiten") }, onClick = {
+                        teilen = false
+                        bilder.getOrNull(i)?.let { teileBild(ctx, it) }
+                    })
+                    if (bilder.size > 1) DropdownMenuItem(text = { Text("Alle ${bilder.size} Fotos weiterleiten") }, onClick = {
+                        teilen = false
+                        teileBilder(ctx, bilder)
+                    })
+                    DropdownMenuItem(text = { Text("Im Chat in WhatsApp öffnen") }, onClick = {
+                        teilen = false
+                        val m = Antworten.ueberMessenger(ctx, schluessel, "", pkg, null)
+                        if (m.isNotBlank()) Toast.makeText(ctx, m, Toast.LENGTH_SHORT).show()
+                    })
+                }
+            }
+            Box {
+                IconButton(onClick = { if (bilder.size > 1) speichern = true else speichernInGalerie(ctx, bilder) }) { Text("💾", color = Color.White) }
+                DropdownMenu(expanded = speichern, onDismissRequest = { speichern = false }) {
+                    DropdownMenuItem(text = { Text("Dieses Foto speichern") }, onClick = {
+                        speichern = false
+                        bilder.getOrNull(i)?.let { speichernInGalerie(ctx, listOf(it)) }
+                    })
+                    DropdownMenuItem(text = { Text("Alle ${bilder.size} speichern") }, onClick = {
+                        speichern = false
+                        speichernInGalerie(ctx, bilder)
+                    })
+                }
+            }
+            Box {
+                IconButton(onClick = { if (bilder.size > 1) fragenMenue = true else fragen("✨ Was ist drauf?", bilder) }) { Text("✨", color = Color.White) }
+                DropdownMenu(expanded = fragenMenue, onDismissRequest = { fragenMenue = false }) {
+                    DropdownMenuItem(text = { Text("✨ Dieses Foto beschreiben") }, onClick = {
+                        fragenMenue = false
+                        bilder.getOrNull(i)?.let { fragen("✨ Foto ${i + 1}", listOf(it)) }
+                    })
+                    DropdownMenuItem(text = { Text("📝 Ganze Serie zusammenfassen") }, onClick = {
+                        fragenMenue = false
+                        fragen("📝 ${bilder.size} Fotos", bilder)
+                    })
+                }
+            }
+            if (bilder.size > 1) IconButton(onClick = { uebersicht = true }) { Text("▦", color = Color.White) }
+            if (onAntworten != null) IconButton(onClick = { onAntworten(i) }) { Text("↩", color = Color.White) }
+        },
+        onClose = onClose
+    )
+
+    if (uebersicht) FotoUebersicht(bilder, titel) { uebersicht = false }
+
+    ki?.let { t ->
+        AlertDialog(
+            onDismissRequest = { ki = null },
+            title = { Text(kiTitel) },
+            text = {
+                if (kiLaeuft) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text("Schaut hin …")
+                } else Column(Modifier.verticalScroll(rememberScrollState())) { Text(t) }
+            },
+            confirmButton = { TextButton(onClick = { ki = null }) { Text("Schließen") } }
+        )
+    }
+}
+
+/** ▦ Alle Fotos als Raster: antippen = auswählen, dann weiterleiten oder speichern. */
+@Composable
+private fun FotoUebersicht(bilder: List<String>, titel: String, onZu: () -> Unit) {
+    val ctx = LocalContext.current
+    var wahl by remember { mutableStateOf(setOf<Int>()) }
+    AlertDialog(
+        onDismissRequest = onZu,
+        title = { Text(if (wahl.isEmpty()) "${bilder.size} Fotos · $titel" else "${wahl.size} ausgewählt") },
+        text = {
+            LazyVerticalGrid(
+                GridCells.Fixed(3),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.heightIn(max = 420.dp)
+            ) {
+                itemsIndexed(bilder) { i, b ->
+                    val an = i in wahl
+                    Box(
+                        Modifier.aspectRatio(1f).clip(RoundedCornerShape(8.dp))
+                            .then(if (an) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp)) else Modifier)
+                            .clickable { wahl = if (an) wahl - i else wahl + i }
+                    ) {
+                        AsyncImage(model = File(b), contentDescription = "Foto", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        Box(
+                            Modifier.align(Alignment.TopEnd).padding(4.dp).size(20.dp).clip(CircleShape)
+                                .background(if (an) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.35f))
+                                .border(1.5.dp, Color.White, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) { if (an) Text("✓", color = Color.White, style = MaterialTheme.typography.labelSmall) }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            val auswahl = if (wahl.isEmpty()) bilder else wahl.sorted().map { bilder[it] }
+            Row {
+                TextButton(onClick = { speichernInGalerie(ctx, auswahl) }) { Text("💾 " + if (wahl.isEmpty()) "Alle" else "${wahl.size}") }
+                TextButton(onClick = { teileBilder(ctx, auswahl) }) { Text("⤴ " + if (wahl.isEmpty()) "Alle" else "${wahl.size}") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onZu) { Text("Zurück") } }
+    )
+}
+
+/** Mehrere Fotos auf einmal weiterleiten (z. B. an einen anderen WhatsApp-Chat). */
+fun teileBilder(ctx: Context, pfade: List<String>) {
+    if (pfade.size == 1) {
+        teileBild(ctx, pfade[0])
+        return
+    }
+    try {
+        val uris = ArrayList<Uri>(pfade.map { androidx.core.content.FileProvider.getUriForFile(ctx, "com.mishkarockheart.aisnip.dateien", File(it)) })
+        ctx.startActivity(
+            Intent.createChooser(
+                Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                "${pfade.size} Fotos weiterleiten"
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    } catch (e: Exception) {
+        DevLog.log("E492", "Fotos nicht teilbar", e)
+    }
+}
+
+/** 💾 In die Galerie des Handys (Bilder/AI Snip). */
+fun speichernInGalerie(ctx: Context, pfade: List<String>) {
+    var ok = 0
+    pfade.forEach { p ->
+        try {
+            val f = File(p)
+            val werte = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "AI_Snip_${System.currentTimeMillis()}_${f.nameWithoutExtension}.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AI Snip")
+            }
+            val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, werte) ?: return@forEach
+            ctx.contentResolver.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) } }
+            ok++
+        } catch (e: Exception) {
+            DevLog.log("E492", "Foto nicht speicherbar", e)
+        }
+    }
+    Toast.makeText(ctx, if (ok > 0) "💾 $ok Foto${if (ok == 1) "" else "s"} in Bilder/AI Snip gespeichert" else "⚠ Speichern ging nicht", Toast.LENGTH_SHORT).show()
+}
+AISNIP_EOF
+
 mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/ChatMedien.kt")"
 cat > 'app/src/main/java/com/mishkarockheart/aisnip/ChatMedien.kt' <<'AISNIP_EOF'
 package com.mishkarockheart.aisnip
@@ -6180,6 +6450,10 @@ import kotlinx.coroutines.launch
 import java.io.File
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.sp
 
 /** Gespeicherte Bildbeschreibungen („✨ Was ist drauf?“) und Abschriften von Sprachnachrichten – je Nachricht. */
 object MedienText {
@@ -6245,7 +6519,7 @@ fun FotoBlase(id: Long, bilder: List<String>, zeit: String?, onTipp: (Int) -> Un
                         fehler = null
                         scope.launch {
                             try {
-                                val daten = bilder.take(4).mapNotNull { ChatBilder.fuerKi(it) }
+                                val daten = bilder.take(6).mapNotNull { ChatBilder.fuerKi(it) }
                                 val b = Ai.bildBeschreiben(daten)
                                 MedienText.setBild(id, b)
                                 text = b
@@ -6309,6 +6583,31 @@ object SprachPlayer {
     var spielt by mutableStateOf(false)
     var anteil by mutableFloatStateOf(0f)
     var dauerMs by mutableStateOf(0)
+    /** 1× · 1,5× · 2× (gilt für alle Sprachnachrichten) */
+    var tempo by mutableFloatStateOf(1f)
+
+    fun tempoText(): String = when (tempo) {
+        1.5f -> "1,5×"
+        2f -> "2×"
+        else -> "1×"
+    }
+
+    fun tempoWeiter() {
+        tempo = when (tempo) {
+            1f -> 1.5f
+            1.5f -> 2f
+            else -> 1f
+        }
+        tempoSetzen()
+    }
+
+    private fun tempoSetzen() {
+        val m = mp ?: return
+        try {
+            if (m.isPlaying) m.playbackParams = m.playbackParams.setSpeed(tempo)
+        } catch (_: Exception) {
+        }
+    }
 
     fun umschalten(pfad: String) {
         if (aktuell == pfad && mp != null) {
@@ -6318,6 +6617,7 @@ object SprachPlayer {
                 spielt = false
             } else {
                 m.start()
+                tempoSetzen()
                 spielt = true
             }
             return
@@ -6337,10 +6637,20 @@ object SprachPlayer {
             m.start()
             mp = m
             aktuell = pfad
+            tempoSetzen()
             spielt = true
         } catch (e: Exception) {
             DevLog.log("E490", "Sprachnachricht nicht abspielbar", e)
             stopp()
+        }
+    }
+
+    /** An eine Stelle springen (startet die Wiedergabe, falls nötig) */
+    fun springen(pfad: String, a: Float) {
+        if (aktuell != pfad || mp == null) umschalten(pfad)
+        mp?.let { m ->
+            if (m.duration > 0) m.seekTo((m.duration * a.coerceIn(0f, 1f)).toInt())
+            anteil = a
         }
     }
 
@@ -6358,14 +6668,24 @@ object SprachPlayer {
     }
 }
 
-/** 🎤 Sprachnachricht: abspielen mit Fortschritt, „📝 Abschreiben“ durch die KI. */
+/**
+ * 🎤 Sprachnachricht wie bei WhatsApp: Profilbild mit grünem 🎤, ▶, echte Tonwelle (antippen = springen),
+ * darunter Dauer (beim Abspielen die Stelle), 1× / 1,5× / 2×, 📝 Abschreiben und die Uhrzeit.
+ * Ungehörte Nachrichten haben einen grünen Punkt. Eigene stehen rechts mit „✓ übergeben“.
+ */
 @Composable
-fun SprachZeile(id: Long, pfad: String, titel: String, zeit: String? = null) {
+fun SprachZeile(
+    id: Long, pfad: String, titel: String, zeit: String? = null,
+    avatar: String = "", name: String = "", ich: Boolean = false
+) {
     val scope = rememberCoroutineScope()
     val meins = SprachPlayer.aktuell == pfad
     var abschrift by remember(id, Live.rev) { mutableStateOf(MedienText.ton(id)) }
     var laeuft by remember(id) { mutableStateOf(false) }
     var fehler by remember(id) { mutableStateOf<String?>(null) }
+    var gehoert by remember(pfad) { mutableStateOf(ich || Einst.p.getBoolean("gehoert_" + pfad.hashCode(), false)) }
+    var welle by remember(pfad) { mutableStateOf(Wellenform.gespeichert(pfad)) }
+    LaunchedEffect(pfad) { if (welle == null) welle = Wellenform.laden(pfad) }
     val dauer = remember(pfad) {
         try {
             val r = android.media.MediaMetadataRetriever()
@@ -6380,7 +6700,7 @@ fun SprachZeile(id: Long, pfad: String, titel: String, zeit: String? = null) {
     LaunchedEffect(meins, SprachPlayer.spielt) {
         while (meins && SprachPlayer.spielt) {
             SprachPlayer.anteil = SprachPlayer.position()
-            kotlinx.coroutines.delay(200)
+            kotlinx.coroutines.delay(120)
         }
     }
     fun abschreiben() {
@@ -6398,36 +6718,183 @@ fun SprachZeile(id: Long, pfad: String, titel: String, zeit: String? = null) {
             }
         }
     }
-    // Eine Zeile: ▶ · Fortschritt · 0:05 · 📝 · Uhrzeit – die Abschrift klappt darunter auf
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.widthIn(min = 230.dp)) {
+    fun gehoertMerken() {
+        if (!gehoert) {
+            gehoert = true
+            Einst.p.edit().putBoolean("gehoert_" + pfad.hashCode(), true).apply()
+        }
+    }
+    val farbe = if (ich) MaterialTheme.colorScheme.primary else Color(0xFF25D366)
+    val grau = androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.35f)
+    val anteil = if (meins) SprachPlayer.anteil else 0f
+    val schwach = androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.7f)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.widthIn(min = 250.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(34.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).clickable { SprachPlayer.umschalten(pfad) },
-                contentAlignment = Alignment.Center
-            ) { WiedergabeSymbol(meins && SprachPlayer.spielt, MaterialTheme.colorScheme.onPrimary, 14.dp) }
-            LinearProgressIndicator(
-                progress = { if (meins) SprachPlayer.anteil else 0f },
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp).height(3.dp).clip(RoundedCornerShape(2.dp))
-            )
-            Text(
-                if (dauer > 0) "%d:%02d".format(dauer / 60_000, (dauer / 1000) % 60) else "🎤",
-                style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold
-            )
-            if (abschrift == null) Box(
-                Modifier.padding(start = 4.dp).size(30.dp).clip(CircleShape).clickable(enabled = !laeuft) { abschreiben() },
-                contentAlignment = Alignment.Center
-            ) {
-                if (laeuft) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                else Text("📝", style = MaterialTheme.typography.titleSmall)
+            if (!ich) {
+                SprachAvatar(avatar, name)
+                Spacer(Modifier.width(6.dp))
             }
-            if (zeit != null) Text(
-                zeit, style = MaterialTheme.typography.labelMedium,
-                color = androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.75f),
-                modifier = Modifier.padding(start = 6.dp)
-            )
+            Box(
+                Modifier.size(34.dp).clip(CircleShape).clickable {
+                    gehoertMerken()
+                    SprachPlayer.umschalten(pfad)
+                },
+                contentAlignment = Alignment.Center
+            ) { WiedergabeSymbol(meins && SprachPlayer.spielt, androidx.compose.material3.LocalContentColor.current, 18.dp) }
+            Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                TonBalken(
+                    welle ?: List(40) { 0.12f }, anteil, farbe, grau,
+                    Modifier.fillMaxWidth().height(28.dp), punkt = true
+                ) { a ->
+                    gehoertMerken()
+                    SprachPlayer.springen(pfad, a)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!gehoert) Box(Modifier.padding(end = 5.dp).size(7.dp).clip(CircleShape).background(Color(0xFF25D366)))
+                    Text(
+                        if (meins && dauer > 0) msDauer((dauer * anteil).toLong()) else if (dauer > 0) msDauer(dauer) else "🎤",
+                        style = MaterialTheme.typography.labelMedium, color = schwach
+                    )
+                    // Tempo nur, solange diese Nachricht läuft
+                    if (meins) Text(
+                        SprachPlayer.tempoText(), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(start = 6.dp).clip(RoundedCornerShape(50)).background(farbe)
+                            .clickable { SprachPlayer.tempoWeiter() }.padding(horizontal = 7.dp, vertical = 1.dp)
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (abschrift == null) Box(
+                        Modifier.size(26.dp).clip(CircleShape).clickable(enabled = !laeuft) { abschreiben() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (laeuft) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp)
+                        else Text("📝", style = MaterialTheme.typography.labelLarge)
+                    }
+                    if (zeit != null) Text(
+                        zeit + if (ich) "  ✓ übergeben" else "", style = MaterialTheme.typography.labelMedium, color = schwach,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                }
+            }
         }
         abschrift?.let { Text("📝 $it", style = MaterialTheme.typography.bodyMedium, fontStyle = FontStyle.Italic) }
         fehler?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+    }
+}
+
+/** Profilbild der Person mit kleinem grünem 🎤 unten rechts (wie bei WhatsApp). */
+@Composable
+private fun SprachAvatar(avatar: String, name: String) {
+    Box(Modifier.size(44.dp)) {
+        Box(
+            Modifier.size(42.dp).clip(CircleShape).background(quellFarbe(name.ifBlank { "?" })),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
+            if (avatar.isNotBlank()) AsyncImage(model = File(avatar), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
+        Box(
+            Modifier.align(Alignment.BottomEnd).size(17.dp).clip(CircleShape).background(Color(0xFF25D366)),
+            contentAlignment = Alignment.Center
+        ) { Text("🎤", fontSize = 9.sp) }
+    }
+}
+
+/** 〰 Echte Tonwelle einer Sprachnachricht (einmal berechnet, dann gespeichert). */
+object Wellenform {
+    private val speicher = java.util.concurrent.ConcurrentHashMap<String, List<Float>>()
+
+    fun gespeichert(pfad: String): List<Float>? = speicher[pfad] ?: Einst.p.getString("wf_" + pfad.hashCode(), null)
+        ?.split(',')?.mapNotNull { it.toFloatOrNull() }?.takeIf { it.isNotEmpty() }?.also { speicher[pfad] = it }
+
+    /** Für eigene Aufnahmen: die beim Aufnehmen gemessenen Pegel übernehmen */
+    fun merken(pfad: String, werte: List<Float>) = ablegen(pfad, normieren(verdichten(werte, 40)))
+
+    private fun ablegen(pfad: String, w: List<Float>) {
+        if (w.isEmpty()) return
+        speicher[pfad] = w
+        Einst.p.edit().putString("wf_" + pfad.hashCode(), w.joinToString(",") { "%.2f".format(java.util.Locale.US, it) }).apply()
+    }
+
+    suspend fun laden(pfad: String): List<Float> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        gespeichert(pfad) ?: try {
+            normieren(verdichten(berechnen(pfad), 40)).also { ablegen(pfad, it) }
+        } catch (e: Exception) {
+            DevLog.log("E767", "Tonwelle nicht berechenbar", e)
+            emptyList()
+        }
+    }
+
+    private fun normieren(w: List<Float>): List<Float> {
+        val max = w.maxOrNull() ?: return w
+        return if (max <= 0f) w else w.map { kotlin.math.sqrt((it / max).coerceIn(0f, 1f)) }
+    }
+
+    /** Datei dekodieren und Lautstärke je Abschnitt messen */
+    private fun berechnen(pfad: String): List<Float> {
+        val ex = android.media.MediaExtractor()
+        ex.setDataSource(pfad)
+        val spur = (0 until ex.trackCount).firstOrNull {
+            ex.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+        } ?: run {
+            ex.release()
+            return emptyList()
+        }
+        ex.selectTrack(spur)
+        val format = ex.getTrackFormat(spur)
+        val codec = android.media.MediaCodec.createDecoderByType(format.getString(android.media.MediaFormat.KEY_MIME)!!)
+        codec.configure(format, null, null, 0)
+        codec.start()
+        val werte = ArrayList<Float>()
+        val info = android.media.MediaCodec.BufferInfo()
+        var einEnde = false
+        var ausEnde = false
+        var runden = 0
+        try {
+            while (!ausEnde && runden++ < 40_000) {
+                if (!einEnde) {
+                    val i = codec.dequeueInputBuffer(5_000)
+                    if (i >= 0) {
+                        val puffer = codec.getInputBuffer(i)
+                        val n = if (puffer != null) ex.readSampleData(puffer, 0) else -1
+                        if (n < 0) {
+                            codec.queueInputBuffer(i, 0, 0, 0, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            einEnde = true
+                        } else {
+                            codec.queueInputBuffer(i, 0, n, ex.sampleTime, 0)
+                            ex.advance()
+                        }
+                    }
+                }
+                val o = codec.dequeueOutputBuffer(info, 5_000)
+                if (o >= 0) {
+                    val aus = codec.getOutputBuffer(o)
+                    if (aus != null && info.size > 0) {
+                        aus.position(info.offset)
+                        aus.limit(info.offset + info.size)
+                        val sb = aus.order(java.nio.ByteOrder.nativeOrder()).asShortBuffer()
+                        var summe = 0.0
+                        var k = 0
+                        while (sb.hasRemaining()) {
+                            val v = sb.get() / 32768.0
+                            summe += v * v
+                            k++
+                        }
+                        if (k > 0) werte.add(kotlin.math.sqrt(summe / k).toFloat())
+                    }
+                    codec.releaseOutputBuffer(o, false)
+                    if (info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) ausEnde = true
+                }
+            }
+        } finally {
+            try {
+                codec.stop()
+            } catch (_: Exception) {
+            }
+            codec.release()
+            ex.release()
+        }
+        return werte
     }
 }
 
@@ -8641,6 +9108,8 @@ object Einst {
     var anrufeZeigen by BoolP("anrufe_zeigen", true)
     var anrufLeiste by BoolP("anruf_leiste", true)
     var zitatEcht by BoolP("zitat_echt", true)
+    /** 🎤 Sprachnachricht nach dem Loslassen sofort senden (ohne Vorschau) */
+    var sprachSofort by BoolP("sprach_sofort", false)
     /** 3.20: Hörliste – Gehörtes entfernen, danach weiter mit (aus/gemerkt/feed); gemerkte KI-Stimme beim Umschalten */
     var hoerWeg by BoolP("hoer_weg", true)
     /** 3.21: Titelbilder für Bücher/Ausgaben aus dem Netz suchen (Standard an), auf Wunsch nur im WLAN */
@@ -18154,7 +18623,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -18189,6 +18657,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import java.io.File
 
 /**
@@ -18198,8 +18675,33 @@ import java.io.File
 object Aufnahme {
     var zustand by mutableStateOf("aus")
     var dauerMs by mutableLongStateOf(0L)
-    /** Finger nach links gezogen (für die „verwerfen“-Anzeige) */
+    /** Finger nach links (−1 = Papierkorb) bzw. nach oben (−1 = Schloss) gezogen */
     var zugX by mutableFloatStateOf(0f)
+    var zugY by mutableFloatStateOf(0f)
+    /** Lautstärke gerade (0…1) und Verlauf für die Tonbalken */
+    var pegel by mutableFloatStateOf(0f)
+    val verlauf = androidx.compose.runtime.mutableStateListOf<Float>()
+    /** Für Animationen: "fest" (eingerastet) oder "weg" (verworfen) – [ereignisNr] zählt hoch */
+    var ereignis = ""
+        private set
+    var ereignisNr by androidx.compose.runtime.mutableIntStateOf(0)
+
+    private fun melde(e: String) {
+        ereignis = e
+        ereignisNr++
+    }
+
+    fun pegelMessen() {
+        val amp = try {
+            rec?.maxAmplitude ?: 0
+        } catch (_: Exception) {
+            0
+        }
+        val p = kotlin.math.sqrt(amp / 32767f).coerceIn(0f, 1f)
+        pegel = pegel * 0.4f + p * 0.6f
+        verlauf.add(p)
+        if (verlauf.size > 1200) verlauf.removeAt(0)
+    }
     var datei: File? = null
         private set
     private var start = 0L
@@ -18228,6 +18730,9 @@ object Aufnahme {
             datei = d
             start = System.currentTimeMillis()
             zugX = 0f
+            zugY = 0f
+            pegel = 0f
+            verlauf.clear()
             zustand = "laeuft"
             true
         } catch (e: Exception) {
@@ -18240,7 +18745,12 @@ object Aufnahme {
     }
 
     fun festhalten() {
-        if (zustand == "laeuft") zustand = "fest"
+        if (zustand == "laeuft") {
+            zustand = "fest"
+            zugX = 0f
+            zugY = 0f
+            melde("fest")
+        }
     }
 
     /** Aufnahme beenden → anhören / senden */
@@ -18262,10 +18772,13 @@ object Aufnahme {
             return
         }
         dauerMs = ms
+        zugX = 0f
+        zugY = 0f
         zustand = "fertig"
     }
 
-    fun verwerfen() {
+    fun verwerfen(fliegen: Boolean = false) {
+        if (fliegen && zustand != "aus") melde("weg")
         try {
             rec?.stop()
         } catch (_: Exception) {
@@ -18276,6 +18789,8 @@ object Aufnahme {
         datei = null
         zustand = "aus"
         zugX = 0f
+        zugY = 0f
+        pegel = 0f
     }
 
     /** Fertige Aufnahme übernehmen (Datei gehört dann dem Aufrufer) */
@@ -18300,14 +18815,15 @@ fun msDauer(ms: Long): String = "%d:%02d".format(ms / 60_000, (ms / 1000) % 60)
 
 /**
  * 🎤 im Schreibfeld (wenn es leer ist): kurz tippen = diktieren, gedrückt halten = Sprachnachricht aufnehmen.
- * Beim Halten: nach links ziehen = verwerfen, nach oben = freihändig weiter aufnehmen.
+ * Beim Halten wird die Taste groß und hellgrün; nach links ziehen färbt sie rot (verwerfen – sie fliegt in den 🗑),
+ * nach oben füllt sich das 🔒 grün (freihändig – sie blitzt auf und bleibt grün, ✓ antippen = fertig).
  */
 @Composable
 fun MikroKnopf(onDiktat: (String) -> Unit) {
     val ctx = LocalContext.current
     val dichte = LocalDensity.current
-    val links = with(dichte) { 110.dp.toPx() }
-    val oben = with(dichte) { 70.dp.toPx() }
+    val linksPx = with(dichte) { 110.dp.toPx() }
+    val obenPx = with(dichte) { 60.dp.toPx() }
     val diktat = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(onDiktat)
     }
@@ -18328,53 +18844,106 @@ fun MikroKnopf(onDiktat: (String) -> Unit) {
             Toast.makeText(ctx, "Spracheingabe ist auf diesem Handy nicht verfügbar", Toast.LENGTH_SHORT).show()
         }
     }
-    val aktiv = Aufnahme.zustand == "laeuft"
+    val z = Aufnahme.zustand
+    val haelt = z == "laeuft"
+    val fest = z == "fest"
+    val gruen = Color(0xFF66BB6A)
+    val hellgruen = Color(0xFF00E676)
+    val rot = Color(0xFFE53935)
+    val links = (-Aufnahme.zugX).coerceIn(0f, 1f)
+    val hoch = (-Aufnahme.zugY).coerceIn(0f, 1f)
+    val groesse by animateFloatAsState(
+        when {
+            haelt -> 1.6f
+            fest -> 1.12f
+            else -> 1f
+        },
+        spring(dampingRatio = 0.55f, stiffness = 420f), label = "mikro"
+    )
+    val farbe = when {
+        haelt -> androidx.compose.ui.graphics.lerp(androidx.compose.ui.graphics.lerp(gruen, rot, links), hellgruen, hoch)
+        fest -> gruen
+        else -> Color.Transparent
+    }
+    // ✨ Aufblitzen beim Einrasten, 🗑 Flug beim Verwerfen
+    val blitz = remember { Animatable(0f) }
+    val flug = remember { Animatable(0f) }
+    LaunchedEffect(Aufnahme.ereignisNr) {
+        when (Aufnahme.ereignis) {
+            "fest" -> {
+                blitz.snapTo(1f)
+                blitz.animateTo(0f, tween(550))
+            }
+            "weg" -> {
+                flug.snapTo(0.01f)
+                flug.animateTo(1f, tween(420))
+                flug.snapTo(0f)
+            }
+        }
+    }
+    val pegel by animateFloatAsState(if (haelt || fest) Aufnahme.pegel else 0f, tween(90), label = "pegel")
     Box(
         Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(if (aktiv) Color(0xFFE53935) else Color.Transparent)
+            .size(56.dp)
             .pointerInput(Unit) {
                 awaitEachGesture {
-                    val runter = awaitFirstDown()
-                    var losgelassen = false
-                    val hoch = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                        val u = waitForUpOrCancellation()
-                        losgelassen = true
-                        u
-                    }
-                    if (losgelassen) {
-                        if (hoch != null) diktieren()
-                    } else if (ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                        erlaubnis.launch(android.Manifest.permission.RECORD_AUDIO)
-                    } else if (Aufnahme.starten(ctx)) {
-                        var weiter = true
-                        while (weiter) {
-                            val ev = awaitPointerEvent()
+                    val runter = awaitFirstDown(requireUnconsumed = false)
+                    runter.consume()
+                    // 0,25 s halten = aufnehmen; vorher loslassen = tippen. Bewegungen werden geschluckt (kein Scrollen dazwischen)
+                    val beginn = System.currentTimeMillis()
+                    var getippt = false
+                    var warten = true
+                    while (warten) {
+                        val rest = 250L - (System.currentTimeMillis() - beginn)
+                        if (rest <= 0) break
+                        val ev = withTimeoutOrNull(rest) { awaitPointerEvent() }
+                        if (ev == null) {
+                            warten = false
+                        } else {
                             val c = ev.changes.firstOrNull { it.id == runter.id }
-                            if (c == null) {
-                                Aufnahme.stoppen(ctx)
-                                weiter = false
-                            } else {
-                                val dx = c.position.x - runter.position.x
-                                val dy = c.position.y - runter.position.y
-                                Aufnahme.zugX = dx.coerceAtMost(0f) / links
-                                when {
-                                    dx < -links -> {
-                                        Aufnahme.verwerfen()
-                                        Toast.makeText(ctx, "🗑 Verworfen", Toast.LENGTH_SHORT).show()
-                                        weiter = false
+                            if (c == null || !c.pressed) {
+                                getippt = true
+                                warten = false
+                            } else c.consume()
+                        }
+                    }
+                    when {
+                        getippt && Aufnahme.zustand == "fest" -> Aufnahme.stoppen(ctx)
+                        getippt -> diktieren()
+                        Aufnahme.zustand == "fest" -> Unit
+                        ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
+                            erlaubnis.launch(android.Manifest.permission.RECORD_AUDIO)
+                        Aufnahme.starten(ctx) -> {
+                            var weiter = true
+                            while (weiter) {
+                                val ev = awaitPointerEvent()
+                                val c = ev.changes.firstOrNull { it.id == runter.id }
+                                if (c == null || !c.pressed) {
+                                    Aufnahme.stoppen(ctx)
+                                    weiter = false
+                                } else {
+                                    val dx = (c.position.x - runter.position.x).coerceAtMost(0f)
+                                    val dy = (c.position.y - runter.position.y).coerceAtMost(0f)
+                                    // Nur eine Richtung zählt – die, in die der Finger mehr zieht
+                                    if (-dx >= -dy) {
+                                        Aufnahme.zugX = dx / linksPx
+                                        Aufnahme.zugY = 0f
+                                    } else {
+                                        Aufnahme.zugY = dy / obenPx
+                                        Aufnahme.zugX = 0f
                                     }
-                                    dy < -oben -> {
-                                        Aufnahme.festhalten()
-                                        weiter = false
-                                    }
-                                    !c.pressed -> {
-                                        Aufnahme.stoppen(ctx)
-                                        weiter = false
+                                    c.consume()
+                                    when {
+                                        dx < -linksPx -> {
+                                            Aufnahme.verwerfen(fliegen = true)
+                                            weiter = false
+                                        }
+                                        dy < -obenPx -> {
+                                            Aufnahme.festhalten()
+                                            weiter = false
+                                        }
                                     }
                                 }
-                                c.consume()
                             }
                         }
                     }
@@ -18382,7 +18951,118 @@ fun MikroKnopf(onDiktat: (String) -> Unit) {
             },
         contentAlignment = Alignment.Center
     ) {
-        Text("🎤", fontSize = 20.sp)
+        // 🔒-Säule über der Taste: füllt sich grün, je weiter du nach oben ziehst
+        androidx.compose.animation.AnimatedVisibility(
+            visible = haelt,
+            enter = androidx.compose.animation.fadeIn(tween(200)) + androidx.compose.animation.slideInVertically(tween(260)) { it / 2 },
+            exit = androidx.compose.animation.fadeOut(tween(150)),
+            modifier = Modifier.offset(y = (-62).dp)
+        ) { SchlossSaeule(hoch, hellgruen) }
+        Box(
+            Modifier
+                .size(44.dp)
+                .graphicsLayer {
+                    val f = flug.value
+                    if (f > 0f) {
+                        // fliegt nach links in den Papierkorb und verschwindet
+                        translationX = -linksPx * (1f + 0.5f * f)
+                        scaleX = 1.5f * (1f - 0.7f * f)
+                        scaleY = scaleX
+                        alpha = 1f - f
+                    } else {
+                        translationX = if (haelt) Aufnahme.zugX * linksPx * 0.85f else 0f
+                        translationY = if (haelt) Aufnahme.zugY * obenPx * 0.6f else 0f
+                        val s = groesse + 0.35f * blitz.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                }
+                .drawBehind {
+                    val f = flug.value
+                    val c = if (f > 0f) rot else farbe
+                    if (c.alpha > 0f) {
+                        // Ring atmet mit der Stimme
+                        drawCircle(c.copy(alpha = 0.28f), radius = size.minDimension / 2f * (1f + 0.55f * pegel))
+                        drawCircle(c)
+                    }
+                    if (blitz.value > 0f) drawCircle(Color.White.copy(alpha = 0.75f * blitz.value), radius = size.minDimension / 2f * (1f + 0.4f * (1f - blitz.value)))
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            when {
+                flug.value > 0f -> Text("🗑", fontSize = 18.sp)
+                fest -> Text("✓", fontSize = 22.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                else -> Text("🎤", fontSize = 20.sp)
+            }
+        }
+    }
+}
+
+/** Kleine Säule mit 🔒 und wandernden ˄ – zeigt den Weg nach oben (freihändig). */
+@Composable
+private fun SchlossSaeule(anteil: Float, farbe: Color) {
+    val lauf = androidx.compose.animation.core.rememberInfiniteTransition(label = "hoch")
+    val t by lauf.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(tween(900)), label = "t")
+    Box(
+        Modifier
+            .size(width = 34.dp, height = 56.dp)
+            .clip(RoundedCornerShape(17.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .drawBehind {
+                // grüne Füllung von unten
+                drawRect(farbe.copy(alpha = 0.85f), topLeft = androidx.compose.ui.geometry.Offset(0f, size.height * (1f - anteil)))
+            },
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Text(if (anteil >= 1f) "🔒" else "🔓", fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+        Text(
+            "˄", fontSize = 16.sp, fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 26.dp).offset(y = (-8 * t).dp).alpha(1f - t)
+        )
+    }
+}
+
+/** Live-Tonbalken (die letzten Pegel) bzw. die ganze Aufnahme; [gespielt] = Anteil, der schon abgespielt ist. */
+@Composable
+fun TonBalken(
+    werte: List<Float>, gespielt: Float, farbe: Color, grau: Color, modifier: Modifier = Modifier,
+    punkt: Boolean = false, onSprung: ((Float) -> Unit)? = null
+) {
+    androidx.compose.foundation.Canvas(
+        modifier.then(
+            if (onSprung != null) Modifier.pointerInput(Unit) {
+                androidx.compose.foundation.gestures.detectTapGestures { o -> onSprung((o.x / size.width).coerceIn(0f, 1f)) }
+            } else Modifier
+        )
+    ) {
+        if (werte.isEmpty()) return@Canvas
+        val n = werte.size
+        val schritt = size.width / n
+        val breite = (schritt * 0.55f).coerceAtLeast(1.5f)
+        werte.forEachIndexed { i, w ->
+            val h = (size.height * (0.15f + 0.85f * w.coerceIn(0f, 1f)))
+            val x = i * schritt + schritt / 2f
+            drawLine(
+                if ((i + 0.5f) / n <= gespielt) farbe else grau,
+                androidx.compose.ui.geometry.Offset(x, (size.height - h) / 2f),
+                androidx.compose.ui.geometry.Offset(x, (size.height + h) / 2f),
+                strokeWidth = breite, cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+        }
+        // Abspielpunkt wie bei WhatsApp
+        if (punkt) drawCircle(farbe, radius = 6.dp.toPx(), center = androidx.compose.ui.geometry.Offset(size.width * gespielt.coerceIn(0f, 1f), size.height / 2f))
+    }
+}
+
+/** Werte auf [anzahl] Balken verdichten (Höchstwert je Abschnitt) */
+fun verdichten(werte: List<Float>, anzahl: Int): List<Float> {
+    if (werte.isEmpty()) return emptyList()
+    if (werte.size <= anzahl) return werte
+    return List(anzahl) { i ->
+        val von = i * werte.size / anzahl
+        val bis = ((i + 1) * werte.size / anzahl).coerceAtLeast(von + 1)
+        werte.subList(von, bis).max()
     }
 }
 
@@ -18391,58 +19071,99 @@ fun MikroKnopf(onDiktat: (String) -> Unit) {
 fun AufnahmeLeiste(onSenden: (File, Long) -> Unit) {
     val ctx = LocalContext.current
     val z = Aufnahme.zustand
-    if (z == "aus") return
     var zeit by remember { mutableLongStateOf(0L) }
     LaunchedEffect(z) {
         while (Aufnahme.laeuft()) {
+            Aufnahme.pegelMessen()
             zeit = Aufnahme.vergangen()
-            kotlinx.coroutines.delay(200)
+            kotlinx.coroutines.delay(70)
         }
         zeit = Aufnahme.vergangen()
+        // Wunsch: nach dem Loslassen sofort senden (ohne Vorschau)
+        if (z == "fertig" && Einst.sprachSofort) {
+            val ms = Aufnahme.dauerMs
+            Aufnahme.nehmen()?.let { onSenden(it, ms) }
+        }
     }
     val rot = Color(0xFFE53935)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    androidx.compose.animation.AnimatedVisibility(
+        visible = z != "aus",
+        enter = androidx.compose.animation.expandVertically(tween(200)) + androidx.compose.animation.fadeIn(tween(200)),
+        exit = androidx.compose.animation.shrinkVertically(tween(180)) + androidx.compose.animation.fadeOut(tween(150))
     ) {
-        when (z) {
-            "laeuft", "fest" -> {
-                // Roter Punkt pulsiert
-                val sek = (zeit / 500) % 2 == 0L
-                Box(Modifier.size(10.dp).clip(CircleShape).background(rot).alpha(if (sek) 1f else 0.35f))
-                Text(msDauer(zeit), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                if (z == "laeuft") {
-                    Text(
-                        "‹ ziehen = verwerfen · ↑ = festhalten",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f).alpha(1f + Aufnahme.zugX.coerceIn(-0.7f, 0f))
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { Aufnahme.verwerfen() }) { Text("🗑") }
-                    FilledTonalButton(onClick = { Aufnahme.stoppen(ctx) }) { Text("⏹ Fertig") }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .heightIn(min = 36.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            when (z) {
+                "laeuft", "fest" -> {
+                    val an = (zeit / 500) % 2 == 0L
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(rot).alpha(if (an) 1f else 0.35f))
+                    Text(msDauer(zeit), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    if (z == "laeuft") {
+                        // Weg nach links: wandernde ‹ ‹ ‹ zum 🗑 – der wird größer, je näher du kommst
+                        val lauf = androidx.compose.animation.core.rememberInfiniteTransition(label = "links")
+                        val t by lauf.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(tween(900)), label = "t")
+                        val links = (-Aufnahme.zugX).coerceIn(0f, 1f)
+                        Text(
+                            "🗑", fontSize = (16 + 10 * links).sp,
+                            modifier = Modifier.graphicsLayer { rotationZ = if (links > 0.85f) 12f * kotlin.math.sin(t * 6.28f * 3) else 0f }
+                        )
+                        Text(
+                            "‹ ‹ ‹", style = MaterialTheme.typography.titleSmall,
+                            color = androidx.compose.ui.graphics.lerp(MaterialTheme.colorScheme.onSurfaceVariant, rot, links),
+                            modifier = Modifier.offset(x = (-6 * t).dp).alpha(0.4f + 0.6f * (1f - t))
+                        )
+                        TonBalken(
+                            Aufnahme.verlauf.takeLast(28), 1f, Color(0xFF66BB6A), Color.Transparent,
+                            Modifier.weight(1f).heightIn(min = 22.dp, max = 22.dp)
+                        )
+                    } else {
+                        TonBalken(
+                            Aufnahme.verlauf.takeLast(40), 1f, Color(0xFF66BB6A), Color.Transparent,
+                            Modifier.weight(1f).heightIn(min = 22.dp, max = 22.dp)
+                        )
+                        TextButton(onClick = { Aufnahme.verwerfen(fliegen = true) }) { Text("🗑") }
+                        Text("✓ = fertig", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
-            }
-            "fertig" -> {
-                val pfad = Aufnahme.datei?.absolutePath ?: ""
-                val spielt = SprachPlayer.aktuell == pfad && SprachPlayer.spielt
-                Box(
-                    Modifier.size(34.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).clickable { SprachPlayer.umschalten(pfad) },
-                    contentAlignment = Alignment.Center
-                ) { WiedergabeSymbol(spielt, MaterialTheme.colorScheme.onPrimary, 14.dp) }
-                Text("🎤 " + msDauer(Aufnahme.dauerMs), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = { Aufnahme.verwerfen() }) { Text("🗑") }
-                FilledTonalButton(onClick = {
-                    val ms = Aufnahme.dauerMs
-                    Aufnahme.nehmen()?.let { onSenden(it, ms) }
-                }) { Text("➤ Senden") }
+                "fertig" -> {
+                    val pfad = Aufnahme.datei?.absolutePath ?: ""
+                    val meins = SprachPlayer.aktuell == pfad
+                    val spielt = meins && SprachPlayer.spielt
+                    LaunchedEffect(meins, SprachPlayer.spielt) {
+                        while (meins && SprachPlayer.spielt) {
+                            SprachPlayer.anteil = SprachPlayer.position()
+                            kotlinx.coroutines.delay(120)
+                        }
+                    }
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).clickable { SprachPlayer.umschalten(pfad) },
+                        contentAlignment = Alignment.Center
+                    ) { WiedergabeSymbol(spielt, MaterialTheme.colorScheme.onPrimary, 14.dp) }
+                    TonBalken(
+                        verdichten(Aufnahme.verlauf, 36), if (meins) SprachPlayer.anteil else 0f,
+                        MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                        Modifier.weight(1f).heightIn(min = 26.dp, max = 26.dp), punkt = true
+                    ) { a -> SprachPlayer.springen(pfad, a) }
+                    Text(msDauer(Aufnahme.dauerMs), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = { Aufnahme.verwerfen(fliegen = false) }) { Text("🗑") }
+                    FilledTonalButton(
+                        onClick = {
+                            val ms = Aufnahme.dauerMs
+                            Aufnahme.nehmen()?.let { onSenden(it, ms) }
+                        },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) { Text("➤") }
+                }
+                else -> Unit
             }
         }
     }
@@ -18451,11 +19172,13 @@ fun AufnahmeLeiste(onSenden: (File, Long) -> Unit) {
 /** Sprachnachricht an den Chat: im Messenger öffnen, der Sende-Helfer tippt auf Senden. Steht danach auch in AI Snip. */
 object Sprachantwort {
     fun senden(ctx: Context, key: String, pkg: String, datei: File, dauerMs: Long, einzelName: String?) {
+        val wellenPegel = Aufnahme.verlauf.toList()
         val chat = key.substringAfter(" · ")
         // In AI Snip als eigene Sprachnachricht zeigen (abspielbar)
         try {
             val kopie = File(ChatBilder.ordner(ctx), "ich_v_${System.currentTimeMillis()}.ogg")
             datei.copyTo(kopie, overwrite = true)
+            Wellenform.merken(kopie.absolutePath, wellenPegel)
             val ts = System.currentTimeMillis()
             val text = "🎤 Sprachnachricht (${msDauer(dauerMs)})"
             val msg = Msg(pkg = pkg, app = key.substringBefore(" · "), chat = chat, sender = "Ich", text = text, ts = ts, bild = kopie.absolutePath)
@@ -23416,7 +24139,6 @@ fun AntwortFeld(
     Column(modifier.bringIntoViewRequester(sichtbar)) {
         if (onSprachnachricht != null) {
             AufnahmeLeiste(onSprachnachricht)
-            if (Aufnahme.zustand != "aus") androidx.compose.foundation.layout.Spacer(Modifier.height(6.dp))
         }
         OutlinedTextField(
             value = wert,
@@ -25715,6 +26437,13 @@ fun SendeHelferInhalt(messenger: List<AppEintrag>) {
         else "Antwort geht unsichtbar im Hintergrund raus, aber ohne Zitat. Reaktionen bleiben in AI Snip.",
         style = MaterialTheme.typography.bodySmall
     )
+    // 🎤 Sprachnachrichten: Vorschau oder sofort senden
+    Text("🎤 Sprachnachricht nach dem Loslassen", style = MaterialTheme.typography.labelLarge)
+    var sofort by remember { mutableStateOf(Einst.sprachSofort) }
+    Chips(listOf("vorschau" to "Erst anhören", "sofort" to "Sofort senden"), if (sofort) "sofort" else "vorschau") {
+        sofort = it == "sofort"
+        Einst.sprachSofort = sofort
+    }
 }
 
 /** Inhalt „WhatsApp-Bilder“ – Ordner freigeben (Assistent und Einstellungen), Aufbewahrung nur in den Einstellungen. */
@@ -25981,6 +26710,7 @@ val FEHLERCODES = listOf(
     "E755" to "Video-Modul: Download fehlgeschlagen",
     "E756" to "YouTube: Abspiel-Anleitung (DASH) unlesbar",
     "E757" to "Videos zum Thema: Suche fehlgeschlagen",
+    "E767" to "Sprachnachricht: Tonwelle nicht berechenbar (Datei unlesbar)",
     "E766" to "Sprachnachricht: Aufnahme oder Übergabe an den Messenger fehlgeschlagen",
     "E765" to "WhatsApp automatisch einstellen: Schritt nicht gefunden (andere WhatsApp-Version?)",
     "E764" to "Ausschnitt: Schneiden fehlgeschlagen",
@@ -26690,7 +27420,9 @@ val HILFE = listOf(
         "Im Chat: Alben als Raster (+n bei mehr als 4), antippen = Galerie (wischen, zoomen, ⤴ teilen, „In WhatsApp“). „✨ Was ist drauf?“ beschreibt Fotos kurz. 🎤 Sprachnachrichten abspielen und „📝 Abschreiben“ (braucht einen Schlüssel für Gemini, Groq oder OpenAI) – Beschreibungen und Abschriften fließen in Zusammenfassungen ein. 🎬 Videos: antippen spielt sie ab."
     ),
     "Antworten aus AI Snip" to listOf(
-        "🎤 Im leeren Schreibfeld: kurz tippen = diktieren (Text erscheint im Feld). Gedrückt halten = echte Sprachnachricht aufnehmen – loslassen = fertig, nach links ziehen = verwerfen, nach oben = freihändig weiter. Danach ▶ anhören, 🗑 oder ➤ Senden: AI Snip übergibt sie an WhatsApp, der Sende-Helfer tippt auf Senden (bei Gruppen wählst du den Chat). In WhatsApp kommt sie als Audiodatei an.",
+        "🎤 Im leeren Schreibfeld: kurz tippen = diktieren (Text erscheint im Feld). Gedrückt halten = Sprachnachricht aufnehmen (Taste wird groß und grün) – loslassen = fertig, nach links ziehen = verwerfen (wird rot, fliegt in den 🗑), nach oben = einrasten und freihändig weiter (✓ antippen = fertig). Danach ▶ anhören, 🗑 oder ➤ Senden: AI Snip übergibt sie an WhatsApp, der Sende-Helfer tippt auf Senden (bei Gruppen wählst du den Chat). In WhatsApp kommt sie als Audiodatei an.",
+        "🎤 Sprachnachrichten im Chat: ▶ abspielen, in der Tonwelle antippen = an die Stelle springen, 1× / 1,5× / 2× antippen = schneller. Grüner Punkt = noch nicht gehört. 📝 = abschreiben.",
+        "🖼 Foto-Collagen: Mehrere Fotos derselben Person kurz hintereinander stehen in einer Blase. Antippen = Galerie mit ⤴ Weiterleiten, 💾 Speichern (Bilder/AI Snip), ✨ Beschreiben / 📝 Serie zusammenfassen, ▦ Übersicht mit Auswahl, ↩ Antworten.",
         "✨ bei leerem Feld: Antwortvorschläge – Sprachnachrichten im Chat werden dafür vorher automatisch abgeschrieben.",
         "ⓘ-Pillen (z. B. „ⓘ Tipps“ im Chats-Reiter): antippen zeigt die Bedienung. Einmal gelesen, verschwinden sie – hier in der Hilfe steht alles weiter.",
         "👋 Die Begrüßung erscheint nur beim ersten Öffnen am Tag und gleitet nach ein paar Sekunden weg.",
@@ -32307,6 +33039,8 @@ fun ChatKarte(
     var fehler by remember(schluessel) { mutableStateOf<String?>(null) }
     var gross by remember { mutableStateOf<String?>(null) }
     var galerie by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
+    /** Zu jedem Foto der Galerie die Nachricht (für ↩ Antworten) */
+    var galerieMsgs by remember { mutableStateOf<List<Msg>>(emptyList()) }
 
     fun oeffnen() {
         // Aufklappen = gelesen; die alte Marke zeigt im Chat weiter, was neu war
@@ -32531,7 +33265,7 @@ fun ChatKarte(
                     }
                 }
                 val gruppe = liste.map { it.sender }.distinct().size > 1
-                val ersteNeue = neuSeit.minByOrNull { it.ts }?.id
+                val ersteNeueRoh = neuSeit.minByOrNull { it.ts }?.id
                 // Nur die letzten 20 (mindestens alle neuen) – ältere auf Wunsch
                 var anzahl by remember(schluessel) { mutableStateOf(maxOf(20, neuSeit.size + 3)) }
                 if (liste.size > anzahl) {
@@ -32542,7 +33276,11 @@ fun ChatKarte(
                 if (ChatZustand.aktiv != schluessel) {
                     TextButton(onClick = { ChatZustand.aktiv = schluessel }) { Text("↩ Hier antworten") }
                 }
-                val zeige = liste.take(anzahl).reversed()
+                // 🖼 Collage: mehrere Fotos derselben Person kurz hintereinander (≤ 2 Min., nur Fotos) → eine Blase
+                val collage = remember(liste, anzahl) { fotoGruppen(liste.take(anzahl).reversed()) }
+                val versteckt = remember(collage) { collage.values.flatMap { it.drop(1) }.map { it.id }.toSet() }
+                val zeige = liste.take(anzahl).reversed().filter { it.id !in versteckt }
+                val ersteNeue = ersteNeueRoh?.let { id -> collage.entries.firstOrNull { e -> e.value.any { it.id == id } }?.key ?: id }
                 val zeitFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
                 val einzelChat = liste.filter { it.sender != "Ich" }.map { it.sender }.distinct().size <= 1
                 var mehrEmojis by remember(schluessel) { mutableStateOf<Msg?>(null) }
@@ -32657,13 +33395,24 @@ fun ChatKarte(
                             val toene = medien.filter { istTonDatei(it) }
                             // Nur „Hat 1 Bild gesendet“ o. Ä.: Uhrzeit wandert aufs Foto bzw. in die Sprach-Zeile
                             val nurMedien = medien.isNotEmpty() && istPlatzhalter(m.text)
-                            val zeitText = zeitFmt.format(Date(m.ts))
+                            // Collage: Fotos aller Nachrichten der Gruppe, Uhrzeit der letzten
+                            val gruppeFotos = collage[m.id]
+                            val zeitText = zeitFmt.format(Date(gruppeFotos?.last()?.ts ?: m.ts))
                             val zeitAufFoto = nurMedien && bilder.isNotEmpty()
                             val zeitInTon = nurMedien && !zeitAufFoto && toene.isNotEmpty()
                             if (bilder.isNotEmpty()) {
-                                FotoBlase(m.id, bilder, if (zeitAufFoto) zeitText else null) { i -> galerie = bilder to i }
+                                val alle = gruppeFotos?.flatMap { g -> g.fotos().map { it to g } } ?: bilder.map { it to m }
+                                FotoBlase(m.id, alle.map { it.first }, if (zeitAufFoto) zeitText else null) { i ->
+                                    galerie = alle.map { it.first } to i
+                                    galerieMsgs = alle.map { it.second }
+                                }
                             }
-                            toene.forEachIndexed { i, t -> SprachZeile(m.id, t, m.sender + " · " + m.chat, zeit = if (zeitInTon && i == toene.lastIndex) zeitText else null) }
+                            toene.forEachIndexed { i, t ->
+                                SprachZeile(
+                                    m.id, t, m.sender + " · " + m.chat, zeit = if (zeitInTon && i == toene.lastIndex) zeitText else null,
+                                    avatar = m.avatar.ifBlank { if (einzelChat) avatar else "" }, name = m.sender, ich = ich
+                                )
+                            }
                             medien.filter { it.startsWith("video:") }.forEach { VideoKachel(it) }
                             val istVideo = VIDEO_TEXT.containsMatchIn(m.text)
                             val istTon = TON_TEXT.containsMatchIn(m.text)
@@ -32771,18 +33520,44 @@ fun ChatKarte(
     val g = gross
     if (g != null) BildVollbild(File(g).toURI().toString(), neueste.chat) { gross = null }
     galerie?.let { (bilder, start) ->
-        FotoGalerie(
-            bilder.map { Foto(File(it).toURI().toString()) }, start, neueste.chat,
-            aktionen = { i ->
-                IconButton(onClick = { bilder.getOrNull(i)?.let { teileBild(ctx, it) } }) { Text("⤴", color = Color.White) }
-                TextButton(onClick = {
-                    val meldung = Antworten.ueberMessenger(ctx, schluessel, "", neueste.pkg, null)
-                    if (meldung.isNotBlank()) android.widget.Toast.makeText(ctx, meldung, android.widget.Toast.LENGTH_SHORT).show()
-                }) { Text("In WhatsApp", color = Color.White) }
+        ChatGalerie(
+            bilder, start, neueste.chat, schluessel, neueste.pkg,
+            onAntworten = { i ->
+                galerieMsgs.getOrNull(i)?.let { mm ->
+                    Zitieren.ziel[schluessel] = zitatZiel(mm)
+                    ChatZustand.aktiv = schluessel
+                }
+                galerie = null
             },
             onClose = { galerie = null }
         )
     }
+}
+
+/**
+ * 🖼 Foto-Collagen: aufeinanderfolgende reine Foto-Nachrichten derselben Person (je ≤ 2 Min. Abstand, gleicher Tag)
+ * → Kopf-Nachricht-ID zu allen Nachrichten der Gruppe (nur Gruppen ab 2).
+ */
+fun fotoGruppen(chronologisch: List<Msg>): Map<Long, List<Msg>> {
+    val aus = LinkedHashMap<Long, List<Msg>>()
+    val gruppe = mutableListOf<Msg>()
+    fun abschliessen() {
+        if (gruppe.size > 1) aus[gruppe.first().id] = gruppe.toList()
+        gruppe.clear()
+    }
+    for (m in chronologisch) {
+        val medien = m.medien()
+        val nurFoto = medien.isNotEmpty() && medien.all { !it.startsWith("video:") && !istTonDatei(it) } && istPlatzhalter(m.text)
+        val l = gruppe.lastOrNull()
+        if (nurFoto && l != null && l.sender == m.sender && m.ts - l.ts <= 120_000L && gleicherTag(l.ts, m.ts)) {
+            gruppe += m
+        } else {
+            abschliessen()
+            if (nurFoto) gruppe += m
+        }
+    }
+    abschliessen()
+    return aus
 }
 
 /** Ein Eintrag der Chat-Liste: Messenger-Kopf, zugeklappter Chat, Kopfzeile oder Inhalt eines offenen Chats. */
