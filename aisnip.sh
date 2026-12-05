@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.36 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.37 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,16 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.37 – Links als schöne Karten
+
+- 🔗 **Link-Karten im Chat:** Bild, Titel, Beschreibung und die Seite – statt langer, kryptischer Adressen.
+- 🎬 **Je nach Art:** YouTube mit Länge bzw. ● LIVE (spielt direkt in AI Snip), 🛒 Shops mit Preis, 📰 Artikel mit Lesezeit, 📍 Karten und 📄 PDFs öffnen in der passenden App.
+- 📖 **Antippen öffnet die Artikel-Ansicht** wie bei den News: Zusammenfassen, Fragen an die KI, Vorlesen, Übersetzen, Merken.
+- 💡 **„Lohnt sich?“** bei Produkten: Was kann es, für wen, wo ist der Haken – kurz und ehrlich.
+- ✨ **„Worum geht's?“** in einem Satz – auf Wunsch automatisch unter jedem Link (Einstellungen → Sende-Helfer → Links).
+- 🛡 **Link-Check:** Kurzlinks zeigen ihr echtes Ziel, verdächtige Adressen (falsche DHL-/Bank-Seiten, seltsame Endungen) bekommen eine gelbe Warnung und fragen vor dem Öffnen nach.
+- 🔗 **Alle Links eines Chats:** lange auf den Chat-Kopf drücken → „Links in diesem Chat“.
+
 ## Neu in AI Snip 3.36 – Sprachnachrichten wie bei WhatsApp
 
 - 🎤 **Neue Audio-Karte:** Profilbild mit grünem 🎤, ▶ und die **echte Tonwelle** der Nachricht – der gespielte Teil wird grün, ein Punkt wandert mit. Antippen in der Welle springt an die Stelle.
@@ -32,6 +42,8 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - 🟢 **Ungehört / gehört:** Neue Sprachnachrichten haben einen grünen Punkt, bis du sie abspielst.
 - 📖 **Chat aufklappen:** Alles gelesen → er springt ans Ende, die letzte Nachricht steht direkt über dem Schreibfeld. Gibt es Neues → die erste neue Nachricht steht oben, du kannst gleich loslesen.
 - 🐞 Nach einer Antwort entstand manchmal ein falscher Chat „Du“ (WhatsApp nennt dich im Titel so) – jetzt landet alles im richtigen Chat, schon entstandene „Du“-Chats werden automatisch einsortiert.
+- 🔴 **Live & angekündigt im Feed:** Läuft ein Video gerade live, steht statt der Länge ein rotes „● LIVE“. Angekündigte Livestreams und Premieren zeigen gelb, wann es losgeht – z. B. „in 8 h“.
+- ✨ **Update-Leiste in Gold** – wie die „Neu in …“-Karte, damit sie gleich ins Auge fällt.
 - 🙋 **Deine eigenen** stehen rechts in deiner Farbe – mit der Tonwelle deiner Aufnahme und „✓ übergeben“.
 
 ## Neu in AI Snip 3.35 – Lebendige 🎤-Taste & Foto-Collagen
@@ -521,7 +533,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.36
+3.37
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -9152,6 +9164,8 @@ object Einst {
     var zitatEcht by BoolP("zitat_echt", true)
     /** 🎤 Sprachnachricht nach dem Loslassen sofort senden (ohne Vorschau) */
     var sprachSofort by BoolP("sprach_sofort", false)
+    /** 🔗 Unter jeder Link-Karte automatisch „✨ Worum geht's?“ (kostet KI) */
+    var linkWorum by BoolP("link_worum", false)
     /** 3.20: Hörliste – Gehörtes entfernen, danach weiter mit (aus/gemerkt/feed); gemerkte KI-Stimme beim Umschalten */
     var hoerWeg by BoolP("hoer_weg", true)
     /** 3.21: Titelbilder für Bücher/Ausgaben aus dem Netz suchen (Standard an), auf Wunsch nur im WLAN */
@@ -12857,6 +12871,485 @@ object KiStimme {
             con?.disconnect()
         }
     }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/LinkKarte.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/LinkKarte.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.content.Context
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/**
+ * 🔗 Link-Vorschau: Titel, Beschreibung, Bild und Art der Seite (YouTube, Shop, Artikel, Karte, PDF, Seite) –
+ * dazu Preis, Lesezeit und 🛡 Link-Check (Kurzlinks aufgelöst, verdächtige Adressen markiert).
+ */
+data class LinkInfo(
+    val url: String,
+    val ziel: String = url,
+    val titel: String = "",
+    val text: String = "",
+    val bild: String = "",
+    /** "yt" · "shop" · "artikel" · "karte" · "pdf" · "seite" */
+    val art: String = "seite",
+    val preis: String = "",
+    val minuten: Int = 0,
+    val warnung: String = "",
+    val kanal: String = "",
+    val fertig: Boolean = false
+)
+
+object Links {
+    val URL = Regex("https?://[^\\s<>\"]+[^\\s<>\".,;:!?)\\]}'’“”]")
+    private val speicher = mutableStateMapOf<String, LinkInfo>()
+    private val laedt = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val gleichzeitig = Semaphore(2)
+
+    private fun sp() = App.ctx.getSharedPreferences("links", Context.MODE_PRIVATE)
+    private fun schluessel(url: String) = "l" + url.hashCode()
+
+    fun finden(text: String): List<String> = URL.findAll(text).map { it.value }.distinct().take(3).toList()
+
+    /** Text ohne die Adressen (und ohne WhatsApps „🔗 Titel |“-Rest), damit nur die Karte spricht */
+    fun ohneLinks(text: String, titel: String? = null): String {
+        var t = URL.replace(text, "").trim()
+        t = t.removePrefix("🔗").trim().trimEnd('|', '–', '-', ':').trim()
+        if (titel != null && t.isNotBlank() && titel.isNotBlank() && (t.equals(titel, true) || titel.startsWith(t, true))) return ""
+        return t
+    }
+
+    fun host(url: String): String = try {
+        (Uri.parse(url).host ?: "").removePrefix("www.").removePrefix("m.")
+    } catch (_: Exception) {
+        ""
+    }
+
+    fun istYoutube(url: String) = Regex("(youtube\\.com/(watch|shorts|live)|youtu\\.be/)", RegexOption.IGNORE_CASE).containsMatchIn(url)
+
+    fun info(url: String): LinkInfo? = speicher[url] ?: sp().getString(schluessel(url), null)?.let { lesen(it) }?.also { speicher[url] = it }
+
+    /** Vorschau laden (einmal, dann gespeichert) */
+    suspend fun laden(url: String) {
+        if (info(url)?.fertig == true || !laedt.add(url)) return
+        try {
+            val i = gleichzeitig.withPermit { withContext(Dispatchers.IO) { holen(url) } }
+            speicher[url] = i
+            sp().edit().putString(schluessel(url), schreiben(i)).apply()
+        } catch (e: Exception) {
+            // Nicht ladbar: trotzdem eine schlichte Karte mit Prüfung der Adresse
+            val i = LinkInfo(url, url, art = artNachAdresse(url), warnung = pruefen(url, url), fertig = true)
+            speicher[url] = i
+            DevLog.log("E768", "Link-Vorschau nicht ladbar: ${host(url)}", e)
+        } finally {
+            laedt.remove(url)
+        }
+    }
+
+    private fun artNachAdresse(url: String): String {
+        val u = url.lowercase()
+        return when {
+            istYoutube(url) -> "yt"
+            Regex("\\.pdf($|\\?)").containsMatchIn(u) -> "pdf"
+            Regex("(google\\.[a-z.]+/maps|maps\\.app\\.goo\\.gl|goo\\.gl/maps|maps\\.apple\\.com|openstreetmap\\.org)").containsMatchIn(u) -> "karte"
+            else -> "seite"
+        }
+    }
+
+    private fun meta(html: String, vararg namen: String): String {
+        for (n in namen) {
+            val tag = Regex("<meta[^>]+(?:property|name|itemprop)=[\"']$n[\"'][^>]*>", RegexOption.IGNORE_CASE).find(html)?.value ?: continue
+            val c = Regex("content=[\"']([^\"']*)[\"']", RegexOption.IGNORE_CASE).find(tag)?.groupValues?.get(1)
+            if (!c.isNullOrBlank()) return ArtikelLeser.entkodieren(c).trim()
+        }
+        return ""
+    }
+
+    private fun holen(url: String): LinkInfo {
+        val art0 = artNachAdresse(url)
+        if (art0 == "pdf") {
+            val name = Uri.decode(Uri.parse(url).lastPathSegment ?: "Dokument.pdf")
+            return LinkInfo(url, url, titel = name, art = "pdf", warnung = pruefen(url, url), fertig = true)
+        }
+        if (art0 == "yt") {
+            // YouTube: Titel, Kanal und Bild über oEmbed (ohne Modul, ohne Sperre)
+            val (_, j) = Net.get("https://www.youtube.com/oembed?format=json&url=" + Uri.encode(url), "E768", geduldig = false)
+            val o = JSONObject(j)
+            return LinkInfo(
+                url, url, titel = o.optString("title"), kanal = o.optString("author_name"),
+                bild = o.optString("thumbnail_url"), art = "yt", fertig = true
+            )
+        }
+        val (ziel, html) = Net.get(url, "E768", geduldig = false)
+        val titel = meta(html, "og:title", "twitter:title").ifBlank {
+            Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(html)?.groupValues?.get(1)
+                ?.let { ArtikelLeser.entkodieren(it).trim() } ?: ""
+        }
+        val text = meta(html, "og:description", "twitter:description", "description")
+        val bild = ArtikelLeser.ogBild(html, ziel) ?: ""
+        val ogTyp = meta(html, "og:type").lowercase()
+        // Preis: og/product-Tags oder JSON-LD
+        var preis = meta(html, "product:price:amount", "og:price:amount", "price")
+        var waehrung = meta(html, "product:price:currency", "og:price:currency", "priceCurrency")
+        if (preis.isBlank()) {
+            Regex("\"price\"\\s*:\\s*\"?([0-9]+(?:[.,][0-9]{1,2})?)\"?").find(html)?.let { preis = it.groupValues[1] }
+            if (waehrung.isBlank()) Regex("\"priceCurrency\"\\s*:\\s*\"([A-Z]{3})\"").find(html)?.let { waehrung = it.groupValues[1] }
+        }
+        val istShop = preis.isNotBlank() || ogTyp.contains("product") || html.contains("\"@type\":\"Product\"") || html.contains("\"@type\": \"Product\"")
+        val istArtikel = !istShop && (ogTyp.contains("article") || html.contains("\"@type\":\"NewsArticle\"") || html.contains("article:published_time"))
+        val art = when {
+            art0 != "seite" -> art0
+            istShop -> "shop"
+            istArtikel -> "artikel"
+            else -> "seite"
+        }
+        val minuten = if (art == "artikel") {
+            val woerter = ArtikelLeser.ohneHtml(
+                Regex("<article.*?</article>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(html)?.value ?: html
+            ).split(Regex("\\s+")).size
+            (woerter / 220).coerceIn(1, 60)
+        } else 0
+        val preisText = if (preis.isNotBlank()) {
+            val z = preis.replace(',', '.').toDoubleOrNull()
+            val betrag = if (z != null) "%,.2f".format(java.util.Locale.GERMANY, z) else preis
+            betrag + " " + when (waehrung.uppercase()) {
+                "", "EUR" -> "€"
+                "USD" -> "$"
+                "GBP" -> "£"
+                else -> waehrung.uppercase()
+            }
+        } else ""
+        return LinkInfo(
+            url, ziel, titel = titel.take(200), text = text.take(400), bild = bild, art = art,
+            preis = preisText, minuten = minuten, warnung = pruefen(url, ziel), fertig = true
+        )
+    }
+
+    private val KURZ = setOf("bit.ly", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "is.gd", "buff.ly", "rebrand.ly", "cutt.ly", "shorturl.at", "rb.gy", "t.ly", "s.id")
+    private val MARKEN = mapOf(
+        "dhl" to listOf("dhl.de", "dhl.com"), "paypal" to listOf("paypal.com", "paypal.de"), "amazon" to listOf("amazon.de", "amazon.com", "amzn.to", "amzn.eu"),
+        "sparkasse" to listOf("sparkasse.de"), "postbank" to listOf("postbank.de"), "hermes" to listOf("myhermes.de", "hermesworld.com"),
+        "dpd" to listOf("dpd.de", "dpd.com"), "netflix" to listOf("netflix.com"), "apple" to listOf("apple.com"), "microsoft" to listOf("microsoft.com", "live.com"),
+        "whatsapp" to listOf("whatsapp.com", "whatsapp.net", "wa.me"), "volksbank" to listOf("volksbank.de", "vr.de"), "ing" to listOf("ing.de"),
+        "elster" to listOf("elster.de"), "zoll" to listOf("zoll.de"), "telekom" to listOf("telekom.de"), "vodafone" to listOf("vodafone.de")
+    )
+    private val LOCK = Regex("(login|verif|konto|account|update|secure|sicher|bestaetig|bestätig|paket|sendung|zahlung|payment|gewinn|prize)", RegexOption.IGNORE_CASE)
+
+    /** 🛡 Link-Check: Text der Warnung oder "" */
+    fun pruefen(url: String, ziel: String): String {
+        val h0 = host(url).lowercase()
+        val h = host(ziel).lowercase()
+        if (h.isBlank()) return ""
+        if (h.startsWith("xn--") || h.contains(".xn--")) return "Ungewöhnliche Schreibweise der Adresse (Punycode) – Vorsicht, kann eine Fälschung sein."
+        if (Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(h)) return "Adresse ist nur eine IP-Nummer – seriöse Seiten haben einen Namen."
+        // Marke im Namen, aber nicht deren echte Seite (z. B. dhl-paket-zustellung.top)
+        for ((marke, echt) in MARKEN) {
+            if (h.contains(marke) && echt.none { h == it || h.endsWith(".$it") }) return "Sieht nach „${marke.replaceFirstChar { it.uppercase() }}“ aus, ist aber nicht deren Seite ($h)."
+        }
+        val tld = h.substringAfterLast('.')
+        if (tld in setOf("top", "xyz", "click", "live", "icu", "buzz", "cyou", "rest", "monster", "sbs") && LOCK.containsMatchIn(ziel)) {
+            return "Ungewöhnliche Endung „.$tld“ mit Login/Paket/Zahlung im Link – typisch für Betrugsseiten."
+        }
+        if (url.startsWith("http://") && LOCK.containsMatchIn(ziel)) return "Unverschlüsselte Seite (http) mit Login/Zahlung – nichts eingeben."
+        if (h0 in KURZ && h0 != h) return "" // Kurzlink: Ziel wird angezeigt, nur Hinweis
+        return ""
+    }
+
+    fun istKurzlink(url: String) = host(url).lowercase() in KURZ
+
+    private fun schreiben(i: LinkInfo) = JSONObject().put("u", i.url).put("z", i.ziel).put("t", i.titel).put("x", i.text).put("b", i.bild)
+        .put("a", i.art).put("p", i.preis).put("m", i.minuten).put("w", i.warnung).put("k", i.kanal).toString()
+
+    private fun lesen(s: String): LinkInfo? = try {
+        val o = JSONObject(s)
+        LinkInfo(
+            o.optString("u"), o.optString("z"), o.optString("t"), o.optString("x"), o.optString("b"), o.optString("a", "seite"),
+            o.optString("p"), o.optInt("m"), o.optString("w"), o.optString("k"), fertig = true
+        )
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Link öffnen – je nach Art: Video im Player, Karte/PDF in der passenden App, sonst Artikel-Ansicht mit KI */
+    fun oeffnen(ctx: Context, i: LinkInfo) {
+        when (i.art) {
+            "yt" -> Navi.zeigeArtikel("video:" + i.url)
+            "karte", "pdf" -> oeffneUrl(ctx, i.ziel)
+            else -> Navi.zeigeArtikel(i.ziel)
+        }
+    }
+}
+
+/** ✨ Antworten der KI zu Links (Worum geht's? / Lohnt sich?) – gespeichert, kostet nur einmal */
+object LinkKi {
+    private fun sp() = App.ctx.getSharedPreferences("links", Context.MODE_PRIVATE)
+    /** [url] = Link wie im Chat (Schlüssel), [ziel] = aufgelöste Adresse (wird gelesen) */
+    fun gespeichert(art: String, url: String): String? = sp().getString("$art${url.hashCode()}", null)
+
+    suspend fun fragen(art: String, url: String, ziel: String, frage: String): String {
+        gespeichert(art, url)?.let { return it }
+        val a = ArtikelLeser.ladeOnline(ziel)
+        val t = Ai.frage(a, frage).text.trim()
+        sp().edit().putString("$art${url.hashCode()}", t).apply()
+        return t
+    }
+
+    const val WORUM = "Worum geht es auf dieser Seite? Antworte in genau einem kurzen Satz, ohne Einleitung."
+    const val LOHNT = "Lohnt sich das? Antworte kurz und ehrlich in 4 Punkten mit Emoji: ✅ Was es kann · 👤 Für wen es taugt · ⚠ Haken / worauf achten · 💡 Fazit in einem Satz. " +
+        "Nur aus der Seite, keine erfundenen Fakten; fehlt etwas, sag es."
+}
+
+/**
+ * 🔗 Link-Karte im Chat: Bild, Titel, Beschreibung, Seite – je nach Art mit Preis, Lesezeit, Videolänge.
+ * Antippen = öffnen (Artikel-Ansicht mit KI bzw. Video) · lange drücken = Menü.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun LinkKarte(url: String, ich: Boolean = false) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(url) { Links.laden(url) }
+    val i = Links.info(url) ?: LinkInfo(url, art = if (Links.istYoutube(url)) "yt" else "seite")
+    var menue by remember { mutableStateOf(false) }
+    var warnFrage by remember { mutableStateOf(false) }
+    var kiTitel by remember { mutableStateOf("") }
+    var kiText by remember { mutableStateOf<String?>(null) }
+    var kiLaeuft by remember { mutableStateOf(false) }
+    var worum by remember(url) { mutableStateOf(LinkKi.gespeichert("w", url)) }
+    var worumLaeuft by remember { mutableStateOf(false) }
+    val host = Links.host(i.ziel).ifBlank { Links.host(url) }
+    val umgeleitet = Links.host(url) != host && Links.istKurzlink(url)
+    val flaeche = if (ich) MaterialTheme.colorScheme.surface.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.45f)
+
+    fun oeffnen() = if (i.warnung.isNotBlank()) warnFrage = true else Links.oeffnen(ctx, i)
+
+    fun ki(titel: String, art: String, frage: String) {
+        kiTitel = titel
+        kiText = ""
+        kiLaeuft = true
+        scope.launch {
+            kiText = try {
+                LinkKi.fragen(art, url, i.ziel, frage)
+            } catch (e: Exception) {
+                "⚠ " + fehlerText(e)
+            } finally {
+                kiLaeuft = false
+            }
+        }
+    }
+
+    // ✨ automatisch, wenn eingeschaltet (kostet KI)
+    if (Einst.linkWorum && worum == null && i.fertig && i.art != "yt" && i.art != "pdf" && i.art != "karte") LaunchedEffect(i.ziel) {
+        worumLaeuft = true
+        worum = try {
+            LinkKi.fragen("w", url, i.ziel, LinkKi.WORUM)
+        } catch (_: Exception) {
+            null
+        }
+        worumLaeuft = false
+    }
+
+    Box {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(flaeche)
+                .combinedClickable(onClick = { oeffnen() }, onLongClick = { menue = true })
+        ) {
+            // Bild bzw. Video-Vorschau
+            if (i.art == "yt") {
+                VideoVorschau(i.bild, 0L, Modifier.fillMaxWidth().aspectRatio(16f / 9f), url = i.url)
+            } else if (i.bild.isNotBlank()) {
+                AsyncImage(
+                    model = i.bild, contentDescription = null, contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1.91f)
+                )
+            }
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                // Seite mit Art-Symbol, 🔒 bzw. ⚠
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val symbol = when (i.art) {
+                        "yt" -> "▶"
+                        "shop" -> "🛒"
+                        "artikel" -> "📰"
+                        "karte" -> "📍"
+                        "pdf" -> "📄"
+                        else -> "🔗"
+                    }
+                    Text(symbol, style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        " " + (if (i.art == "yt" && i.kanal.isNotBlank()) i.kanal else host) +
+                            (if (umgeleitet) "  ← ${Links.host(url)}" else ""),
+                        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
+                        color = if (i.warnung.isNotBlank()) Color(0xFFFFB300) else MaterialTheme.colorScheme.primary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (!i.fertig) {
+                        CircularProgressIndicator(Modifier.padding(start = 6.dp).size(12.dp), strokeWidth = 1.5.dp)
+                    }
+                }
+                if (i.titel.isNotBlank()) Text(
+                    i.titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                )
+                if (i.text.isNotBlank()) Text(
+                    i.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                )
+                // Extras je Art
+                val extras = listOfNotNull(
+                    i.preis.takeIf { it.isNotBlank() }?.let { "💶 $it" },
+                    i.minuten.takeIf { it > 0 }?.let { "≈ $it Min. Lesezeit" },
+                    if (i.art == "pdf") "PDF öffnen" else null,
+                    if (i.art == "karte") "In Karten öffnen" else null
+                )
+                if (extras.isNotEmpty()) Text(extras.joinToString(" · "), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                worum?.let { Text("✨ $it", style = MaterialTheme.typography.bodySmall, fontStyle = FontStyle.Italic) }
+                if (worumLaeuft) Text("✨ …", style = MaterialTheme.typography.bodySmall)
+                // 🛡 Warnung
+                if (i.warnung.isNotBlank()) Text(
+                    "⚠ " + i.warnung, style = MaterialTheme.typography.labelMedium, color = Color(0xFF3E2C00),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFFFFC107)).padding(horizontal = 8.dp, vertical = 5.dp)
+                )
+                // Kleine Aktionen
+                if (i.art != "yt" && i.art != "pdf" && i.art != "karte") Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LinkChip("📝 Zusammenfassen") { oeffnen() }
+                    if (i.art == "shop") LinkChip("💡 Lohnt sich?") { ki("💡 Lohnt sich das?", "l", LinkKi.LOHNT) }
+                    else if (worum == null && !Einst.linkWorum) LinkChip("✨ Worum geht's?") {
+                        worumLaeuft = true
+                        scope.launch {
+                            worum = try {
+                                LinkKi.fragen("w", url, i.ziel, LinkKi.WORUM)
+                            } catch (e: Exception) {
+                                Toast.makeText(ctx, fehlerText(e), Toast.LENGTH_SHORT).show()
+                                null
+                            }
+                            worumLaeuft = false
+                        }
+                    }
+                }
+            }
+        }
+        DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
+            DropdownMenuItem(text = { Text("📖 Öffnen") }, onClick = { menue = false; oeffnen() })
+            DropdownMenuItem(text = { Text("🌐 Im Browser öffnen") }, onClick = { menue = false; oeffneUrl(ctx, i.ziel) })
+            DropdownMenuItem(text = { Text("📋 Link kopieren") }, onClick = {
+                menue = false
+                (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("Link", i.ziel))
+                Toast.makeText(ctx, "Link kopiert", Toast.LENGTH_SHORT).show()
+            })
+            DropdownMenuItem(text = { Text("⤴ Teilen") }, onClick = { menue = false; teilen(ctx, i.ziel) })
+        }
+    }
+
+    if (warnFrage) AlertDialog(
+        onDismissRequest = { warnFrage = false },
+        title = { Text("⚠ Vorsicht mit diesem Link") },
+        text = { Text(i.warnung + "\n\nAdresse: " + i.ziel + "\n\nGib dort keine Passwörter, Bank- oder Kartendaten ein.") },
+        confirmButton = { TextButton(onClick = { warnFrage = false; Links.oeffnen(ctx, i) }) { Text("Trotzdem öffnen") } },
+        dismissButton = { TextButton(onClick = { warnFrage = false }) { Text("Lieber nicht") } }
+    )
+
+    kiText?.let { t ->
+        AlertDialog(
+            onDismissRequest = { kiText = null },
+            title = { Text(kiTitel) },
+            text = {
+                if (kiLaeuft) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text("Liest die Seite …")
+                } else Column(Modifier.verticalScroll(rememberScrollState())) { Formatiert(t) }
+            },
+            confirmButton = { TextButton(onClick = { kiText = null }) { Text("Schließen") } },
+            dismissButton = { TextButton(onClick = { kiText = null; Links.oeffnen(ctx, i) }) { Text("📖 Seite öffnen") } }
+        )
+    }
+}
+
+@Composable
+private fun LinkChip(text: String, tun: () -> Unit) {
+    Text(
+        text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+            .clickable { tun() }.padding(horizontal = 10.dp, vertical = 5.dp)
+    )
+}
+
+/** 🔗 Alle Links eines Chats als Karten (neueste oben) */
+@Composable
+fun ChatLinksDialog(titel: String, liste: List<Msg>, onZu: () -> Unit) {
+    val links = remember(liste) {
+        liste.sortedByDescending { it.ts }.flatMap { m -> Links.finden(m.text).map { it to m } }.distinctBy { it.first }
+    }
+    val fmt = remember { java.text.SimpleDateFormat("d.M. HH:mm", java.util.Locale.GERMANY) }
+    AlertDialog(
+        onDismissRequest = onZu,
+        title = { Text("🔗 Links · $titel") },
+        text = {
+            if (links.isEmpty()) Text("In diesem Chat wurden noch keine Links geschickt.")
+            else Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                links.forEach { (u, m) ->
+                    Text(
+                        "${if (m.sender == "Ich") "Du" else m.sender} · ${fmt.format(java.util.Date(m.ts))}",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LinkKarte(u)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onZu) { Text("Schließen") } }
+    )
 }
 AISNIP_EOF
 
@@ -26591,6 +27084,14 @@ fun SendeHelferInhalt(messenger: List<AppEintrag>) {
         sofort = it == "sofort"
         Einst.sprachSofort = sofort
     }
+    // 🔗 Link-Karten: automatisch „Worum geht's?“
+    Text("🔗 Links in Chats", style = MaterialTheme.typography.labelLarge)
+    var worum by remember { mutableStateOf(Einst.linkWorum) }
+    Chips(listOf("aus" to "✨ nur auf Wunsch", "an" to "✨ Worum geht's? automatisch"), if (worum) "an" else "aus") {
+        worum = it == "an"
+        Einst.linkWorum = worum
+    }
+    Text("Automatisch kostet pro Link einmal eine kleine KI-Anfrage (wird gespeichert).", style = MaterialTheme.typography.bodySmall)
 }
 
 /** Inhalt „WhatsApp-Bilder“ – Ordner freigeben (Assistent und Einstellungen), Aufbewahrung nur in den Einstellungen. */
@@ -26857,6 +27358,7 @@ val FEHLERCODES = listOf(
     "E755" to "Video-Modul: Download fehlgeschlagen",
     "E756" to "YouTube: Abspiel-Anleitung (DASH) unlesbar",
     "E757" to "Videos zum Thema: Suche fehlgeschlagen",
+    "E768" to "Link-Vorschau: Seite nicht ladbar (Karte zeigt nur die Adresse)",
     "E767" to "Sprachnachricht: Tonwelle nicht berechenbar (Datei unlesbar)",
     "E766" to "Sprachnachricht: Aufnahme oder Übergabe an den Messenger fehlgeschlagen",
     "E765" to "WhatsApp automatisch einstellen: Schritt nicht gefunden (andere WhatsApp-Version?)",
@@ -27569,6 +28071,9 @@ val HILFE = listOf(
     "Antworten aus AI Snip" to listOf(
         "🎤 Im leeren Schreibfeld: kurz tippen = diktieren (Text erscheint im Feld). Gedrückt halten = Sprachnachricht aufnehmen (Taste wird groß und grün) – loslassen = fertig, nach links ziehen = verwerfen (wird rot, fliegt in den 🗑), nach oben = einrasten und freihändig weiter (✓ antippen = fertig). Danach ▶ anhören, 🗑 oder ➤ Senden: AI Snip übergibt sie an WhatsApp, der Sende-Helfer tippt auf Senden (bei Gruppen wählst du den Chat). In WhatsApp kommt sie als Audiodatei an.",
         "🎤 Sprachnachrichten im Chat: ▶ abspielen, in der Tonwelle antippen = an die Stelle springen, 1× / 1,5× / 2× antippen = schneller. Grüner Punkt = noch nicht gehört. 📝 = abschreiben.",
+        "🔗 Links im Chat werden zu Karten: Bild, Titel, Beschreibung und Seite – bei YouTube mit Länge bzw. ● LIVE, bei Shops mit Preis, bei Artikeln mit Lesezeit. Antippen öffnet die Artikel-Ansicht (Zusammenfassen, Fragen, Vorlesen, Übersetzen, Merken) bzw. das Video. 💡 „Lohnt sich?“ bei Produkten, ✨ „Worum geht's?“ in einem Satz. Lange drücken = Browser, kopieren, teilen.",
+        "🛡 Link-Check: Kurzlinks (bit.ly & Co.) zeigen ihr echtes Ziel. Verdächtige Adressen (falsche Paket-/Bank-Seiten, seltsame Endungen) bekommen eine gelbe Warnung und fragen vor dem Öffnen nach.",
+        "🔗 Alle Links eines Chats: lange auf den Chat-Kopf drücken → „Links in diesem Chat“.",
         "🖼 Foto-Collagen: Mehrere Fotos derselben Person kurz hintereinander stehen in einer Blase. Antippen = Galerie mit ⤴ Weiterleiten, 💾 Speichern (Bilder/AI Snip), ✨ Beschreiben / 📝 Serie zusammenfassen, ▦ Übersicht mit Auswahl, ↩ Antworten.",
         "✨ bei leerem Feld: Antwortvorschläge – Sprachnachrichten im Chat werden dafür vorher automatisch abgeschrieben.",
         "ⓘ-Pillen (z. B. „ⓘ Tipps“ im Chats-Reiter): antippen zeigt die Bedienung. Einmal gelesen, verschwinden sie – hier in der Hilfe steht alles weiter.",
@@ -33333,6 +33838,8 @@ fun ChatKarte(
         ) {
             if (teil != "inhalt") {
                 var menue by remember { mutableStateOf(false) }
+                var linksOffen by remember { mutableStateOf(false) }
+                if (linksOffen) ChatLinksDialog(neueste.chat, liste) { linksOffen = false }
                 val einzel = liste.map { it.sender }.filter { it != "Ich" }.distinct().size <= 1
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -33347,6 +33854,10 @@ fun ChatKarte(
                         DropdownMenuItem(text = { Text("↗  In ${neueste.app} öffnen") }, onClick = {
                             menue = false
                             chatOeffnen(ctx, schluessel, neueste.pkg, if (einzel) neueste.chat else null)
+                        })
+                        DropdownMenuItem(text = { Text("🔗  Links in diesem Chat") }, onClick = {
+                            menue = false
+                            linksOffen = true
                         })
                         DropdownMenuItem(text = { Text("✓  Als gelesen") }, onClick = {
                             menue = false
@@ -33617,8 +34128,17 @@ fun ChatKarte(
                                 if (frisch) LaunchedEffect(m.id) { WaOrdner.spaeter(ctx, sofort = true) }
                             }
                             // Platzhalter wie „📷 Hat 2 Bilder gesendet“ weglassen, wenn die Medien zu sehen sind
-                            if (medien.isEmpty() || !istPlatzhalter(m.text)) {
-                                val anzeige = if (medien.isNotEmpty()) m.text.replace(Regex("^\\s*[📷📸🖼🎥🎬📹🎤🎙]\\s*"), "") else m.text
+                            // 🔗 Links als Karten – der Text zeigt dann nur noch, was außer der Adresse dasteht
+                            val links = remember(m.text) { Links.finden(m.text) }
+                            links.forEach { u -> LinkKarte(u, ich) }
+                            val ohneLinks = if (links.isNotEmpty()) Links.ohneLinks(m.text, links.firstOrNull()?.let { Links.info(it)?.titel }) else m.text
+                            if (links.isNotEmpty() && ohneLinks.isBlank()) {
+                                Text(
+                                    zeitText, style = MaterialTheme.typography.labelSmall,
+                                    color = LocalContentColor.current.copy(alpha = 0.65f), modifier = Modifier.align(Alignment.End)
+                                )
+                            } else if (medien.isEmpty() || !istPlatzhalter(m.text)) {
+                                val anzeige = if (medien.isNotEmpty()) ohneLinks.replace(Regex("^\\s*[📷📸🖼🎥🎬📹🎤🎙]\\s*"), "") else ohneLinks
                                 // Uhrzeit klein unten rechts – in der letzten Zeile, wenn Platz ist
                                 TextMitZeit(
                                     anzeige, zeitFmt.format(Date(m.ts)),
@@ -33865,6 +34385,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 
 /** [tag] z. B. v1.6.42, [apk] Direktlink zur APK, [neues] Text „Was ist neu“. */
 data class UpdateInfo(val version: String, val url: String, val tag: String = "", val apk: String = "", val neues: String = "")
@@ -34272,6 +34795,32 @@ private fun UpdateZeile(
     }
 }
 
+/**
+ * ✨ Gold wie die „Neu in …“-Karte – damit Updates gleich ins Auge fallen und zusammenpassen.
+ * [rot] = Pflicht-Update des Moduls (eine Funktion braucht es) bleibt rot.
+ */
+@Composable
+private fun GoldLeiste(rot: Boolean = false, inhalt: @Composable () -> Unit) {
+    val dunkel = Color(0xFF3E2C00)
+    if (rot) {
+        Surface(
+            color = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) { inhalt() }
+        return
+    }
+    Box(
+        Modifier.fillMaxWidth().background(
+            androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFFFFC107), Color(0xFFFFE082)))
+        )
+    ) {
+        // Knöpfe und Texte dunkel auf Gold (statt Lila)
+        MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(primary = dunkel, onSurface = dunkel, onSurfaceVariant = dunkel)) {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides dunkel) { inhalt() }
+        }
+    }
+}
+
 /** Kompakte Update-Leiste. Erscheint oben in allen Bereichen, bis installiert oder weggewischt. */
 @Composable
 fun UpdateLeiste() {
@@ -34286,11 +34835,7 @@ private fun ModulUpdateLeiste() {
     if (!UpdateStand.modulSichtbar()) return
     val pflicht = remember(UpdateStand.modulRev) { VideoModul.pflicht(App.ctx) }
     var neuesOffen by remember { mutableStateOf(false) }
-    Surface(
-        color = if (pflicht != null) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = if (pflicht != null) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer,
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    GoldLeiste(rot = pflicht != null) {
         Column(Modifier.padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -34337,11 +34882,7 @@ private fun AppUpdateLeiste() {
 
     fun installieren() = updateStarten(ctx, scope, "app")
 
-    Surface(
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    GoldLeiste {
         Column(Modifier.padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -37745,12 +38286,24 @@ fun VideoVorschau(bild: String, dauer: Long, modifier: Modifier, live: Boolean =
         } else {
             Text("🎬", fontSize = 22.sp, modifier = Modifier.align(Alignment.Center))
         }
-        val t = if (live) "🔴 LIVE" else dauerText(dauer)
+        val istLive = live || (url.isNotBlank() && LiveStatus.istLive(url))
+        val bald = if (!istLive && url.isNotBlank()) LiveStatus.baldText(url) else null
+        val t = when {
+            istLive -> "● LIVE"
+            bald != null -> bald
+            else -> dauerText(dauer)
+        }
         if (t.isNotEmpty()) {
             Text(
-                t, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                t, color = if (bald != null) Color(0xFF2B1D00) else Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(3.dp).clip(RoundedCornerShape(4.dp))
-                    .background(if (live) Color(0xFFD32F2F) else Color.Black.copy(alpha = 0.75f)).padding(horizontal = 4.dp, vertical = 1.dp)
+                    .background(
+                        when {
+                            istLive -> Color(0xFFD32F2F)
+                            bald != null -> Color(0xFFFFC107)
+                            else -> Color.Black.copy(alpha = 0.75f)
+                        }
+                    ).padding(horizontal = 4.dp, vertical = 1.dp)
             )
         }
         FortschrittsLinie(url, Modifier.align(Alignment.BottomStart))
@@ -39156,6 +39709,7 @@ object VideoVerlauf {
 
 /** Fehlermeldungen von YouTube verständlich machen (Premiere, Livestream noch nicht gestartet) */
 fun verstaendlich(url: String, roh: String): String {
+    LiveStatus.startAusMeldung(roh)?.let { LiveStatus.setzeBald(url, it) }
     val m = Regex("Premieres in (\\d+) (minute|minutes|hour|hours|day|days)", RegexOption.IGNORE_CASE).find(roh)
     if (m != null) {
         val n = m.groupValues[1]
@@ -39480,6 +40034,117 @@ object Abos {
 }
 
 // ---------------------------------------------------------------- Feed
+/**
+ * 🔴 Live / 🟡 angekündigt: Der Abo-Feed sagt das nicht – AI Snip erfährt es beim Nachfragen der Videolänge
+ * (oder beim Abspielversuch) und merkt es sich, auch über einen Neustart hinaus.
+ */
+object LiveStatus {
+    private fun sp() = App.ctx.getSharedPreferences("livestatus", Context.MODE_PRIVATE)
+    /** Startzeit einer Ankündigung (ms); 0 = Zeit unbekannt */
+    private val ab = androidx.compose.runtime.mutableStateMapOf<String, Long>()
+    /** Zuletzt als live gesehen (ms) */
+    private val live = androidx.compose.runtime.mutableStateMapOf<String, Long>()
+    private var geladen = false
+
+    private fun laden() {
+        if (geladen) return
+        geladen = true
+        try {
+            val o = JSONObject(sp().getString("d", "{}") ?: "{}")
+            o.optJSONObject("ab")?.let { j -> j.keys().forEach { ab[it] = j.optLong(it) } }
+            o.optJSONObject("live")?.let { j -> j.keys().forEach { live[it] = j.optLong(it) } }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun schreiben() = try {
+        val jetzt = System.currentTimeMillis()
+        val a = JSONObject()
+        ab.entries.toList().takeLast(300).forEach { (k, v) -> a.put(k, v) }
+        val l = JSONObject()
+        live.entries.filter { jetzt - it.value < 24 * 3_600_000L }.forEach { (k, v) -> l.put(k, v) }
+        sp().edit().putString("d", JSONObject().put("ab", a).put("live", l).toString()).apply()
+    } catch (_: Exception) {
+    }
+
+    private fun id(url: String) = Fortschritt.schluessel(url)
+
+    /** Gerade live? (bis zu 6 Stunden nach dem letzten Blick) */
+    fun istLive(url: String): Boolean {
+        laden()
+        val t = live[id(url)] ?: return false
+        return System.currentTimeMillis() - t < 6 * 3_600_000L
+    }
+
+    fun start(url: String): Long? {
+        laden()
+        return ab[id(url)]
+    }
+
+    /** „in 8 h“, „in 25 Min.“, „gleich“ – null, wenn nichts angekündigt ist */
+    fun baldText(url: String): String? {
+        val s = start(url) ?: return null
+        if (s == 0L) return "bald"
+        val rest = s - System.currentTimeMillis()
+        return when {
+            rest <= 60_000L -> "gleich"
+            rest < 3_600_000L -> "in ${rest / 60_000L + 1} Min."
+            rest < 48 * 3_600_000L -> "in ${(rest + 1_800_000L) / 3_600_000L} h"
+            else -> "in ${(rest + 43_200_000L) / 86_400_000L} T."
+        }
+    }
+
+    fun setzeLive(url: String) {
+        laden()
+        live[id(url)] = System.currentTimeMillis()
+        ab.remove(id(url))
+        schreiben()
+    }
+
+    fun setzeBald(url: String, startMs: Long) {
+        laden()
+        ab[id(url)] = startMs
+        live.remove(id(url))
+        schreiben()
+    }
+
+    /** Normales Video (Stream vorbei / Premiere gelaufen) */
+    fun fertig(url: String) {
+        laden()
+        if (ab.remove(id(url)) != null || live.remove(id(url)) != null) schreiben()
+    }
+
+    /** Aus YouTubes Meldung („Premieres in 8 hours“, „This live event will begin in 3 days“) die Startzeit lesen */
+    fun startAusMeldung(roh: String): Long? {
+        val jetzt = System.currentTimeMillis()
+        val m = Regex("in (\\d+) (minute|hour|day)s?", RegexOption.IGNORE_CASE).find(roh)
+        if (m != null) {
+            val n = m.groupValues[1].toLong()
+            val einheit = when (m.groupValues[2].lowercase()) {
+                "minute" -> 60_000L
+                "hour" -> 3_600_000L
+                else -> 86_400_000L
+            }
+            return jetzt + n * einheit
+        }
+        if (Regex("few moments|shortly|in Kürze", RegexOption.IGNORE_CASE).containsMatchIn(roh)) return jetzt
+        if (Regex("LIVE_STREAM_OFFLINE|will begin|Premiere|upcoming", RegexOption.IGNORE_CASE).containsMatchIn(roh)) return 0L
+        return null
+    }
+
+    /** Wann wieder nachfragen? Live: alle 30 Min. · angekündigt: erst ab Start, dann alle 15 Min. · sonst alle 12 Std. */
+    fun nachfragen(url: String, zuletzt: Long): Boolean {
+        val jetzt = System.currentTimeMillis()
+        val s = start(url)
+        return when {
+            istLive(url) -> jetzt - zuletzt > 30 * 60_000L
+            s != null && s > jetzt -> false
+            s != null -> jetzt - zuletzt > 15 * 60_000L
+            else -> jetzt - zuletzt > 12 * 3_600_000L
+        }
+    }
+}
+
 /** Feed aus den Abos – über YouTubes freie Kanal-Feeds (RSS), ganz ohne Konto und ohne Modul */
 object VideoFeed {
     class FeedVideo(val t: VideoTreffer, val kanalId: String)
@@ -39655,11 +40320,35 @@ object VideoFeed {
             try {
                 val k = VideoModul.kanal(ctx, kanalUrl(id))
                 VideoDauer.mehrere(ctx, k.treffer.associate { it.url to it.dauer })
+                k.treffer.filter { it.live }.forEach { LiveStatus.setzeLive(it.url) }
                 if (k.bild.isNotBlank() && Abos.liste.firstOrNull { it.id == id }?.bild.isNullOrBlank()) {
                     Abos.aendern(id) { it.copy(bild = k.bild) }
                 }
                 sp(ctx).edit().putLong("k_$id", System.currentTimeMillis()).apply()
             } catch (_: Exception) {
+                if (YtBremse.gesperrt()) break
+            }
+        }
+        // Was im Kanal nicht dabei war (z. B. beendete Livestreams – die stehen bei YouTube unter „Live“):
+        // einzeln nachfragen, die neuesten zuerst, höchstens 8 pro Durchgang und je Video höchstens alle 12 Stunden
+        // Dabei erfährt AI Snip auch: 🔴 gerade live oder 🟡 angekündigt (Premiere / Livestream folgt)
+        val einzeln = videos.filter { VideoDauer.von(it.t.url) <= 0 }
+            .filter { LiveStatus.nachfragen(it.t.url, sp(ctx).getLong("v_" + Fortschritt.schluessel(it.t.url), 0L)) }
+            .sortedByDescending { it.t.datum }.take(8)
+        for (v in einzeln) {
+            if (!YtBremse.warten()) break
+            sp(ctx).edit().putLong("v_" + Fortschritt.schluessel(v.t.url), System.currentTimeMillis()).apply()
+            try {
+                val j = VideoModul.streams(ctx, v.t.url)
+                if (j.optBoolean("live")) {
+                    LiveStatus.setzeLive(v.t.url)
+                } else {
+                    LiveStatus.fertig(v.t.url)
+                    val d = j.optLong("dauer")
+                    if (d > 0) VideoDauer.merken(ctx, v.t.url, d)
+                }
+            } catch (e: Exception) {
+                LiveStatus.startAusMeldung((e.message ?: "") + " " + (e.cause?.message ?: ""))?.let { LiveStatus.setzeBald(v.t.url, it) }
                 if (YtBremse.gesperrt()) break
             }
         }
