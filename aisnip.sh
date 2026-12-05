@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.42 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.43 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,12 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.43 – Mehr Artikel lesbar
+
+- 📰 **Artikel ohne normale Absätze:** Seiten, die ihren Text mit Zeilenumbrüchen statt Absätzen setzen (z. B. aktiencheck.de) oder ihn nur im Seiten-Code mitliefern, liest AI Snip jetzt auch.
+- 🎬 **Video-Abzeichen schlanker:** „Beendet · 56:05“ ohne Haken, grün, leicht durchscheinend; alle Abzeichen (Länge, LIVE) liegen eng um die Schrift.
+- 🌐 **Text kommt erst per JavaScript?** Dann lädt AI Snip die Seite automatisch im unsichtbaren Browser und liest sie nochmal – statt gleich „Kein Artikeltext gefunden“.
+
 ## Neu in AI Snip 3.42 – Feed kompakter
 
 - 📐 **Mehr Platz für Videos:** Karten gehen bis 5 dp an den Rand, weniger Innenabstand, kleinere Lücke über „Heute“ & Co.
@@ -575,7 +581,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.42
+3.43
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -4072,9 +4078,47 @@ object ArtikelLeser {
         try {
             ausHtml(endUrl, html)
         } catch (e: AiFehler) {
-            if (ueberBrowser && e.code == "E452") throw blockiert("kein Artikeltext gefunden") else throw e
+            if (ueberBrowser && e.code == "E452") throw blockiert("kein Artikeltext gefunden")
+            if (e.code == "E452") {
+                // Manche Seiten bauen den Text erst per JavaScript auf → unsichtbarer Browser, dann nochmal lesen
+                val r = WebLeser.html(url, 25_000)
+                if (r != null) {
+                    try {
+                        return@withContext ausHtml(r.first, r.second)
+                    } catch (_: AiFehler) {
+                    }
+                }
+            }
+            throw e
         }
     }
+
+    /** Text ohne <p>: Zeilen (Absätze mit <br>, <div>) mit echten Sätzen sammeln – Menüs/Listen fallen weg */
+    private fun dichterText(s: String): String =
+        // Html.fromHtml macht aus <br>, <div>, <p> selbst Zeilenumbrüche
+        ohneHtml(s)
+            .split('\n')
+            .map { it.trim() }
+            .filter { z ->
+                z.length >= 60 && z.split(' ').size >= 8 && Regex("[.!?:]").containsMatchIn(z) &&
+                    !z.contains(" | ") && !Regex("(?i)cookie|datenschutz|newsletter|javascript").containsMatchIn(z.take(80))
+            }
+            .distinct()
+            .joinToString("\n\n")
+
+    /** Text, der nur als JSON in der Seite steckt (Next.js & Co.) */
+    private fun jsonText(html: String): String =
+        // „Ausgerollt“ statt (a|b)* – sonst droht bei langen Seiten ein Stapelüberlauf
+        Regex("\"(?:articleBody|body|content|text|html|description)\"\\s*:\\s*\"([^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+)\"")
+            .findAll(html)
+            .filter { it.groupValues[1].length >= 300 }
+            .map { m ->
+                val roh = m.groupValues[1]
+                    .replace(Regex("\\\\u([0-9a-fA-F]{4})")) { it.groupValues[1].toInt(16).toChar().toString() }
+                    .replace("\\n", "\n").replace("\\\"", "\"").replace("\\/", "/")
+                dichterText(roh).ifBlank { ohneHtml(roh) }
+            }
+            .maxByOrNull { it.length } ?: ""
 
     private fun blockiert(grund: String) = AiFehler(
         "E454",
@@ -4098,6 +4142,19 @@ object ArtikelLeser {
             .distinct()
             .joinToString("\n\n")
 
+        // Kein <p>? Absätze mit <br> bzw. <div> lesen – oder Text aus dem Seiten-JSON
+        if (text.length < 400) {
+            val dicht = dichterText(bereich).let { if (it.length < 400 && bereich !== rumpf) dichterText(rumpf) else it }
+            if (dicht.length > text.length) text = dicht
+        }
+        if (text.length < 400) {
+            val js = try {
+                jsonText(html)
+            } catch (_: Throwable) {
+                ""
+            }
+            if (js.length > text.length) text = js
+        }
         if (text.length < 400) {
             val jsonText = Regex("\"articleBody\"\\s*:\\s*\"(.*?)(?<!\\\\)\"", OPT).find(html)?.groupValues?.get(1)
             if (jsonText != null && jsonText.length > text.length) {
@@ -38727,18 +38784,29 @@ fun VideoVorschau(bild: String, dauer: Long, modifier: Modifier, live: Boolean =
         val bald = if (!istLive && !beendet && url.isNotBlank()) LiveStatus.baldText(url) else null
         val t = when {
             istLive -> "● LIVE"
-            beendet -> "✓ Beendet" + dauerText(dauer).let { if (it.isNotEmpty()) " · $it" else "" }
+            beendet -> "Beendet" + dauerText(dauer).let { if (it.isNotEmpty()) " · $it" else "" }
             bald != null -> bald
             else -> dauerText(dauer)
         }
         if (t.isNotEmpty()) {
             Text(
                 t, color = if (bald != null) Color(0xFF2B1D00) else Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(3.dp).clip(RoundedCornerShape(4.dp))
+                // Fläche eng um die Schrift (ohne die große Standard-Zeilenhöhe)
+                lineHeight = 11.sp,
+                style = androidx.compose.ui.text.TextStyle(
+                    // Leichter Schatten: bleibt auch auf hellem Bild lesbar (der grüne Grund ist fast durchsichtig)
+                    shadow = if (beendet) androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = 0.9f), blurRadius = 4f) else null,
+                    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                    lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+                        androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+                        androidx.compose.ui.text.style.LineHeightStyle.Trim.Both
+                    )
+                ),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(3.dp).clip(RoundedCornerShape(3.dp))
                     .background(
                         when {
                             istLive -> Color(0xFFD32F2F)
-                            beendet -> Color(0xFF2E7D32)
+                            beendet -> Color(0xFF2E7D32).copy(alpha = 0.7f)
                             bald != null -> Color(0xFFFFC107)
                             else -> Color.Black.copy(alpha = 0.75f)
                         }
