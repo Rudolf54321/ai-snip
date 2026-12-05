@@ -27,10 +27,12 @@ mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
 ## Neu in AI Snip 3.33 – WhatsApp-Bilder einfach einstellen
 
-- 🤖 **Automatisch einstellen:** Der Sende-Helfer öffnet WhatsApp und tippt selbst zu „Speicher und Daten“ – Fotos ✓ und Audio ✓ (im WLAN auch Videos). Du schaust nur zu, danach geht es zurück zu AI Snip mit „✅ Eingestellt“. Kommt er nicht weiter, hält er an und sagt, was du tippen musst.
+- 🤖 **Automatisch einstellen:** Der Sende-Helfer öffnet WhatsApp und tippt selbst über „Du“ (ältere WhatsApp: ⋮ → Einstellungen) zu „Speicher und Daten“ → „Automatische Downloads“ – Fotos ✓ und Audio ✓ (im WLAN auch Videos). Du schaust nur zu, danach geht es zurück zu AI Snip mit „✅ Eingestellt“. Kommt er nicht weiter, hält er an und sagt, was du tippen musst.
 - 🔍 **Prüfen:** Der Helfer liest in WhatsApp nach, was eingestellt ist – ✅ oder ⚠, kein Raten mehr.
 - 🧭 **Ohne Helfer:** Der Lotse führt erst zum Einschalten. Oder „Selbst einstellen“: die 4 Schritte groß in AI Snip, „WhatsApp öffnen“ und „✅ Hab's eingestellt“ – der Hinweis verschwindet sofort.
 - 🐞 Hinweis blieb stehen, obwohl eingestellt: Alte, nie geladene Fotos zählen nicht mehr.
+- 🧹 **Aufgeräumt unten:** Die Knopfleiste unter dem Schreibfeld ist weg. ✨ Zusammenfassen sitzt im Chat-Kopf neben ↗ und ⌃, „▶ Nächster · 3“ schwebt als kleine Pille über dem Schreibfeld (nur wenn es noch ungelesene Chats gibt). Mehr Luft ums Schreibfeld, Hinweise wie „Chat geöffnet“ verschwinden nach ein paar Sekunden.
+- ➖ **Schlanke Reiterleiste:** fast halb so hoch, nur Symbole – der aktive Reiter zeigt seinen Namen. Beim Schreiben (Tastatur oder Emojis) blendet sie sich ganz aus.
 - 🐞 Antwort mit Zitat (nach rechts ziehen) bzw. über den Sende-Helfer gesendet: Deine Nachricht steht jetzt auch in AI Snip.
 - 🐞 Zurück aus WhatsApp: Der Chat steht wieder unten bei der letzten Nachricht statt am Anfang, die Emoji-Auswahl geht von selbst zu.
 
@@ -12817,6 +12819,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.draw.blur
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.height
 
 class MainActivity : FragmentActivity() {
 
@@ -13254,16 +13260,8 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                 } else {
                     Column(Modifier.fillMaxSize().imePadding()) {
                         Box(Modifier.weight(1f)) { inhalt() }
-                        if (!tastaturOffen) NavigationBar(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)) {
-                            reiter.forEach { (k, name, icon) ->
-                                NavigationBarItem(
-                                    selected = tab == k,
-                                    onClick = { antippen(k) },
-                                    icon = { SymbolMitZaehler(icon, name, zaehler[k] ?: 0) },
-                                    label = { Text(name) }
-                                )
-                            }
-                        }
+                        // Beim Schreiben (Tastatur oder Emojis) macht die Reiter-Leiste Platz
+                        if (!tastaturOffen && !EmojiAuswahl.offen) SchlankeLeiste(reiter, tab, antippen, zaehler)
                     }
                 }
             }
@@ -13284,7 +13282,7 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
                 androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .then(if (aufTabs && !breit) Modifier.padding(bottom = 80.dp) else Modifier)
+                .then(if (aufTabs && !breit) Modifier.padding(bottom = 48.dp) else Modifier)
                 .navigationBarsPadding()
         ) {
             if (mini) {
@@ -13302,14 +13300,14 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
             sichtbar = Sprecher.textId == null && !scanSeite && seite != "video" && seite != "videoeinst",
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .then(if (aufTabs && !breit) Modifier.padding(bottom = 88.dp) else Modifier.padding(bottom = 12.dp))
+                .then(if (aufTabs && !breit) Modifier.padding(bottom = 56.dp) else Modifier.padding(bottom = 12.dp))
                 .navigationBarsPadding()
                 .padding(end = 14.dp)
         )
         HoerlistePanel(
             Modifier
                 .align(Alignment.BottomCenter)
-                .then(if (aufTabs && !breit) Modifier.padding(bottom = 80.dp) else Modifier)
+                .then(if (aufTabs && !breit) Modifier.padding(bottom = 48.dp) else Modifier)
                 .navigationBarsPadding(),
             oeffneArtikel = zeigeArtikel
         )
@@ -13319,6 +13317,53 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
 }
 
 /** Schmale Navigationsleiste rechts (Querformat). Ist die News-Leiste ausgeblendet, sitzen ✏️ ⟳ ⚙ hier. */
+@Composable
+/** Schlanke Reiter-Leiste unten (ca. 46 dp): nur Symbole, der aktive Reiter mit Namen in einer Pille. */
+@Composable
+fun SchlankeLeiste(
+    reiter: List<Triple<String, String, ImageVector>>,
+    aktiv: String,
+    antippen: (String) -> Unit,
+    zaehler: Map<String, Int> = emptyMap()
+) {
+    Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), modifier = Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().navigationBarsPadding().height(46.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            reiter.forEach { (k, name, icon) ->
+                val gewaehlt = aktiv == k
+                val breite by androidx.compose.animation.core.animateFloatAsState(if (gewaehlt) 1.9f else 1f, label = "reiter")
+                Box(
+                    Modifier
+                        .weight(breite)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { antippen(k) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        Modifier
+                            .height(34.dp)
+                            .background(if (gewaehlt) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, RoundedCornerShape(17.dp))
+                            .padding(horizontal = if (gewaehlt) 12.dp else 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SymbolMitZaehler(
+                            icon, name, zaehler[k] ?: 0,
+                            tint = if (gewaehlt) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (gewaehlt) Text(
+                            name, style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.padding(start = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun SchmaleLeiste(
     reiter: List<Triple<String, String, ImageVector>>,
@@ -23029,6 +23074,12 @@ fun AntwortBereich(
         }
     }
 
+    // Hinweise wie „Chat geöffnet“ nur kurz zeigen (Fehler mit Code etwas länger)
+    LaunchedEffect(meldung) {
+        val m = meldung ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(if (Regex("^E\\d").containsMatchIn(m)) 10_000 else 4_000)
+        meldung = null
+    }
     val tastaturOffen = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (discord) {
@@ -26097,7 +26148,7 @@ val HILFE = listOf(
         "Gibt es nichts Neues, erscheint „Keine neuen Nachrichten“ – mit „Trotzdem alles zusammenfassen“ geht es dann doch.",
         "Drei Ebenen: Messenger (WhatsApp, Discord …) → Chats → Nachrichten. Tipp auf eine Messenger-Gruppe klappt sie auf, darin jeder Chat als eigene Karte.",
         "Ungelesen = hell mit Balken und „● 3 neu“. Ein Chat gilt als gelesen, sobald du ihn aufklappst; die Messenger-Gruppe erst, wenn alle Chats darin gelesen sind. Im Chat zeigt eine Linie „── 3 ungelesene Nachrichten ──“, was neu war.",
-        "Beim Runterlesen bleibt die Kopfzeile des Chats oben stehen – ▲ klappt jederzeit zu. Unten: „▲ Einklappen“ (der nächste Chat steht dann oben) oder „Nächster ungelesener ▶“.",
+        "Beim Runterlesen bleibt die Kopfzeile des Chats oben stehen – ▲ klappt jederzeit zu. Die Pille „▶ Nächster · 3“ rechts über dem Schreibfeld öffnet den nächsten ungelesenen Chat (nur sichtbar, wenn es noch welche gibt).",
         "„Alle als gelesen“ gibt es oben für alles und in jeder offenen Messenger-Gruppe („Gelesen“).",
         "Chat nach rechts wischen = Chat samt Fotos löschen, Messenger-Gruppe wischen = alle Chats dieser App löschen (Profilbilder bleiben). 5 Sekunden lang geht „Rückgängig“.",
         "🗑 oben 1 Sekunde gedrückt halten = alle Chats auf einmal löschen: Die Tonne wird rot, ein roter Punkt wächst, dann vibriert das Handy. Auch hier gibt es 5 Sekunden „Rückgängig“. Ein kurzer Tipp zeigt nur den Hinweis.",
@@ -26115,7 +26166,7 @@ val HILFE = listOf(
         "📞 Verpasste WhatsApp-Anrufe erscheinen als rote Blase im Chat – „📞 Zurückrufen“ öffnet den Chat und tippt (mit Sende-Helfer) gleich auf Anrufen. Ruft jemand an, während du in AI Snip bist, erscheint oben eine grüne Leiste.",
         "🪄 Text verbessern: Steht Text im Antwortfeld, wird ✨ zu 🪄. Chip antippen = sofort (✍ Verbessern, 🎯 Kürzer, 😊 Freundlicher …), lange drücken = mehrere kombinieren, „💬 Eigener Wunsch …“ auch per 🎤. Erst Vorschau, dann ✓ Übernehmen – danach kurz ↶ Rückgängig.",
         "Schreibt jemand, während der Chat offen ist: Bist du unten, scrollt er weich mit und die Nachricht leuchtet kurz auf. Liest du weiter oben, wird ⤓ zum goldenen Knopf mit Zahl – antippen springt zur ersten neuen. Was im offenen Chat ankommt, gilt als gelesen (auch im Messenger).",
-        "Offener Chat: Antwortfeld und Knöpfe (Zusammenfassen, ▲ Zu, Nächster ▶) liegen fest unten – egal wie lang der Chat ist. Beim Scrollen springen ⤒/⤓ am rechten Rand ganz nach oben bzw. unten.",
+        "Offener Chat: Das Schreibfeld liegt fest unten – egal wie lang der Chat ist. Im Chat-Kopf oben: ✨ zusammenfassen (neue Nachrichten, sonst den ganzen Chat), ↗ in WhatsApp öffnen, ⌃ zuklappen; lange drücken = ✓ Als gelesen, ausschließen, löschen. Beim Scrollen springen ⤒/⤓ am rechten Rand ganz nach oben bzw. unten.",
         "Lange Chats zeigen die letzten 20 Nachrichten – „⤒ ältere anzeigen“ holt mehr.",
         "Fotos/Videos, die WhatsApp nicht mitliefert, erscheinen als Kachel „im Messenger ansehen“ – antippen öffnet den Chat.",
         "📣 Andere Benachrichtigungen: Apps, die keine Messenger sind (z. B. FotMob, Kalender), stehen gesammelt ganz unten im Reiter Chats. Je App: Meldungen ansehen, 📝 Zusammenfassen (Heute / Seit letztem Mal / Letzte 20), ▶ Vorlesen und unten „🤖 Frag zu …“ – die KI antwortet nur aus diesen Meldungen. ✨-Vorschläge passen zur App.",
@@ -26124,7 +26175,7 @@ val HILFE = listOf(
         "Im Chat: Alben als Raster (+n bei mehr als 4), antippen = Galerie (wischen, zoomen, ⤴ teilen, „In WhatsApp“). „✨ Was ist drauf?“ beschreibt Fotos kurz. 🎤 Sprachnachrichten abspielen und „📝 Abschreiben“ (braucht einen Schlüssel für Gemini, Groq oder OpenAI) – Beschreibungen und Abschriften fließen in Zusammenfassungen ein. 🎬 Videos: antippen spielt sie ab."
     ),
     "Antworten aus AI Snip" to listOf(
-        "Die Antwortleiste unten ist schmal: oben das Feld (✨ darin = KI-Antwortvorschläge, die seitlich wischbar darüber aufgleiten), darunter 💬 Chat · ✓ Gelesen · 📝 Zusammenfassen · ▲ Zu · ▶ Nächster. Beim Hochscrollen (ältere Nachrichten lesen) und bei offener Tastatur gleiten die Knöpfe weg – mehr Platz für den Chat.",
+        "Die Antwortleiste unten ist nur noch das Schreibfeld (✨ darin = KI-Antwortvorschläge, 🌍 = übersetzen). Beim Schreiben (Tastatur oder Emojis) verschwindet die Reiterleiste ganz – mehr Platz für den Chat. Hinweise wie „Chat geöffnet“ blenden sich nach wenigen Sekunden aus.",
         "Chat aufklappen → unten „Antwort …“ eintippen und senden. ↩ an der Karte = die Antwort geht direkt raus (über das Antwortfeld der Benachrichtigung, wie bei einer Smartwatch).",
         "💬 an der Karte = die Benachrichtigung ist nicht mehr frisch. Dann öffnet AI Snip den Messenger: WhatsApp-Einzelchats und SMS mit fertigem Text (nur noch Senden tippen), sonst den Chat bzw. die App – dein Text liegt in der Zwischenablage.",
         "„💬 Zum Chat“ springt jederzeit in den Messenger. „✓ Als gelesen“ markiert den Chat auch dort als gelesen (wenn der Messenger das anbietet).",
@@ -30768,6 +30819,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.shadow
 
 @Composable
 fun StartScreen(
@@ -30928,7 +30980,7 @@ fun StartScreen(
                 }
             }
             // Anzahl der Einträge oberhalb der Chats (für die Sprung-Berechnung)
-            val oben = (if (Einst.begruessung) 1 else 0) + (if (!Einst.bereit(Einst.anbieter)) 1 else 0) + (if (!aktiv) 1 else 0) + 1 + (if (keineNeuen) 1 else 0) +
+            val oben = (if (Einst.begruessung) 1 else 0) + (if (WaAuto.hinweis()) 1 else 0) + (if (!Einst.bereit(Einst.anbieter)) 1 else 0) + (if (!aktiv) 1 else 0) + 1 + (if (keineNeuen) 1 else 0) +
                 (if (fehler != null) 1 else 0) + (if (ergebnis != null) 1 else 0) + 2
             val einklappen: (String) -> Unit = { k ->
                 // Danach so springen, dass der Chat, der darunter folgte, oben steht
@@ -31428,6 +31480,30 @@ fun StartScreen(
             ) {
                 ChatKarte(k, aktivChat.second, fmt, teil = "leiste", einklappen = einklappen, naechster = naechster, leisteMax = leisteMax, knoepfe = leisteKnoepfe)
             }
+            // ▶ Nächster ungelesener Chat – kleine Pille rechts über dem Schreibfeld, nur wenn es noch welche gibt
+            val weitere = appGruppen.sumOf { g -> g.second.count { it.first != k && Gelesen.anzahl(ctx, it.second) > 0 } }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = weitere > 0 && !EmojiAuswahl.offen,
+                enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.8f),
+                exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.8f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 14.dp, bottom = with(dichteL) { leisteHoehe.toDp() } + 8.dp)
+            ) {
+                Box(
+                    Modifier
+                        .shadow(6.dp, RoundedCornerShape(50))
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.primary)
+                        .clickable { naechster(k) }
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        "▶ Nächster · $weitere", style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
+            }
         }
         }
         }
@@ -31705,6 +31781,7 @@ fun ChatKarte(
             } catch (e: Exception) {
                 fehler = if (e is AiFehler) "${e.code}: ${e.message}" else "E999: ${e.javaClass.simpleName}"
                 DevLog.log(if (e is AiFehler) e.code else "E999", "Chat-Zusammenfassung", e)
+                android.widget.Toast.makeText(ctx, fehler, android.widget.Toast.LENGTH_LONG).show()
             } finally {
                 laeuft = false
             }
@@ -31725,28 +31802,20 @@ fun ChatKarte(
                     .animateContentSize(androidx.compose.animation.core.tween(220))
                     .heightIn(max = leisteMax)
                     .verticalScroll(rememberScrollState(), enabled = !EmojiAuswahl.offen)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                AntwortBereich(schluessel, liste, knoepfe = knoepfe) {
-                    LeistenKnopf(
-                        "📝",
-                        when {
-                            laeuft -> "…"
-                            neuSeit.isNotEmpty() -> "Neue (${neuSeit.size})"
-                            else -> "Zusammenf."
-                        },
-                        aktiv = !laeuft
-                    ) { zusammenfassen() }
-                    LeistenKnopf("▲", "Zu") { einklappen(schluessel) }
-                    LeistenKnopf("▶", "Nächster", hervor = true, gewicht = 1.2f) { naechster(schluessel) }
-                }
-                val f = fehler
-                if (f != null) Text(f, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                // Nur das Schreibfeld – ✨ Zusammenfassen und ⌃ Zu sitzen oben im Chat-Kopf, ▶ Nächster schwebt darüber
+                AntwortBereich(schluessel, liste, knoepfe = false)
             }
         }
-        val e = ergebnis
-        if (e != null) {
+        return
+    }
+
+    // ✨ Zusammenfassung (aus dem Chat-Kopf)
+    val e = ergebnis
+    if (e != null) {
+        run {
             AlertDialog(
                 onDismissRequest = { ergebnis = null },
                 title = {
@@ -31768,7 +31837,6 @@ fun ChatKarte(
                 confirmButton = { TextButton(onClick = { ergebnis = null }) { Text("Schließen") } }
             )
         }
-        return
     }
 
     val hell = teil == "ganz" && neu > 0
@@ -31868,6 +31936,11 @@ fun ChatKarte(
                                 fontWeight = if (hell) FontWeight.SemiBold else FontWeight.Normal
                             )
                         }
+                    }
+                    // ✨ zusammenfassen (neue Nachrichten, sonst den ganzen Chat)
+                    if (teil == "kopf") IconButton(onClick = { if (!laeuft) zusammenfassen() }, modifier = Modifier.size(40.dp)) {
+                        if (laeuft) androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Text("✨", fontSize = 19.sp)
                     }
                     // ↗ genau diesen Chat im Messenger öffnen
                     IconButton(onClick = { chatOeffnen(ctx, schluessel, neueste.pkg, if (einzel) neueste.chat else null) }) {
@@ -40864,8 +40937,8 @@ import androidx.compose.runtime.LaunchedEffect
  * Bleiben Fotos länger als 10 Minuten ohne Datei (3-mal in 24 h) → wohl aus. Kommt ein Foto sofort an → läuft.
  */
 object WaAuto {
-    const val SCHRITTE = "WhatsApp: ⋮ (oben rechts) → Einstellungen → Speicher und Daten → Automatischer Download → " +
-        "bei „Bei Nutzung mobiler Daten“ und „Bei WLAN-Verbindung“ jeweils Fotos ✓ (Audio ✓, Videos am besten nur WLAN)"
+    const val SCHRITTE = "WhatsApp: unten „Du“ (ältere WhatsApp: ⋮ → Einstellungen) → Speicher und Daten → ganz unten „Automatische Downloads“ → " +
+        "bei mobilen Daten und bei WLAN jeweils Fotos ✓ (Audio ✓, Videos am besten nur WLAN)"
 
     private fun seitJetzt() {
         Einst.waAutoSeit = System.currentTimeMillis().toString()
@@ -40956,10 +41029,10 @@ private fun WaSchritte() {
     val ctx = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         listOf(
-            "In WhatsApp oben rechts ⋮ → „Einstellungen“",
+            "In WhatsApp unten auf „Du“ (ältere WhatsApp: oben rechts ⋮ → „Einstellungen“)",
             "„Speicher und Daten“",
-            "„Bei Nutzung mobiler Daten“ → Fotos ✓ Audio ✓ → OK",
-            "„Bei WLAN-Verbindung“ → Fotos ✓ Audio ✓ Videos ✓ → OK"
+            "Ganz unten „Automatische Downloads“: mobile Daten → Fotos ✓ Audio ✓",
+            "WLAN → Fotos ✓ Audio ✓ Videos ✓"
         ).forEachIndexed { i, t ->
             Text("${i + 1}. $t", style = MaterialTheme.typography.bodyMedium)
         }
@@ -41075,7 +41148,8 @@ import android.widget.Toast
 /**
  * 🤖 Der Sende-Helfer stellt in WhatsApp den automatischen Download ein ([pruefen] = false)
  * oder liest nur nach, was eingestellt ist ([pruefen] = true).
- * Weg: ⋮ → Einstellungen → Speicher und Daten → „Bei Nutzung mobiler Daten“ / „Bei WLAN-Verbindung“.
+ * Weg (neu): unten „Du“ → Speicher und Daten → ganz unten „Automatische Downloads“ (mobile Daten / WLAN).
+ * Weg (älter): ⋮ → Einstellungen → Speicher und Daten → „Bei Nutzung mobiler Daten“ / „Bei WLAN-Verbindung“.
  * Jeder Schritt wird am Bildschirm erkannt (Deutsch und Englisch). Klappt etwas nicht, hält er an und sagt, was zu tippen ist.
  */
 object WaEinrichter {
@@ -41098,9 +41172,15 @@ object WaEinrichter {
     private val MEHR = listOf("weitere optionen", "more options", "mehr optionen", "menü", "menu")
     private val EINST = listOf("einstellungen", "settings")
     private val SPEICHER = listOf("speicher und daten", "storage and data")
-    private val MOBIL = listOf("bei nutzung mobiler daten", "when using mobile data", "mobile daten", "mobile data")
-    private val WLAN = listOf("bei wlan-verbindung", "bei wlan verbindung", "when connected on wi-fi", "when connected on wifi", "wlan", "wi-fi")
-    private val AUTO = listOf("automatischer download", "media auto-download", "automatischer medien-download")
+    private val DU = listOf("du", "you")
+    private val MOBIL = listOf("bei nutzung mobiler daten", "when using mobile data", "mobile daten", "mobile data", "mobilfunk", "über mobile daten")
+    private val WLAN = listOf("bei wlan-verbindung", "bei wlan verbindung", "when connected on wi-fi", "when connected on wifi", "wlan", "wi-fi", "wifi", "über wlan")
+    /** Erkennungszeichen der Seite „Speicher und Daten“ */
+    private val SPEICHER_SEITE = listOf(
+        "automatische downloads", "automatischer download", "automatischer medien-download", "media auto-download", "auto-download",
+        "speicher verwalten", "manage storage", "netzwerknutzung", "network usage", "medien-upload-qualität", "media upload quality",
+        "weniger daten für anrufe", "use less data for calls", "proxy"
+    )
     private val FOTOS = listOf("fotos", "photos", "bilder")
     private val AUDIO = listOf("audio")
     private val VIDEOS = listOf("videos")
@@ -41212,7 +41292,10 @@ object WaEinrichter {
     private fun vollOk(s: String, wlan: Boolean) = hat(s, ALLE) || (hat(s, FOTOS) && hat(s, AUDIO) && (!wlan || hat(s, VIDEOS)))
 
     private fun weiter(neu: String) {
-        if (neu != phase) zuletztFortschritt = System.currentTimeMillis()
+        if (neu != phase) {
+            zuletztFortschritt = System.currentTimeMillis()
+            scrolls = 0
+        }
         phase = neu
     }
 
@@ -41224,12 +41307,33 @@ object WaEinrichter {
 
     // ---------- Ein Schritt ----------
 
+    private fun startetMit(n: AccessibilityNodeInfo, l: List<String>): Boolean {
+        val t = text(n)
+        return t.length in 2..40 && l.any { t.startsWith(it) }
+    }
+
+    /** Selbst oder ein Elternteil (bis 3 Stufen) antippbar – Überschriften oben sind es nicht */
+    private fun antippbar(n: AccessibilityNodeInfo): Boolean {
+        var x: AccessibilityNodeInfo? = n
+        repeat(3) {
+            val k = x ?: return false
+            if (k.isClickable) return true
+            x = k.parent
+        }
+        return false
+    }
+
+    private fun scrollen(knoten: List<AccessibilityNodeInfo>) {
+        knoten.filter { it.isScrollable }.maxByOrNull { android.graphics.Rect().also { r -> it.getBoundsInScreen(r) }.height() }
+            ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+    }
+
     private fun schritt(d: AccessibilityService) {
         val w = wurzeln(d)
         if (w.isEmpty()) return // WhatsApp noch nicht vorne
         val knoten = w.flatMap { alle(it) }.filter { it.isVisibleToUser }
 
-        // ① Auswahl-Dialog offen (Kästchen Fotos/Audio/Videos …)
+        // ① Auswahl offen (Dialog oder eigene Seite mit Kästchen Fotos/Audio/Videos …)
         val kaestchen = knoten.filter { it.isCheckable }.map { k ->
             k to text(k).ifBlank { k.parent?.let { p -> alle(p).map { text(it) }.firstOrNull { it.isNotBlank() } } ?: "" }
         }
@@ -41253,12 +41357,12 @@ object WaEinrichter {
             return
         }
 
-        // ② Seite „Speicher und Daten“: Zusammenfassungen lesen
-        val mobil = knoten.firstOrNull { gleich(it, MOBIL.take(2)) } ?: knoten.firstOrNull { text(it).startsWith("bei nutzung mobiler") || text(it).startsWith("when using mobile") }
-        val wlan = knoten.firstOrNull { gleich(it, WLAN.take(4)) } ?: knoten.firstOrNull { text(it).startsWith("bei wlan") || text(it).startsWith("when connected on wi") }
+        // ② Seite „Speicher und Daten“: ganz unten „Automatische Downloads“ – mobile Daten und WLAN
+        val mobil = knoten.firstOrNull { startetMit(it, MOBIL) }
+        val wlan = knoten.firstOrNull { startetMit(it, WLAN) }
         if (mobil != null && wlan != null) {
             weiter("speicher")
-            if (ziel.isNotEmpty() && System.currentTimeMillis() - zielSeit < 2_500) return // Dialog geht gerade auf
+            if (ziel.isNotEmpty() && System.currentTimeMillis() - zielSeit < 2_500) return // Auswahl geht gerade auf
             val sm = zusammenfassung(mobil)
             val sw = zusammenfassung(wlan)
             if (pruefen || (vollOk(sm, false) && vollOk(sw, true))) {
@@ -41276,16 +41380,8 @@ object WaEinrichter {
             klicken(if (wo == "mobil") mobil else wlan)
             return
         }
-        if (knoten.any { gleich(it, AUTO) } || phase == "speicher") {
-            // Überschrift da, Einträge noch unten → scrollen
-            if (scrolls++ < 3) {
-                knoten.firstOrNull { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-                return
-            }
-        }
-
-        // ③ Einstellungen: „Speicher und Daten“
-        knoten.firstOrNull { gleich(it, SPEICHER) }?.let {
+        // ③ „Speicher und Daten“ antippen (auf der Seite „Du“ bzw. in den Einstellungen) – nur der Eintrag, nicht die Überschrift
+        knoten.firstOrNull { gleich(it, SPEICHER) && antippbar(it) }?.let {
             weiter("einstellungen")
             if (mehrmals("speicher", 3)) {
                 anhalten(d)
@@ -41295,15 +41391,43 @@ object WaEinrichter {
             klicken(it)
             return
         }
-        if (phase == "einstellungen" || phase == "menue" && knoten.any { gleich(it, EINST) && !it.isClickable && it.parent?.isClickable != true }) {
-            // Einstellungs-Seite offen, Eintrag noch unten
-            if (scrolls++ < 4) {
-                knoten.firstOrNull { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        // Schon auf „Speicher und Daten“, die Einträge liegen weiter unten → runterscrollen
+        if (knoten.any { startetMit(it, SPEICHER_SEITE) }) {
+            weiter("speicher")
+            if (scrolls++ < 8) {
+                scrollen(knoten)
                 return
             }
+            anhalten(d)
+            return
         }
 
-        // ④ Menü offen: „Einstellungen“
+        if (phase == "einstellungen") {
+            // Seite „Du“ / Einstellungen offen, Eintrag liegt weiter unten
+            if (scrolls++ < 6) {
+                scrollen(knoten)
+                return
+            }
+            anhalten(d)
+            return
+        }
+
+        // ④ Neues WhatsApp: unten der Reiter „Du“
+        knoten.firstOrNull { gleich(it, DU) && antippbar(it) }?.let {
+            weiter("start")
+            if (mehrmals("du", 3)) {
+                anhalten(d)
+                return
+            }
+            if (klicken(it)) {
+                phase = "einstellungen"
+                scrolls = 0
+                zuletztFortschritt = System.currentTimeMillis()
+            }
+            return
+        }
+
+        // ⑤ Älteres WhatsApp: Menü offen → „Einstellungen“
         knoten.firstOrNull { gleich(it, EINST) && (it.isClickable || it.parent?.isClickable == true) }?.let {
             weiter("menue")
             if (mehrmals("einst", 3)) {
@@ -41311,12 +41435,11 @@ object WaEinrichter {
                 return
             }
             scrolls = 0
-            klicken(it)
-            phase = "einstellungen"
+            if (klicken(it)) phase = "einstellungen"
             return
         }
 
-        // ⑤ Startseite: ⋮
+        // ⑥ Älteres WhatsApp: ⋮ öffnen
         knoten.firstOrNull { gleich(it, MEHR) }?.let {
             weiter("start")
             if (mehrmals("mehr", 3)) {
@@ -41348,9 +41471,9 @@ object WaEinrichter {
     private fun anhalten(d: AccessibilityService) {
         stopp()
         val naechstes = when (phase) {
-            "start" -> "Tippe oben rechts auf ⋮ und dann auf „Einstellungen“."
-            "menue", "einstellungen" -> "Tippe auf „Speicher und Daten“."
-            "speicher" -> "Tippe auf „Bei Nutzung mobiler Daten“ → Fotos ✓ Audio ✓ → OK, dann „Bei WLAN-Verbindung“ → Fotos ✓ Audio ✓ Videos ✓ → OK."
+            "start" -> "Tippe unten auf „Du“ (ältere WhatsApp: oben rechts ⋮ → „Einstellungen“)."
+            "menue", "einstellungen" -> "Tippe auf „Speicher und Daten“ (evtl. etwas runterscrollen)."
+            "speicher" -> "Scrolle ganz nach unten zu „Automatische Downloads“: bei mobilen Daten Fotos ✓ Audio ✓, bei WLAN Fotos ✓ Audio ✓ Videos ✓."
             else -> "Setze Fotos ✓ und Audio ✓ (bei WLAN auch Videos ✓) und tippe OK."
         }
         Toast.makeText(d, "✋ Hier komme ich nicht weiter.\n👉 $naechstes", Toast.LENGTH_LONG).show()
