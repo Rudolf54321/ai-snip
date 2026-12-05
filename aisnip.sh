@@ -34,7 +34,7 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - 🔎 **„Was ist das?“** statt „Lohnt sich?“ – die KI erklärt das Produkt kurz: was es ist, wofür, das Besondere, Preis.
 - 🐞 Bei „Lohnt sich?“ erschien unsauberer Code-Text, und Preise aus manchen Shops waren 100-mal zu hoch – behoben.
 - 🐞 **Zitat auf Links:** Antwortest du per Wischen auf einen Link, findet der Sende-Helfer die Nachricht in WhatsApp jetzt über den Titel der Vorschau bzw. die Seite – das Zitat kommt mit.
-- ✍ **Leichtere Schrift in den Sprechblasen** – normale Stärke, neue Nachrichten nur leicht hervorgehoben.
+- ✍ **Leichte Schrift in den Sprechblasen** – neue Nachrichten nur etwas kräftiger.
 - ⚡ **KI-Wechsel ohne Warten:** Ist „automatisch wechseln“ an, springt AI Snip bei Limit oder Überlastung sofort zum nächsten Anbieter – auch bei Fragen mit Websuche. Hängt ein Anbieter, wird nach spätestens 45 Sekunden gewechselt.
 
 ## Neu in AI Snip 3.37 – Links als schöne Karten
@@ -13175,9 +13175,27 @@ object LinkOhneAdresse {
     suspend fun suchen(ctx: Context, titel: String) {
         if (adresse(titel) != null || titel.length < 12 || !sucht.add(titel) || !VideoModul.da(ctx)) return
         try {
-            if (!YtBremse.warten()) return
-            val anfang = titel.trimEnd('…', '.', ' ').lowercase()
-            val treffer = VideoModul.suche(ctx, anfang, 5).firstOrNull { it.titel.lowercase().startsWith(anfang.take(40)) } ?: return
+            // Wie ein Nutzer-Klick bremsen (nicht das knappe Hintergrund-Kontingent nutzen)
+            if (!YtBremse.warten(nutzer = true)) return
+            val anfang = titel.trimEnd('…', '.', ' ')
+            fun woerter(s: String) = s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length > 2 }
+            val gesucht = woerter(anfang).dropLast(1) // letztes Wort ist oft abgeschnitten („surfa…“)
+            fun passt(t: String): Boolean {
+                if (gesucht.isEmpty()) return false
+                val w = woerter(t).toSet()
+                return gesucht.count { it in w } >= (gesucht.size * 0.75).toInt().coerceAtLeast(1)
+            }
+            var liste = VideoModul.suche(ctx, anfang, 8)
+            var treffer = liste.firstOrNull { passt(it.titel) }
+            if (treffer == null && gesucht.size > 6) {
+                // Zweiter Versuch mit den ersten Wörtern
+                liste = VideoModul.suche(ctx, gesucht.take(6).joinToString(" "), 8)
+                treffer = liste.firstOrNull { passt(it.titel) }
+            }
+            if (treffer == null) {
+                DevLog.log("E768", "YouTube-Link nicht gefunden: „$anfang“ – erster Treffer: „${liste.firstOrNull()?.titel ?: "keiner"}“")
+                return
+            }
             gefunden[titel] = treffer.url
             sp().edit().putString("r_" + titel.hashCode(), treffer.url).apply()
         } catch (e: Exception) {
@@ -13211,7 +13229,7 @@ fun LinkKarteOhneAdresse(titel: String, host: String, ich: Boolean, imMessenger:
         }
         Text(
             titel.ifBlank { if (yt) "YouTube-Video" else "Link" },
-            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Normal, maxLines = 3, overflow = TextOverflow.Ellipsis
+            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Light, maxLines = 3, overflow = TextOverflow.Ellipsis
         )
         Text(
             "Die Adresse zeigt WhatsApp nur im Chat – antippen öffnet ihn",
@@ -13331,7 +13349,7 @@ fun LinkKarte(url: String, ich: Boolean = false) {
                     }
                 }
                 if (i.titel.isNotBlank()) Text(
-                    i.titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Normal,
+                    i.titel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Light,
                     maxLines = 2, overflow = TextOverflow.Ellipsis
                 )
                 if (i.text.isNotBlank()) Text(
@@ -34252,7 +34270,13 @@ fun ChatKarte(
                             val links = remember(m.text) { Links.finden(m.text) }
                             links.forEach { u -> LinkKarte(u, ich) }
                             // WhatsApp ohne Adresse: „🔗 Titel (www.youtube.com)“
-                            val ohneAdresse = remember(m.text) { if (links.isEmpty()) LinkOhneAdresse.erkennen(m.text) else null }
+                            val ohneAdresse = remember(m.text, davor?.id) {
+                                val e = if (links.isEmpty()) LinkOhneAdresse.erkennen(m.text) else null
+                                val vorher = davor?.takeIf { it.sender == m.sender && kotlin.math.abs(m.ts - it.ts) < 120_000L }?.let { LinkOhneAdresse.erkennen(it.text) }
+                                if (e != null && e.first.isBlank() && LinkOhneAdresse.istYoutube(e.second) && vorher != null && vorher.first.isNotBlank() &&
+                                    LinkOhneAdresse.istYoutube(vorher.second)
+                                ) vorher else e
+                            }
                             ohneAdresse?.let { (lt, lh) ->
                                 LinkKarteOhneAdresse(lt, lh, ich) {
                                     val meldung = Antworten.ueberMessenger(ctx, schluessel, "", m.pkg, if (einzelChat) m.chat else null)
@@ -34270,7 +34294,7 @@ fun ChatKarte(
                                 // Uhrzeit klein unten rechts – in der letzten Zeile, wenn Platz ist
                                 TextMitZeit(
                                     anzeige, zeitFmt.format(Date(m.ts)),
-                                    fett = if (istNeu) FontWeight.Medium else FontWeight.Normal
+                                    fett = if (istNeu) FontWeight.Normal else FontWeight.Light
                                 )
                             } else if (!zeitAufFoto && !zeitInTon) {
                                 Text(
@@ -34435,7 +34459,7 @@ fun absenderFarbe(name: String): Color {
  * sonst in einer eigenen kleinen Zeile darunter.
  */
 @Composable
-fun TextMitZeit(text: String, zeit: String, fett: FontWeight = FontWeight.Normal) {
+fun TextMitZeit(text: String, zeit: String, fett: FontWeight = FontWeight.Light) {
     val farbe = LocalContentColor.current.copy(alpha = 0.65f)
     var textLayout: androidx.compose.ui.text.TextLayoutResult? = null
     androidx.compose.ui.layout.Layout(content = {
