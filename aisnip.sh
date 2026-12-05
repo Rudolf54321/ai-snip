@@ -34,6 +34,8 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
   - 📄 **PDF** mit allem: Bild, ganze Auswertung und die 10 meistgelikten Kommentare im Wortlaut,
   - 🔗 **Video-Link**.
 - 🐞 Nach dem Senden blieb der Text manchmal im Eingabefeld stehen (die Tastatur schickte ihn beim Schließen nochmal) – behoben.
+- 🐞 **„E999 … LeftCompositionCancellationException“ bei „Alle auswerten“:** Die Auswertung brach ab, sobald man wegscrollte. Jetzt läuft sie im Hintergrund zu Ende.
+- 🐞 Das Protokoll füllte sich mit „Live-Chat nicht da“ auch bei normalen Videos – jetzt nur noch bei Livestreams.
 - Auswahl und Ziel (WhatsApp oder andere App) bleiben gemerkt. Die Schritte werden nach dem Senden grün abgehakt.
 
 ## Neu in AI Snip 3.47 – Kommentare: mehr Wissen, mehrere Auswertungen
@@ -30115,7 +30117,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 
 fun fehlerText(e: Exception): String =
-    if (e is AiFehler) {
+    // Ansicht verlassen / weggescrollt: kein echter Fehler, nicht als E999 protokollieren
+    if (e is kotlinx.coroutines.CancellationException) "Abgebrochen – bitte nochmal tippen"
+    else if (e is AiFehler) {
         DevLog.log(e.code, e.message ?: "")
         "${e.code}: ${e.message}"
     } else {
@@ -38612,6 +38616,7 @@ object Kommentare {
 private class KiAntwort(val frage: String, val text: String, val herkunft: String, val basis: Int)
 
 private object KommentarKi {
+    val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     var antworten by mutableStateOf<List<KiAntwort>>(emptyList())
     var laeuft by mutableStateOf<String?>(null)
     /** Neueste brauchbare Antwort (zum 🔊 Vorlesen) */
@@ -38744,6 +38749,8 @@ private suspend fun kiFragen(ctx: Context, url: String, titel: String, frage: St
             e.text
         }
         KommentarKi.antworten = listOf(KiAntwort(frage, text, if (schon != null) "gemerkt" else "", if (quelle == "v") 0 else Kommentare.bekannt())) + KommentarKi.antworten
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        // abgebrochen – kein Fehler
     } catch (e: Exception) {
         KommentarKi.antworten = listOf(KiAntwort(frage, "⚠ " + fehlerText(e), "", 0)) + KommentarKi.antworten
     }
@@ -38912,7 +38919,9 @@ private fun KommentarKiBereich(url: String, titel: String) {
     fun los(frage: String, auftrag: String, alle: Boolean = false) {
         if (KommentarKi.laeuft != null) return
         fokus.clearFocus()
-        scope.launch { kiFragen(ctx, url, titel, frage, auftrag, KommentarAnsicht.quelle, alle) }
+        // Eigener Bereich: läuft weiter, auch wenn du wegscrollst (sonst bricht die Auswertung ab)
+        val c = ctx.applicationContext
+        KommentarKi.bereich.launch { kiFragen(c, url, titel, frage, auftrag, KommentarAnsicht.quelle, alle) }
     }
     val weiss = OutlinedTextFieldDefaults.colors(
         focusedTextColor = Color.White, unfocusedTextColor = Color.White,
@@ -39360,7 +39369,8 @@ object LiveChat {
             if (url != u) return@launch
             if (o == null || !o.optBoolean("verfuegbar")) {
                 grund = if (o == null) "gerade nicht abrufbar" else o.optString("grund").ifBlank { "vom Kanal abgeschaltet" }
-                DevLog.log("E769", "Live-Chat nicht da: $grund", problem)
+                // Nur bei Livestreams melden – normale Videos haben ja keinen Chat
+                if (LiveStatus.istLive(u) || Sprecher.ytDaten?.optBoolean("live") == true) DevLog.log("E769", "Live-Chat nicht da: $grund", problem)
                 verfuegbar = false
                 return@launch
             }
