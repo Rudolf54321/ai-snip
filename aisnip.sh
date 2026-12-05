@@ -12823,6 +12823,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 
 class MainActivity : FragmentActivity() {
 
@@ -13316,8 +13317,6 @@ fun AppRoot(schnell: Boolean, schnellErledigt: () -> Unit, startTab: String?, st
     }
 }
 
-/** Schmale Navigationsleiste rechts (Querformat). Ist die News-Leiste ausgeblendet, sitzen ✏️ ⟳ ⚙ hier. */
-@Composable
 /** Schlanke Reiter-Leiste unten (ca. 46 dp): nur Symbole, der aktive Reiter mit Namen in einer Pille. */
 @Composable
 fun SchlankeLeiste(
@@ -13364,6 +13363,7 @@ fun SchlankeLeiste(
     }
 }
 
+/** Schmale Navigationsleiste rechts (Querformat). Ist die News-Leiste ausgeblendet, sitzen ✏️ ⟳ ⚙ hier. */
 @Composable
 fun SchmaleLeiste(
     reiter: List<Triple<String, String, ImageVector>>,
