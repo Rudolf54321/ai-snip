@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.38 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.41 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,30 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.41 – Beendete Lives
+
+- ✅ **„Beendet“ statt LIVE:** Ist ein Livestream vorbei, steht auf dem Bild ein grünes „✓ Beendet“ mit der Länge – und er verschwindet aus „🔴 Jetzt live“.
+- 📅 **Richtig einsortiert:** Beendete Lives stehen im Feed nach ihrer Endzeit (Start + Länge), nicht nach der Ankündigung.
+- ⚡ **Schneller erkannt:** Lives werden alle 10 statt 30 Minuten geprüft. Spielst du ein Live ab, das schon vorbei ist, stimmt die Anzeige sofort.
+
+## Neu in AI Snip 3.40 – Zoomen & schwarze Ränder weg
+
+- ⤢ **Schwarze Ränder automatisch weg:** Hat ein Video eingebaute Balken, erkennt AI Snip das nach ein paar Sekunden und zoomt sanft, bis der Inhalt den Bildschirm füllt. Im Hochformat wird der Player dann flacher – mehr Platz für Titel und Liste.
+- 🔘 **Knopf unten rechts** (nur bei Videos mit Rändern): **Auto** · **Füllen** (ganzer Bildschirm) · **Ganz** (nie zoomen). Deine Wahl gilt für alle Videos.
+- 🔍 **Zoomen mit zwei Fingern:** spreizen = bis 4× zoomen, ziehen = Ausschnitt verschieben. Rastet bei „Füllt“ und 1× ein, zwei Finger doppelt tippen = 1×. Ein Mini-Bild oben links zeigt, wo du gerade bist.
+- ⏪⏩ **Schönere Sprung-Knöpfe:** Kreispfeile mit „10“ statt gelber Emojis – zusammen mit ▶ leicht durchsichtig, das Video bleibt sichtbar.
+- 🐞 **Falsche Länge bei beendeten Lives** („58:15 / 53:00“): Es zählt jetzt die größere Länge, die Zeitleiste läuft nicht mehr übers Ende.
+
+## Neu in AI Snip 3.39 – Hochkant-Videos
+
+- 📱 **Shorts & Hochkant-Videos groß:** 9:16-Videos füllen ⅔ des Bildschirms (sanft animiert), darunter Titel und Liste. Quadratische Videos mittelgroß, normale 16:9 wie gewohnt.
+- ⛶ **Vollbild im Hochformat:** Bei Hochkant-Videos dreht sich nichts mehr – das Video füllt den Bildschirm, die Knöpfe verschwinden nach 3 Sekunden.
+- 👆 **Wischen wie bei Shorts:** Im Vollbild hoch = nächstes Video der Liste, runter = voriges (beim ersten: raus). Im großen Bild hoch = kleiner, runter = wieder groß.
+- 🎬 **Shorts-Links im Chat als Hochkant-Kachel:** schmal und hoch, mit „Shorts“-Zeichen, ▶ und Länge bzw. ● LIVE.
+- 🔗 **Sende-Helfer springt zurück:** Hat er den Link in WhatsApp gefunden, bist du nach einer halben Sekunde wieder in AI Snip („🔗 Video geholt“). Findet er ihn nicht, kommst du nach 15 Sekunden mit einem Hinweis zurück.
+- 🔴 **Live ohne Chat:** Statt einfach nichts steht da, warum – „vom Kanal abgeschaltet“ oder „gerade nicht abrufbar“, mit „↻ Nochmal“.
+- 🎚 **Zeitleiste mit Abstand zum Rand:** Der Punkt hängt nicht mehr am Bildschirmrand, leichter zu greifen.
+
 ## Neu in AI Snip 3.38 – Weiterschauen aufräumen
 
 - ▶ **Weiterschauen aufräumen:** Oben im Feed eine Karte **nach oben wischen = entfernen**, **nach unten = in die 📺 Playlist**. In der Liste unter dem Video **nach rechts = entfernen**, **nach links = in die Playlist**. Der Fortschritt bleibt erhalten.
@@ -545,7 +569,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.38
+3.41
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -9122,6 +9146,8 @@ object Einst {
     var videoWischen by BoolP("video_wischen", true)
     var videoHalten by BoolP("video_halten", true)
     var videoRunter by BoolP("video_runter", true)
+    /** 3.40: Schwarze Ränder – "auto" (weg, wenn erkannt) · "fuellen" · "ganz" */
+    var videoFuellen by StrP("video_fuellen", "auto")
     var videoMini by BoolP("video_mini", true)
     /** 3.27: 📺 Playlist automatisch weiter · ⏭ SponsorBlock */
     var videoAutoWeiter by BoolP("video_auto_weiter", true)
@@ -12946,6 +12972,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.unit.sp
 
 /**
  * 🔗 Link-Vorschau: Titel, Beschreibung, Bild und Art der Seite (YouTube, Shop, Artikel, Karte, PDF, Seite) –
@@ -12963,7 +12992,9 @@ data class LinkInfo(
     val minuten: Int = 0,
     val warnung: String = "",
     val kanal: String = "",
-    val fertig: Boolean = false
+    val fertig: Boolean = false,
+    /** Hochkant-Video (Shorts, 9:16) */
+    val hoch: Boolean = false
 )
 
 object Links {
@@ -13043,7 +13074,8 @@ object Links {
             val o = JSONObject(j)
             return LinkInfo(
                 url, url, titel = o.optString("title"), kanal = o.optString("author_name"),
-                bild = o.optString("thumbnail_url"), art = "yt", fertig = true
+                bild = o.optString("thumbnail_url"), art = "yt", fertig = true,
+                hoch = url.contains("/shorts/") || o.optInt("height") > o.optInt("width")
             )
         }
         val (ziel, html) = Net.get(url, "E768", geduldig = false)
@@ -13125,14 +13157,14 @@ object Links {
     fun istKurzlink(url: String) = host(url).lowercase() in KURZ
 
     private fun schreiben(i: LinkInfo) = JSONObject().put("u", i.url).put("z", i.ziel).put("t", i.titel).put("x", i.text).put("b", i.bild)
-        .put("a", i.art).put("p", i.preis).put("m", i.minuten).put("w", i.warnung).put("k", i.kanal).put("v", 2).toString()
+        .put("a", i.art).put("p", i.preis).put("m", i.minuten).put("w", i.warnung).put("k", i.kanal).put("h", i.hoch).put("v", 2).toString()
 
     private fun lesen(s: String): LinkInfo? = try {
         val o = JSONObject(s)
         // Ältere Vorschauen (falscher Preis aus Cent-Beträgen) neu laden
         if (o.optInt("v") < 2) null else LinkInfo(
             o.optString("u"), o.optString("z"), o.optString("t"), o.optString("x"), o.optString("b"), o.optString("a", "seite"),
-            o.optString("p"), o.optInt("m"), o.optString("w"), o.optString("k"), fertig = true
+            o.optString("p"), o.optInt("m"), o.optString("w"), o.optString("k"), fertig = true, hoch = o.optBoolean("h")
         )
     } catch (_: Exception) {
         null
@@ -13226,9 +13258,20 @@ object LinkSammler {
     @Volatile
     private var titel = ""
 
+    private val h = android.os.Handler(android.os.Looper.getMainLooper())
+
     fun scharf(t: String) {
         titel = t
         bis = System.currentTimeMillis() + 90_000L
+        h.removeCallbacksAndMessages(null)
+        // Nach 15 Sekunden ohne Fund: zurück zu AI Snip (nur mit Sende-Helfer)
+        h.postDelayed({
+            if (aktiv() && SendeHelfer.dienst != null) {
+                titel = ""
+                bis = 0L
+                zurueck("🔗 Link im Chat nicht gefunden – bitte etwas scrollen und nochmal tippen")
+            }
+        }, 15_000L)
     }
 
     fun aktiv() = titel.isNotBlank() && System.currentTimeMillis() < bis
@@ -13239,6 +13282,21 @@ object LinkSammler {
         LinkOhneAdresse.setzen(t, url)
         titel = ""
         bis = 0L
+        h.removeCallbacksAndMessages(null)
+        // Kurz zeigen, dann zurück – die Karte hat jetzt Bild, Länge und ▶
+        h.postDelayed({ zurueck("🔗 Video geholt") }, 500L)
+    }
+
+    private fun zurueck(meldung: String) {
+        val d = SendeHelfer.dienst ?: return
+        try {
+            d.startActivity(
+                android.content.Intent(d, MainActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            )
+        } catch (_: Exception) {
+        }
+        Toast.makeText(d, meldung, Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -13320,6 +13378,8 @@ fun LinkKarte(url: String, ich: Boolean = false) {
     val host = Links.host(i.ziel).ifBlank { Links.host(url) }
     val umgeleitet = Links.host(url) != host && Links.istKurzlink(url)
     val flaeche = if (ich) MaterialTheme.colorScheme.surface.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.45f)
+    // Shorts / Hochkant-Video: schmale 9:16-Kachel statt breitem Bild
+    val hoch = i.art == "yt" && (i.hoch || url.contains("/shorts/"))
 
     fun oeffnen() = if (i.warnung.isNotBlank()) warnFrage = true else Links.oeffnen(ctx, i)
 
@@ -13352,13 +13412,27 @@ fun LinkKarte(url: String, ich: Boolean = false) {
     Box {
         Column(
             Modifier
-                .fillMaxWidth()
+                .then(if (hoch) Modifier.width(220.dp) else Modifier.fillMaxWidth())
                 .clip(RoundedCornerShape(12.dp))
                 .background(flaeche)
                 .combinedClickable(onClick = { oeffnen() }, onLongClick = { menue = true })
         ) {
             // Bild bzw. Video-Vorschau
-            if (i.art == "yt") {
+            if (hoch) {
+                Box(Modifier.size(220.dp, 390.dp)) {
+                    // Vorschaubild mittig zugeschnitten – die schwarzen Ränder fallen weg
+                    VideoVorschau(i.bild, 0L, Modifier.fillMaxSize(), url = i.url)
+                    Text(
+                        "Shorts", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.TopStart).padding(8.dp).clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFFE53935)).padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                    Box(
+                        Modifier.align(Alignment.Center).size(56.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center
+                    ) { Text("▶", color = Color.White, fontSize = 24.sp) }
+                }
+            } else if (i.art == "yt") {
                 VideoVorschau(i.bild, 0L, Modifier.fillMaxWidth().aspectRatio(16f / 9f), url = i.url)
             } else if (i.bild.isNotBlank()) {
                 AsyncImage(
@@ -20688,6 +20762,15 @@ object Sprecher {
         posMs = if (weiterBei >= 0) weiterBei else Fortschritt.pos(c, seite)
         Fortschritt.weiterAb = if (weiterBei < 0 && posMs > 5_000) seite to posMs else null
         ytDaten = yt
+        // Live-Status gleich beim Abspielen richtigstellen (beendetes Live = normales Video mit Länge)
+        if (yt != null) {
+            if (yt.optBoolean("live")) LiveStatus.setzeLive(seite)
+            else if (LiveStatus.istLive(seite)) {
+                val d = yt.optLong("dauer")
+                LiveStatus.fertig(seite, d)
+                if (d > 0) VideoDauer.merken(c, seite, d)
+            }
+        }
         this.nurTon = nurTon && yt != null
         sbErlaubt.clear()
         sbHinweis = null
@@ -20736,8 +20819,11 @@ object Sprecher {
                         Player.STATE_BUFFERING -> laedt = true
                         Player.STATE_READY -> {
                             laedt = false
+                            // Gerade beendete Lives melden oft eine zu kurze Länge – die größere zählt
                             val d = p.duration
-                            if (d > 0 && d != C.TIME_UNSET) dauerMs = d
+                            val bekannt = VideoDauer.von(videoSeite) * 1000L
+                            if (d > 0 && d != C.TIME_UNSET) dauerMs = maxOf(d, bekannt, dauerMs)
+                            else if (bekannt > dauerMs) dauerMs = bekannt
                             sitzungAktualisieren()
                             VorleseService.aktualisieren(c)
                         }
@@ -20949,6 +21035,10 @@ object Sprecher {
                 val e = exo
                 if (modus == Modus.VIDEO && e != null) {
                     if (e.isPlaying) posMs = e.currentPosition
+                    // Länge wächst (Live gerade beendet) oder Position läuft übers Ende: nachziehen
+                    val d = e.duration
+                    if (d > dauerMs && d != C.TIME_UNSET) dauerMs = d
+                    if (dauerMs > 0 && posMs > dauerMs) dauerMs = posMs
                     // ⏭ SponsorBlock: markierte Abschnitte einmal überspringen
                     val sb = sbAbschnitte
                     if (e.isPlaying && sb.isNotEmpty()) {
@@ -27552,6 +27642,8 @@ val FEHLERCODES = listOf(
     "E755" to "Video-Modul: Download fehlgeschlagen",
     "E756" to "YouTube: Abspiel-Anleitung (DASH) unlesbar",
     "E757" to "Videos zum Thema: Suche fehlgeschlagen",
+    "E770" to "Video-Zoom: Standbild zur Rand-Erkennung nicht lesbar",
+    "E769" to "Live-Chat nicht abrufbar (vom Kanal abgeschaltet oder YouTube antwortet nicht)",
     "E768" to "Link-Vorschau: Seite nicht ladbar (Karte zeigt nur die Adresse)",
     "E767" to "Sprachnachricht: Tonwelle nicht berechenbar (Datei unlesbar)",
     "E766" to "Sprachnachricht: Aufnahme oder Übergabe an den Messenger fehlgeschlagen",
@@ -28265,7 +28357,7 @@ val HILFE = listOf(
     "Antworten aus AI Snip" to listOf(
         "🎤 Im leeren Schreibfeld: kurz tippen = diktieren (Text erscheint im Feld). Gedrückt halten = Sprachnachricht aufnehmen (Taste wird groß und grün) – loslassen = fertig, nach links ziehen = verwerfen (wird rot, fliegt in den 🗑), nach oben = einrasten und freihändig weiter (✓ antippen = fertig). Danach ▶ anhören, 🗑 oder ➤ Senden: AI Snip übergibt sie an WhatsApp, der Sende-Helfer tippt auf Senden (bei Gruppen wählst du den Chat). In WhatsApp kommt sie als Audiodatei an.",
         "🎤 Sprachnachrichten im Chat: ▶ abspielen, in der Tonwelle antippen = an die Stelle springen, 1× / 1,5× / 2× antippen = schneller. Grüner Punkt = noch nicht gehört. 📝 = abschreiben.",
-        "🔗 Links im Chat werden zu Karten: Bild, Titel, Beschreibung und Seite – bei YouTube mit Länge bzw. ● LIVE, bei Shops mit Preis, bei Artikeln mit Lesezeit. Antippen öffnet die Artikel-Ansicht (Zusammenfassen, Fragen, Vorlesen, Übersetzen, Merken) bzw. das Video. 🔎 „Was ist das?“ bei Produkten, ✨ „Worum geht's?“ in einem Satz. Lange drücken = Browser, kopieren, teilen.",
+        "🔗 Links im Chat werden zu Karten: Bild, Titel, Beschreibung und Seite – bei YouTube mit Länge bzw. ● LIVE, bei Shops mit Preis, bei Artikeln mit Lesezeit. Antippen öffnet die Artikel-Ansicht (Zusammenfassen, Fragen, Vorlesen, Übersetzen, Merken) bzw. das Video. 🔎 „Was ist das?“ bei Produkten, ✨ „Worum geht's?“ in einem Satz. Lange drücken = Browser, kopieren, teilen. YouTube-Shorts erscheinen als schmale Hochkant-Kachel.",
         "🛡 Link-Check: Kurzlinks (bit.ly & Co.) zeigen ihr echtes Ziel. Verdächtige Adressen (falsche Paket-/Bank-Seiten, seltsame Endungen) bekommen eine gelbe Warnung und fragen vor dem Öffnen nach.",
         "▶ Weiterschauen: oben im Feed eine Karte nach oben wischen = entfernen, nach unten = in die 📺 Playlist. In der Liste unter dem Video nach rechts = entfernen, nach links = Playlist.",
         "🔗 Alle Links eines Chats: lange auf den Chat-Kopf drücken → „Links in diesem Chat“.",
@@ -28441,6 +28533,11 @@ val HILFE = listOf(
         "🖼 Zeitleiste: Die dünne Linie ganz unten im Video lässt sich trotzdem gut greifen. Beim Ziehen zeigt eine Blase ein kleines Bild der Stelle, Zeit und Kapitel; grüne Stücke = SponsorBlock, kleine Lücken = Kapitel. Finger beim Ziehen nach oben wegziehen = Feinsuche (5× langsamer). Antippen = direkt dorthin springen. Bilder bei YouTube ab Video-Modul 1.4.",
         "📖 Im Video den Titel antippen: ganzer Titel, Beschreibung, Aufrufe und Likes – darunter 💬 Kommentare (aufklappbar) bzw. bei Livestreams der 🔴 Live-Chat. Nochmal antippen = zurück zu den Vorschlägen.",
         "💬 Kommentare mit KI: Oben das Fragefeld (Fragen an 🎬 Video · 💬 Kommentare · Beides), darunter Schnellknöpfe (Zusammenfassen in Kurz/Mittel/Ausführlich, Stimmung, häufigste Fragen, Pro & Contra, Korrekturen). Angezeigt werden 10 Kommentare, „▾ 10 weitere“ lädt nach – die KI sieht im Hintergrund viel mehr (Anzeige „KI kennt …“, „Alle auswerten“ = bis 3.000). Nummern wie #12 in der Antwort antippen = Kommentar ansehen. Lange drücken auf einen Kommentar = Kopieren, Übersetzen, KI fragen.",
+        "🔍 Zoomen im Video: zwei Finger spreizen = hineinzoomen (bis 4×, zur Stelle zwischen den Fingern), mit zwei Fingern ziehen = Ausschnitt verschieben. Rastet bei „⤢ Füllt“ und 1× ein, zwei Finger doppelt tippen = 1×. Oben links zeigt ein Mini-Bild den Ausschnitt. Gilt nur fürs aktuelle Video.",
+        "⤢ Schwarze Ränder: Hat ein Video eingebaute schwarze Balken, erkennt AI Snip sie nach ein paar Sekunden und blendet sie aus – im Vollbild und im Hochformat (der Player wird dann flacher, mehr Platz für die Liste). Knopf unten rechts: Auto · Füllen (ganzer Bildschirm, schneidet ggf. etwas ab) · Ganz (nie zoomen).",
+        "📱 Hochkant-Videos (Shorts, 9:16): Das Bild wird groß (⅔ des Bildschirms), darunter Titel und Liste. Hoch wischen = kleiner, runter = wieder groß (nochmal runter = Mini-Player). ⛶ = Vollbild im Hochformat ohne Drehen – dort hoch wischen = nächstes Video der Liste, runter = voriges (beim ersten: raus aus dem Vollbild).",
+        "✅ Beendete Lives: grünes „✓ Beendet“ mit Länge statt ● LIVE, im Feed nach ihrer Endzeit einsortiert.",
+        "🔴 Live ohne Chat: AI Snip sagt dir, warum (z. B. „vom Kanal abgeschaltet“ oder „gerade nicht abrufbar“) – „↻ Nochmal“ versucht es erneut.",
         "🔴 Live-Chat: mitlesen ohne Konto (auch die Aufzeichnung vergangener Livestreams, passend zur Videostelle). Spam wird gefiltert, Fragen sind markiert. KI: „Was ist gerade los?“, Übersetzen, Antwortvorschläge (antippen = kopieren und YouTube öffnen).",
         "🎨 Kanalfarben: Jeder Kanal hat seine eigene Farbe – ändern unter Videos → Abos → ⋮ → 🎨 Farbe.",
         "📺 Reiter „Videos“ (unten): Feed · Abos · Playlists – und 🔎 Suche, sobald du oben etwas suchst. Der Verlauf ist jetzt ein Chip in „Gemerkt“.",
@@ -35341,8 +35438,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.graphics.SurfaceTexture
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -35589,12 +35687,30 @@ fun VideoFlaeche(modifier: Modifier = Modifier) {
     Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
         AndroidView(
             factory = { c ->
-                SurfaceView(c).apply {
-                    holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(h: SurfaceHolder) = Sprecher.flaecheDa(h.surface)
-                        override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {}
-                        override fun surfaceDestroyed(h: SurfaceHolder) = Sprecher.flaecheWeg(h.surface)
-                    })
+                // TextureView: lässt sich zoomen/verschieben und für die Rand-Erkennung auslesen
+                TextureView(c).apply {
+                    val tv = this
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        var flaeche: Surface? = null
+                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                            val s = Surface(st)
+                            flaeche = s
+                            Zoom.textur = java.lang.ref.WeakReference(tv)
+                            Sprecher.flaecheDa(s)
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
+                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                            flaeche?.let {
+                                Sprecher.flaecheWeg(it)
+                                it.release()
+                            }
+                            flaeche = null
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                    }
                 }
             },
             modifier = Modifier.aspectRatio(verh)
@@ -35650,7 +35766,8 @@ fun VideoAnsicht(seiteStart: String, onBack: () -> Unit, oeffneEinst: () -> Unit
     }
 
     // Querformat / Bild-in-Bild: Vollbild ohne Statusleiste
-    val vollbild = quer || Video.pip
+    val vollbild = quer || Video.pip || Hochkant.vollbild
+    DisposableEffect(Unit) { onDispose { Hochkant.vollbild = false } }
     val activity = ctx as? Activity
     DisposableEffect(vollbild) {
         val fenster = activity?.window
@@ -37478,6 +37595,18 @@ fun VideoDetails(url: String, titel: String) {
                 }
             }
         }
+        // Live ohne Chat: kurz sagen, warum – statt einfach nichts
+        val grund = LiveChat.grund
+        if (!chatDa && LiveChat.url == url && grund != null && (yt?.optBoolean("live") == true || LiveStatus.istLive(url))) item(key = "chatgrund") {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFFD32F2F).copy(alpha = 0.18f))
+                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("🔴 Live-Chat: $grund", color = Color.White, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = { LiveChat.nochmal(ctx) }) { Text("↻ Nochmal", color = Color.White) }
+            }
+        }
         if (reiter == "chat" && chatDa) liveChatListe(url, titel)
         else kommentarListe(url, titel)
     }
@@ -37865,6 +37994,9 @@ object LiveChat {
         private set
     var fehler by mutableStateOf<String?>(null)
         private set
+    /** Warum es keinen Chat gibt (für die Hinweis-Zeile bei Lives) */
+    var grund by mutableStateOf<String?>(null)
+        private set
     private var puffer = listOf<Nachricht>()
     private var job: Job? = null
     private var start: JSONObject? = null
@@ -37883,19 +38015,25 @@ object LiveChat {
         puffer = emptyList()
         uebersetzt.clear()
         fehler = null
+        grund = null
         if (!istYoutube(u) || !VideoModul.da(ctx)) {
+            grund = if (istYoutube(u)) "Video-Modul fehlt" else null
             verfuegbar = false
             return
         }
         val c = ctx.applicationContext
         bereich.launch {
+            var problem: Exception? = null
             val o = try {
                 VideoModul.chat(c, JSONObject().put("url", u))
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                problem = e
                 null
             }
             if (url != u) return@launch
             if (o == null || !o.optBoolean("verfuegbar")) {
+                grund = if (o == null) "gerade nicht abrufbar" else o.optString("grund").ifBlank { "vom Kanal abgeschaltet" }
+                DevLog.log("E769", "Live-Chat nicht da: $grund", problem)
                 verfuegbar = false
                 return@launch
             }
@@ -37905,6 +38043,13 @@ object LiveChat {
             aufnehmen(o)
             starten(c)
         }
+    }
+
+    /** ↻ Nochmal: Chat erneut suchen */
+    fun nochmal(ctx: Context) {
+        val u = url
+        url = ""
+        pruefen(ctx, u)
     }
 
     private fun sauber(l: List<Nachricht>): List<Nachricht> {
@@ -38570,10 +38715,13 @@ fun VideoVorschau(bild: String, dauer: Long, modifier: Modifier, live: Boolean =
         } else {
             Text("🎬", fontSize = 22.sp, modifier = Modifier.align(Alignment.Center))
         }
-        val istLive = live || (url.isNotBlank() && LiveStatus.istLive(url))
-        val bald = if (!istLive && url.isNotBlank()) LiveStatus.baldText(url) else null
+        // Beendetes Live: grünes „✓ Beendet“ (mit Länge) statt ● LIVE
+        val beendet = url.isNotBlank() && !LiveStatus.istLive(url) && LiveStatus.beendetAm(url) != null
+        val istLive = !beendet && (live || (url.isNotBlank() && LiveStatus.istLive(url)))
+        val bald = if (!istLive && !beendet && url.isNotBlank()) LiveStatus.baldText(url) else null
         val t = when {
             istLive -> "● LIVE"
+            beendet -> "✓ Beendet" + dauerText(dauer).let { if (it.isNotEmpty()) " · $it" else "" }
             bald != null -> bald
             else -> dauerText(dauer)
         }
@@ -38584,6 +38732,7 @@ fun VideoVorschau(bild: String, dauer: Long, modifier: Modifier, live: Boolean =
                     .background(
                         when {
                             istLive -> Color(0xFFD32F2F)
+                            beendet -> Color(0xFF2E7D32)
                             bald != null -> Color(0xFFFFC107)
                             else -> Color.Black.copy(alpha = 0.75f)
                         }
@@ -39176,6 +39325,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import androidx.compose.animation.core.animateDpAsState
 
 /** Treffer aus dem Modul → Video-Zeile */
 fun VideoModul.Treffer.alsTreffer() = VideoTreffer(url, titel, kanal, bild, dauer, datum, live, "yt")
@@ -39382,9 +39532,10 @@ private fun OverlayInhalt() {
     val ctx = LocalContext.current
     val activity = ctx as? Activity
     val quer = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val voll = quer || Hochkant.vollbild
     BackHandler {
         when {
-            quer -> vollbildUmschalten(activity, false)
+            voll -> vollbildUmschalten(activity, false)
             VideoOverlay.schnitt -> Schnitt.schliessen()
             else -> VideoOverlay.minimieren()
         }
@@ -39395,14 +39546,15 @@ private fun OverlayInhalt() {
         Video.sichtbar = true
         onDispose {
             Video.sichtbar = false
+            Hochkant.vollbild = false
             activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
     // Gedreht: ganzer Bildschirm ohne Statusleiste
-    DisposableEffect(quer) {
+    DisposableEffect(voll) {
         val fenster = activity?.window
         val steuerung = fenster?.let { WindowCompat.getInsetsController(it, it.decorView) }
-        if (quer && steuerung != null) {
+        if (voll && steuerung != null) {
             steuerung.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             steuerung.hide(WindowInsetsCompat.Type.systemBars())
         }
@@ -39410,7 +39562,7 @@ private fun OverlayInhalt() {
     }
     // Einmal fragen: was passiert beim Verlassen der App?
     var frage by remember { mutableStateOf(Einst.videoVerlassen.isBlank()) }
-    if (frage && !quer) {
+    if (frage && !voll) {
         AlertDialog(
             onDismissRequest = { frage = false; Einst.videoVerlassen = "pip" },
             title = { Text("Wenn du AI Snip verlässt …") },
@@ -39428,7 +39580,7 @@ private fun OverlayInhalt() {
     val fehlerText = VideoOverlay.fehler ?: Sprecher.videoFehler?.takeIf { Sprecher.videoSeite == VideoOverlay.seite }
 
     @Composable
-    fun Bild(modifier: Modifier, vollbild: Boolean) {
+    fun Bild(modifier: Modifier, vollbild: Boolean, onWisch: ((Int) -> Unit)? = null) {
         Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
             when {
                 VideoOverlay.laedt -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -39458,7 +39610,8 @@ private fun OverlayInhalt() {
                         VideoOverlay.minimieren()
                         Navi.oeffne("videoeinst")
                     },
-                    onBack = if (vollbild) ({ vollbildUmschalten(activity, false) }) else null
+                    onBack = if (vollbild) ({ vollbildUmschalten(activity, false) }) else null,
+                    onWisch = onWisch
                 )
                 else -> VideoStartbild(Video.bild, videoFortschritt(ctx, VideoOverlay.seite), Modifier.fillMaxSize()) {
                     VideoOverlay.starten(ctx, VideoOverlay.seite, Video.titel, Video.bild)
@@ -39475,6 +39628,33 @@ private fun OverlayInhalt() {
         Bild(Modifier.fillMaxSize(), vollbild = true)
         return
     }
+    // Hochkant-Vollbild: hoch wischen = nächstes Video, runter = voriges (beim ersten: raus)
+    if (Hochkant.vollbild) {
+        Bild(Modifier.fillMaxSize(), vollbild = true) { r ->
+            val l = VideoOverlay.liste
+            val i = l.indexOfFirst { it.url == VideoOverlay.seite }
+            when {
+                r > 0 && i + 1 < l.size -> VideoOverlay.oeffnen(ctx, l[i + 1])
+                r > 0 && i < 0 && l.isNotEmpty() -> VideoOverlay.oeffnen(ctx, l[0])
+                r < 0 && i > 0 -> VideoOverlay.oeffnen(ctx, l[i - 1])
+                r < 0 -> vollbildUmschalten(activity, false)
+                else -> Toast.makeText(ctx, "Ende der Liste", Toast.LENGTH_SHORT).show()
+            }
+        }
+        return
+    }
+    // Höhe passend zum Video: hochkant ⅔ des Bildschirms, quadratisch mittel, 16:9 normal
+    val bildschirmH = LocalConfiguration.current.screenHeightDp.dp
+    val breite = LocalConfiguration.current.screenWidthDp.dp
+    val hoch = Hochkant.ist() && !Hochkant.klein
+    val zielH = when {
+        hoch -> bildschirmH * 0.66f
+        Hochkant.quadrat() -> breite * 0.75f
+        // Eingebaute schwarze Ränder: Höhe nach dem echten Bildinhalt – mehr Platz für die Liste
+        else -> breite / (Zoom.inhaltVerhaeltnis() ?: (16f / 9f))
+    }
+    val bildH by animateDpAsState(zielH, tween(380), label = "bildH")
+    LaunchedEffect(VideoOverlay.seite) { Hochkant.klein = false }
 
     var zug by remember { mutableFloatStateOf(0f) }
     Column(
@@ -39488,7 +39668,7 @@ private fun OverlayInhalt() {
         Bild(
             Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 9f)
+                .height(bildH)
                 .graphicsLayer { translationY = zug.coerceAtLeast(0f) * 0.5f }
                 .pointerInput(Unit) {
                     detectVerticalDragGestures(
@@ -39503,7 +39683,15 @@ private fun OverlayInhalt() {
                         zug += d
                     }
                 },
-            vollbild = false
+            vollbild = false,
+            // Hochkant: hoch wischen = kleiner (16:9-Höhe), runter = wieder groß bzw. Mini-Player
+            onWisch = if (Hochkant.ist()) ({ r ->
+                when {
+                    r > 0 -> Hochkant.klein = true
+                    Hochkant.klein -> Hochkant.klein = false
+                    else -> VideoOverlay.minimieren()
+                }
+            }) else null
         )
         Column(
             Modifier
@@ -40425,6 +40613,7 @@ object LiveStatus {
         if (!istLive(url) || seit[id(url)] == null) seit[id(url)] = System.currentTimeMillis()
         live[id(url)] = System.currentTimeMillis()
         ab.remove(id(url))
+        ende.remove(id(url))
         schreiben()
     }
 
@@ -40435,11 +40624,16 @@ object LiveStatus {
         schreiben()
     }
 
-    /** Normales Video (Stream vorbei / Premiere gelaufen) */
-    fun fertig(url: String) {
+    /** Normales Video (Stream vorbei / Premiere gelaufen) – [dauerSek] macht die Endzeit genauer (Start + Länge) */
+    fun fertig(url: String, dauerSek: Long = 0L) {
         laden()
-        val warLive = live.remove(id(url)) != null
-        if (warLive) ende[id(url)] = System.currentTimeMillis()
+        val k = id(url)
+        val warLive = live.remove(k) != null
+        if (warLive) {
+            val jetzt = System.currentTimeMillis()
+            val s = seit[k]
+            ende[k] = if (s != null && dauerSek > 0) minOf(jetzt, s + dauerSek * 1000L) else jetzt
+        }
         if (ab.remove(id(url)) != null || warLive) schreiben()
     }
 
@@ -40466,7 +40660,7 @@ object LiveStatus {
         val jetzt = System.currentTimeMillis()
         val s = start(url)
         return when {
-            istLive(url) -> jetzt - zuletzt > 30 * 60_000L
+            istLive(url) -> jetzt - zuletzt > 10 * 60_000L
             s != null && s > jetzt -> false
             s != null -> jetzt - zuletzt > 15 * 60_000L
             else -> jetzt - zuletzt > 12 * 3_600_000L
@@ -40649,7 +40843,11 @@ object VideoFeed {
             try {
                 val k = VideoModul.kanal(ctx, kanalUrl(id))
                 VideoDauer.mehrere(ctx, k.treffer.associate { it.url to it.dauer })
-                k.treffer.filter { it.live }.forEach { LiveStatus.setzeLive(it.url) }
+                k.treffer.forEach {
+                    if (it.live) LiveStatus.setzeLive(it.url)
+                    // Bei YouTube wieder ein normales Video → Live ist vorbei
+                    else if (it.dauer > 0 && LiveStatus.istLive(it.url)) LiveStatus.fertig(it.url, it.dauer)
+                }
                 if (k.bild.isNotBlank() && Abos.liste.firstOrNull { it.id == id }?.bild.isNullOrBlank()) {
                     Abos.aendern(id) { it.copy(bild = k.bild) }
                 }
@@ -40661,7 +40859,7 @@ object VideoFeed {
         // Was im Kanal nicht dabei war (z. B. beendete Livestreams – die stehen bei YouTube unter „Live“):
         // einzeln nachfragen, die neuesten zuerst, höchstens 8 pro Durchgang und je Video höchstens alle 12 Stunden
         // Dabei erfährt AI Snip auch: 🔴 gerade live oder 🟡 angekündigt (Premiere / Livestream folgt)
-        val einzeln = videos.filter { VideoDauer.von(it.t.url) <= 0 }
+        val einzeln = videos.filter { VideoDauer.von(it.t.url) <= 0 || LiveStatus.istLive(it.t.url) }
             .filter { LiveStatus.nachfragen(it.t.url, sp(ctx).getLong("v_" + Fortschritt.schluessel(it.t.url), 0L)) }
             .sortedByDescending { it.t.datum }.take(8)
         for (v in einzeln) {
@@ -40672,8 +40870,8 @@ object VideoFeed {
                 if (j.optBoolean("live")) {
                     LiveStatus.setzeLive(v.t.url)
                 } else {
-                    LiveStatus.fertig(v.t.url)
                     val d = j.optLong("dauer")
+                    LiveStatus.fertig(v.t.url, d)
                     if (d > 0) VideoDauer.merken(ctx, v.t.url, d)
                 }
             } catch (e: Exception) {
@@ -42442,6 +42640,16 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.alpha
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
 
 /** Bild-in-Bild aus dem Player heraus starten. */
 fun pipStarten(activity: Activity?) {
@@ -42474,7 +42682,8 @@ fun VideoSpieler(
     onVollbild: () -> Unit,
     onKlein: () -> Unit,
     onEinst: () -> Unit,
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    onWisch: ((Int) -> Unit)? = null
 ) {
     val ctx = LocalContext.current
     val activity = ctx as? Activity
@@ -42528,13 +42737,33 @@ fun VideoSpieler(
         }
     }
 
-    Box(modifier.background(Color.Black)) {
-        VideoFlaeche(Modifier.fillMaxSize())
+    // 🔍 Zoom: Ränder automatisch weg, zwei Finger = zoomen/verschieben
+    LaunchedEffect(Sprecher.videoSeite) { Zoom.neu(Sprecher.videoSeite) }
+    var groesse by remember { mutableStateOf(IntSize.Zero) }
+    val bw = groesse.width.toFloat().coerceAtLeast(1f)
+    val bh = groesse.height.toFloat().coerceAtLeast(1f)
+    val (zs, zx, zy) = Zoom.aktuell(bw, bh)
+    val weich = if (Zoom.manuell) snap<Float>() else tween<Float>(450)
+    val zsA by animateFloatAsState(zs, weich, label = "zs")
+    val zxA by animateFloatAsState(zx, weich, label = "zx")
+    val zyA by animateFloatAsState(zy, weich, label = "zy")
+
+    Box(modifier.background(Color.Black).clipToBounds().onSizeChanged { groesse = it }) {
+        VideoFlaeche(
+            Modifier.fillMaxSize().graphicsLayer {
+                scaleX = zsA
+                scaleY = zsA
+                translationX = zxA
+                translationY = zyA
+            }
+        )
+        ZoomKarte(bw, bh, Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 52.dp))
 
         // ---- Gesten ----
         Box(
             Modifier
                 .fillMaxSize()
+                .zweiFingerZoom { zeige(it, 0) }
                 .pointerInput(Einst.videoDoppeltipp, Einst.videoHalten) {
                     detectTapGestures(
                         onTap = { o ->
@@ -42567,8 +42796,8 @@ fun VideoSpieler(
                         }
                     )
                 }
-                .pointerInput(Einst.videoWischen, Einst.videoRunter) {
-                    var art = 0 // -1 Helligkeit, 1 Lautstärke, 2 Mini-Player
+                .pointerInput(Einst.videoWischen, Einst.videoRunter, onWisch != null) {
+                    var art = 0 // -1 Helligkeit, 1 Lautstärke, 2 Mini-Player, 3 Hochkant-Wischen
                     var summe = 0f
                     detectVerticalDragGestures(
                         onDragStart = { o ->
@@ -42576,12 +42805,15 @@ fun VideoSpieler(
                             art = when {
                                 o.x < size.width / 3f && Einst.videoWischen -> -1
                                 o.x > size.width * 2f / 3f && Einst.videoWischen -> 1
+                                onWisch != null -> 3
                                 Einst.videoRunter -> 2
                                 else -> 0
                             }
                         },
                         onDragEnd = {
                             if (art == 2 && summe > size.height * 0.25f) onKlein()
+                            if (art == 3 && summe < -size.height * 0.12f) onWisch?.invoke(1)
+                            if (art == 3 && summe > size.height * 0.12f) onWisch?.invoke(-1)
                             art = 0
                         },
                         onVerticalDrag = { change, d ->
@@ -42610,7 +42842,7 @@ fun VideoSpieler(
                                     }
                                     change.consume()
                                 }
-                                2 -> change.consume()
+                                2, 3 -> change.consume()
                             }
                         }
                     )
@@ -42676,9 +42908,9 @@ fun VideoSpieler(
                     TextButton(onClick = { pipStarten(activity) }) { Text("▣", color = Color.White, fontSize = 20.sp) }
                     IconButton(onClick = onEinst) { Icon(Icons.Default.Settings, contentDescription = "Player-Einstellungen", tint = Color.White) }
                 }
-                // Mitte: ⏪ ▶ ⏩
+                // Mitte: ⏪ ▶ ⏩ – leicht durchsichtig
                 Row(
-                    Modifier.align(Alignment.Center),
+                    Modifier.align(Alignment.Center).alpha(0.8f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(28.dp)
                 ) {
@@ -42688,7 +42920,7 @@ fun VideoSpieler(
                         }
                     }
                     TextButton(onClick = { Sprecher.zurueck(ctx); beruehrt = System.currentTimeMillis() }) {
-                        Text("⏪", color = Color.White, fontSize = 26.sp)
+                        SprungSymbol(vor = false)
                     }
                     Box(
                         Modifier
@@ -42702,7 +42934,7 @@ fun VideoSpieler(
                         contentAlignment = Alignment.Center
                     ) { WiedergabeSymbol(Sprecher.spricht, MaterialTheme.colorScheme.onPrimary) }
                     TextButton(onClick = { Sprecher.vor(ctx); beruehrt = System.currentTimeMillis() }) {
-                        Text("⏩", color = Color.White, fontSize = 26.sp)
+                        SprungSymbol(vor = true)
                     }
                     if (VideoListe.aktiv()) {
                         TextButton(onClick = { VideoListe.naechster(ctx); beruehrt = System.currentTimeMillis() }) {
@@ -42712,7 +42944,7 @@ fun VideoSpieler(
                 }
                 // unten: Zeit, Tempo, Vollbild – darunter ganz am Rand die schmale Zeitleiste
                 Column(Modifier.fillMaxWidth().align(Alignment.BottomCenter)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 18.dp, end = 8.dp)) {
                         Text(
                             Sprecher.zeit(ziehMs?.toLong() ?: Sprecher.posMs) + " / " + Sprecher.zeit(Sprecher.dauerMs),
                             color = Color.White, style = MaterialTheme.typography.titleMedium,
@@ -42722,10 +42954,16 @@ fun VideoSpieler(
                         TextButton(onClick = { Sprecher.tempoSetzen(ctx, Sprecher.naechstesTempo()); beruehrt = System.currentTimeMillis() }) {
                             Text(tempoText(Einst.tempo), color = Color.White, fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
                         }
+                        // ⤢ Ränder: Auto · Füllen · Ganz (nur wenn das Video schwarze Ränder hat)
+                        if (Zoom.inhalt != null) TextButton(onClick = {
+                            Zoom.naechsterModus()
+                            zeige(Zoom.modusText(), 0)
+                            beruehrt = System.currentTimeMillis()
+                        }) { Text(Zoom.modusText(), color = Color.White, fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) }
                         TextButton(onClick = onVollbild) { Text(if (vollbild) "⛶ ✕" else "⛶", color = Color.White, fontSize = 28.sp) }
                     }
                     // Dünne Linie, aber große Greif-Fläche · Ziehen = Vorschaubild · nach oben wegziehen = Feinsuche
-                    Zeitleiste(Modifier.padding(horizontal = 4.dp), vollbild) { m, _ ->
+                    Zeitleiste(Modifier.padding(horizontal = 16.dp), vollbild) { m, _ ->
                         beruehrt = System.currentTimeMillis()
                         if (m != null) ziehMs = m.toFloat()
                         else {
@@ -42833,8 +43071,48 @@ fun MiniPlayer(modifier: Modifier, oeffnen: () -> Unit) {
     }
 }
 
-/** Querformat erzwingen (⛶) bzw. zurück ins Hochformat. */
+/** ±10 s: Kreispfeil mit „10“ – ohne Emoji-Hintergrund */
+@Composable
+private fun SprungSymbol(vor: Boolean) {
+    Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val st = 2.6.dp.toPx()
+            val r = size.minDimension / 2f - st * 1.6f
+            val m = center
+            drawArc(
+                Color.White, startAngle = if (vor) -30f else 210f, sweepAngle = if (vor) 300f else -300f, useCenter = false,
+                topLeft = Offset(m.x - r, m.y - r), size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(st, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            )
+            val s = if (vor) 1f else -1f
+            val spitze = androidx.compose.ui.graphics.Path().apply {
+                moveTo(m.x + s * r * 0.42f, m.y - r)
+                lineTo(m.x - s * r * 0.08f, m.y - r - r * 0.34f)
+                lineTo(m.x - s * r * 0.08f, m.y - r + r * 0.34f)
+                close()
+            }
+            drawPath(spitze, Color.White)
+        }
+        Text("10", color = Color.White, fontSize = 12.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+    }
+}
+
+/** Hochkant-Videos (9:16): Vollbild bleibt im Hochformat, großes Bild lässt sich verkleinern. */
+object Hochkant {
+    var vollbild by mutableStateOf(false)
+    var klein by mutableStateOf(false)
+    fun ist() = Sprecher.videoHoehe > Sprecher.videoBreite * 1.1f
+    fun quadrat() = !ist() && Sprecher.videoBreite < Sprecher.videoHoehe * 1.2f
+}
+
+/** Querformat erzwingen (⛶) bzw. zurück ins Hochformat – Hochkant-Videos bleiben hochkant. */
 fun vollbildUmschalten(activity: Activity?, an: Boolean) {
+    if (an && Hochkant.ist()) {
+        Hochkant.vollbild = true
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        return
+    }
+    Hochkant.vollbild = false
     activity?.requestedOrientation =
         if (an) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
 }
@@ -43467,6 +43745,327 @@ fun Zeitleiste(modifier: Modifier, vollbild: Boolean, ziehen: (Long?, Boolean) -
 fun SprungVorschau(ms: Long?, modifier: Modifier) {
     if (ms == null || !VorschauBilder.hat()) return
     Box(modifier) { VorschauBlase(ms, false, 120.dp) }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/VideoZoom.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/VideoZoom.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.graphics.Bitmap
+import android.view.TextureView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
+import kotlin.math.abs
+
+/**
+ * 🔍 Zoom im Video:
+ * – erkennt eingebaute schwarze Ränder (3 Standbilder) und blendet sie aus („Auto“)
+ * – zwei Finger: stufenlos zoomen (bis 4×) und Ausschnitt verschieben, rastet bei „Füllt“ und 1× ein
+ * – zwei Finger doppelt tippen = 1×
+ */
+object Zoom {
+    /** Inhalt im Videobild ohne schwarze Ränder: l, o, r, u (0..1) – null = keine Ränder */
+    var inhalt by mutableStateOf<FloatArray?>(null)
+        private set
+    /** Von Hand gezoomt (gilt nur für dieses Video) */
+    var manuell by mutableStateOf(false)
+    var skala by mutableFloatStateOf(1f)
+    var versatzX by mutableFloatStateOf(0f)
+    var versatzY by mutableFloatStateOf(0f)
+    /** Letzte Zoom-Bewegung (für das Mini-Bild) */
+    var bewegt by mutableLongStateOf(0L)
+
+    private var fuer = ""
+    private var job: Job? = null
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    internal var textur: WeakReference<TextureView>? = null
+
+    fun neu(url: String) {
+        if (url == fuer) return
+        fuer = url
+        job?.cancel()
+        inhalt = null
+        manuell = false
+        skala = 1f
+        versatzX = 0f
+        versatzY = 0f
+        if (url.isBlank()) return
+        // Nach 3, 20 und 60 Sekunden Abspielzeit je ein Standbild prüfen
+        job = bereich.launch {
+            val punkte = listOf(3_000L, 20_000L, 60_000L)
+            var gespielt = 0L
+            var i = 0
+            var vereint: FloatArray? = null
+            while (i < punkte.size && fuer == url) {
+                delay(500)
+                if (Sprecher.spricht && !Sprecher.laedt && !Sprecher.nurTon) gespielt += 500
+                if (gespielt < punkte[i]) continue
+                i++
+                val r = try {
+                    probe()
+                } catch (e: Exception) {
+                    DevLog.log("E770", "Zoom: Standbild nicht lesbar", e)
+                    null
+                } ?: continue
+                // Fast alles dunkel (dunkle Szene) → nicht werten
+                if ((r[2] - r[0]) * (r[3] - r[1]) < 0.25f) continue
+                val v = vereint
+                vereint = if (v == null) r else floatArrayOf(minOf(v[0], r[0]), minOf(v[1], r[1]), maxOf(v[2], r[2]), maxOf(v[3], r[3]))
+                val u = vereint ?: continue
+                val rand = maxOf(u[0], u[1], 1f - u[2], 1f - u[3])
+                inhalt = if (rand > 0.03f) u else null
+            }
+        }
+    }
+
+    /** Kleines Standbild der Fläche lesen und die hellen Zeilen/Spalten suchen */
+    private fun probe(): FloatArray? {
+        val t = textur?.get() ?: return null
+        if (!t.isAvailable || t.width <= 0 || t.height <= 0) return null
+        val w = 160
+        val h = (160f * t.height / t.width).toInt().coerceIn(40, 400)
+        val b: Bitmap = t.getBitmap(w, h) ?: return null
+        val px = IntArray(w * h)
+        b.getPixels(px, 0, w, 0, 0, w, h)
+        b.recycle()
+        fun hell(c: Int): Boolean {
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val bl = c and 0xFF
+            return (r * 3 + g * 6 + bl) / 10 > 32
+        }
+        fun zeile(y: Int): Boolean {
+            var n = 0
+            for (x in 0 until w) if (hell(px[y * w + x])) n++
+            return n > w * 0.03f
+        }
+        fun spalte(x: Int): Boolean {
+            var n = 0
+            for (y in 0 until h) if (hell(px[y * w + x])) n++
+            return n > h * 0.03f
+        }
+        var o = 0
+        while (o < h && !zeile(o)) o++
+        if (o >= h) return null
+        var u = h - 1
+        while (u > o && !zeile(u)) u--
+        var l = 0
+        while (l < w && !spalte(l)) l++
+        var r = w - 1
+        while (r > l && !spalte(r)) r--
+        return floatArrayOf(l / w.toFloat(), o / h.toFloat(), (r + 1) / w.toFloat(), (u + 1) / h.toFloat())
+    }
+
+    /** Größe des eingepassten Videos in der Fläche W×H */
+    fun videoGroesse(bw: Float, bh: Float): Pair<Float, Float> {
+        val verh = (Sprecher.videoBreite.toFloat() / Sprecher.videoHoehe.coerceAtLeast(1)).coerceIn(0.3f, 4f)
+        return if (bw / bh > verh) bh * verh to bh else bw to bw / verh
+    }
+
+    /** Inhalts-Rechteck relativ zur Mitte (in Pixeln, ungezoomt) */
+    private fun inhaltRechteck(bw: Float, bh: Float): FloatArray {
+        val (vw, vh) = videoGroesse(bw, bh)
+        val i = inhalt ?: floatArrayOf(0f, 0f, 1f, 1f)
+        return floatArrayOf((i[0] - 0.5f) * vw, (i[1] - 0.5f) * vh, (i[2] - 0.5f) * vw, (i[3] - 0.5f) * vh)
+    }
+
+    /** Automatischer Zoom: Auto = Ränder weg · Füllen = Bildschirm ganz füllen · Ganz = nie */
+    fun auto(bw: Float, bh: Float): Triple<Float, Float, Float> {
+        val modus = Einst.videoFuellen
+        if (modus == "ganz" || (modus == "auto" && inhalt == null)) return Triple(1f, 0f, 0f)
+        val r = inhaltRechteck(bw, bh)
+        val cw = (r[2] - r[0]).coerceAtLeast(1f)
+        val ch = (r[3] - r[1]).coerceAtLeast(1f)
+        val s = (if (modus == "fuellen") maxOf(bw / cw, bh / ch) else minOf(bw / cw, bh / ch)).coerceIn(1f, 4f)
+        return begrenzen(bw, bh, s, -s * (r[0] + r[2]) / 2f, -s * (r[1] + r[3]) / 2f)
+    }
+
+    /** Verschiebung so begrenzen, dass kein Schwarz hereinrutscht */
+    fun begrenzen(bw: Float, bh: Float, s: Float, tx: Float, ty: Float): Triple<Float, Float, Float> {
+        val r = inhaltRechteck(bw, bh)
+        fun eine(a: Float, b: Float, t: Float, platz: Float): Float =
+            if (s * (b - a) >= platz) t.coerceIn(platz / 2f - s * b, -platz / 2f - s * a) else -s * (a + b) / 2f
+        return Triple(s, eine(r[0], r[2], tx, bw), eine(r[1], r[3], ty, bh))
+    }
+
+    /** Wirksamer Zoom (Skala, X, Y) */
+    fun aktuell(bw: Float, bh: Float): Triple<Float, Float, Float> =
+        if (manuell) Triple(skala, versatzX, versatzY) else auto(bw, bh)
+
+    /** Seitenverhältnis des sichtbaren Inhalts (für die Player-Höhe im Hochformat) – null = normal */
+    fun inhaltVerhaeltnis(): Float? {
+        val i = inhalt ?: return null
+        if (Einst.videoFuellen == "ganz") return null
+        val verh = Sprecher.videoBreite.toFloat() / Sprecher.videoHoehe.coerceAtLeast(1)
+        return (verh * (i[2] - i[0]) / (i[3] - i[1]).coerceAtLeast(0.05f)).coerceIn(1f, 3.6f)
+    }
+
+    fun modusText() = when (Einst.videoFuellen) {
+        "fuellen" -> "⤢ Füllen"
+        "ganz" -> "▣ Ganz"
+        else -> "⤢ Auto"
+    }
+
+    fun naechsterModus() {
+        Einst.videoFuellen = when (Einst.videoFuellen) {
+            "auto" -> "fuellen"
+            "fuellen" -> "ganz"
+            else -> "auto"
+        }
+        manuell = false
+    }
+}
+
+/**
+ * Zwei-Finger-Gesten fürs Video. Ein Finger bleibt bei Tippen, ±10 s und Wischen.
+ * [zeige] meldet „🔍 2,3×“, „⤢ Füllt“, „1×“.
+ */
+fun Modifier.zweiFingerZoom(zeige: (String) -> Unit): Modifier = pointerInput(Unit) {
+    var letzterTipp = 0L
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val bw = size.width.toFloat()
+        val bh = size.height.toFloat()
+        var zwei = false
+        var start = 0L
+        var weg = 0f
+        var groesse = 1f
+        do {
+            val e = awaitPointerEvent(PointerEventPass.Initial)
+            val gedrueckt = e.changes.count { it.pressed }
+            if (gedrueckt >= 2) {
+                if (!zwei) {
+                    zwei = true
+                    start = System.currentTimeMillis()
+                    // Vom aktuellen (ggf. automatischen) Zoom aus weitermachen
+                    val (s, x, y) = Zoom.aktuell(bw, bh)
+                    Zoom.skala = s
+                    Zoom.versatzX = x
+                    Zoom.versatzY = y
+                }
+                val z = e.calculateZoom()
+                val pan = e.calculatePan()
+                val c = e.calculateCentroid()
+                weg += pan.getDistance()
+                groesse *= z
+                if (abs(groesse - 1f) > 0.04f || weg > 24f) {
+                    Zoom.manuell = true
+                    val s = Zoom.skala
+                    val neu = (s * z).coerceIn(1f, 4f)
+                    // Punkt zwischen den Fingern bleibt stehen
+                    val mx = c.x - bw / 2f
+                    val my = c.y - bh / 2f
+                    val px = (mx - Zoom.versatzX) / s
+                    val py = (my - Zoom.versatzY) / s
+                    val (s2, x2, y2) = Zoom.begrenzen(bw, bh, neu, mx - neu * px + pan.x, my - neu * py + pan.y)
+                    Zoom.skala = s2
+                    Zoom.versatzX = x2
+                    Zoom.versatzY = y2
+                    Zoom.bewegt = System.currentTimeMillis()
+                    zeige("🔍 " + "%.1f".format(s2).replace('.', ',') + "×")
+                }
+                e.changes.forEach { it.consume() }
+            }
+        } while (e.changes.any { it.pressed })
+        if (!zwei) return@awaitEachGesture
+        val jetzt = System.currentTimeMillis()
+        if (abs(groesse - 1f) <= 0.04f && weg <= 24f && jetzt - start < 300) {
+            // Zwei Finger kurz getippt – zweimal = zurück auf 1×
+            if (jetzt - letzterTipp < 450) {
+                Zoom.manuell = true
+                Zoom.skala = 1f
+                Zoom.versatzX = 0f
+                Zoom.versatzY = 0f
+                zeige("1×")
+                letzterTipp = 0L
+            } else letzterTipp = jetzt
+            return@awaitEachGesture
+        }
+        // Einrasten bei „Füllt“ bzw. 1×
+        val (fs, fx, fy) = Zoom.auto(bw, bh)
+        val s = Zoom.skala
+        when {
+            Zoom.inhalt != null && fs > 1.01f && abs(s - fs) / fs < 0.08f -> {
+                Zoom.skala = fs
+                Zoom.versatzX = fx
+                Zoom.versatzY = fy
+                zeige("⤢ Füllt")
+            }
+            s < 1.08f -> {
+                Zoom.skala = 1f
+                Zoom.versatzX = 0f
+                Zoom.versatzY = 0f
+                zeige("1×")
+            }
+        }
+    }
+}
+
+/** Mini-Bild oben links: welcher Ausschnitt gerade zu sehen ist */
+@Composable
+fun ZoomKarte(bw: Float, bh: Float, modifier: Modifier = Modifier) {
+    val (s, tx, ty) = Zoom.aktuell(bw, bh)
+    var sichtbar by remember(Zoom.bewegt) { mutableStateOf(true) }
+    LaunchedEffect(Zoom.bewegt) {
+        delay(1_500)
+        sichtbar = false
+    }
+    if (!Zoom.manuell || s < 1.05f || !sichtbar) return
+    val (vw, vh) = Zoom.videoGroesse(bw, bh)
+    val verh = vw / vh
+    // Sichtbarer Bereich in Anteilen des Videobildes
+    val l = (((-bw / 2f - tx) / s) / vw + 0.5f).coerceIn(0f, 1f)
+    val r = (((bw / 2f - tx) / s) / vw + 0.5f).coerceIn(0f, 1f)
+    val o = (((-bh / 2f - ty) / s) / vh + 0.5f).coerceIn(0f, 1f)
+    val u = (((bh / 2f - ty) / s) / vh + 0.5f).coerceIn(0f, 1f)
+    val breite = 96f
+    val hoehe = breite / verh
+    Box(modifier.width(breite.dp).aspectRatio(verh).clip(RoundedCornerShape(4.dp)).background(Color.Black.copy(alpha = 0.6f))) {
+        if (Video.bild.isNotBlank()) AsyncImage(
+            model = Video.bild, contentDescription = null, contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(), alpha = 0.7f
+        )
+        Box(
+            Modifier.offset((l * breite).dp, (o * hoehe).dp).size(((r - l) * breite).dp, ((u - o) * hoehe).dp)
+                .border(1.5.dp, Color.White, RoundedCornerShape(2.dp))
+        )
+    }
 }
 AISNIP_EOF
 
