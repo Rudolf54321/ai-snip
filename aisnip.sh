@@ -36042,7 +36042,7 @@ fun VideoKachel(t0: VideoTreffer, kanalId: String? = null, ausblenden: (() -> Un
             KachelSymbol("▶", false) { VideoListe.dazu(ctx, t.eintrag(), alsNaechstes = true) }
             KachelSymbol("🕒", spaeter) { Playlists.umschalten(ctx, Playlists.SPAETER, t.eintrag()) }
             Box {
-                KachelSymbol("⋮", false) { menue = true }
+                KachelSymbol("⋮", false, punkte = true) { menue = true }
                 DropdownMenu(expanded = menue, onDismissRequest = { menue = false }) {
                     DropdownMenuItem(text = { Text("➕ In Playlist …") }, onClick = { menue = false; wahl = true })
                     DropdownMenuItem(
@@ -36111,13 +36111,24 @@ fun VideoKachel(t0: VideoTreffer, kanalId: String? = null, ausblenden: (() -> Un
 
 /** Kleines Symbol – „drin“ zeigt ein farbiger Punkt darunter statt einer wuchtigen Fläche */
 @Composable
-private fun KachelSymbol(text: String, an: Boolean, tun: () -> Unit) {
+private fun KachelSymbol(text: String, an: Boolean, punkte: Boolean = false, tun: () -> Unit) {
+    val farbe = if (an) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
     Box(
-        Modifier.size(32.dp).clip(RoundedCornerShape(50)).clickable { tun() },
+        Modifier.size(42.dp).clip(RoundedCornerShape(50)).clickable { tun() },
         contentAlignment = Alignment.Center
     ) {
-        Text(text, fontSize = 14.sp, color = if (an) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
-        if (an) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp).size(5.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary))
+        if (punkte) {
+            // ⋮ kräftig gezeichnet: drei dicke Punkte
+            androidx.compose.foundation.Canvas(Modifier.size(width = 8.dp, height = 22.dp)) {
+                val r = 2.7.dp.toPx()
+                listOf(r, size.height / 2f, size.height - r).forEach { y ->
+                    drawCircle(farbe, radius = r, center = androidx.compose.ui.geometry.Offset(size.width / 2f, y))
+                }
+            }
+        } else {
+            Text(text, fontSize = 20.sp, color = farbe)
+        }
+        if (an) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 1.dp).size(6.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary))
     }
 }
 
@@ -39569,9 +39580,15 @@ object VideoFeed {
     private suspend fun dauernNachladen(ctx: Context) {
         if (!VideoModul.da(ctx)) return
         val jetzt = System.currentTimeMillis()
-        val kanaele = videos.filter { VideoDauer.von(it.t.url) <= 0 }.map { it.kanalId }.distinct()
-            // höchstens alle 12 Stunden je Kanal
-            .filter { jetzt - sp(ctx).getLong("k_$it", 0L) > 12 * 3_600_000L }
+        // Kanäle mit Videos ohne Länge – die mit dem neuesten solchen Video zuerst (die stehen im Feed oben)
+        val ohne = videos.filter { VideoDauer.von(it.t.url) <= 0 && !it.t.live }
+        val kanaele = ohne.groupBy { it.kanalId }.mapValues { e -> e.value.maxOf { it.t.datum } }
+            .filter { (id, neuestes) ->
+                val zuletzt = sp(ctx).getLong("k_$id", 0L)
+                // Neues Video seit dem letzten Nachladen → sofort; sonst (z. B. Premiere, Live) höchstens alle 12 Stunden
+                neuestes > zuletzt - 60_000L || jetzt - zuletzt > 12 * 3_600_000L
+            }
+            .entries.sortedByDescending { it.value }.map { it.key }
         // Nacheinander und gebremst – sonst sperrt YouTube
         for (id in kanaele) {
             if (!YtBremse.warten()) break
