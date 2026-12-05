@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.32 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.33 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,15 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.33 – WhatsApp-Bilder einfach einstellen
+
+- 🤖 **Automatisch einstellen:** Der Sende-Helfer öffnet WhatsApp und tippt selbst zu „Speicher und Daten“ – Fotos ✓ und Audio ✓ (im WLAN auch Videos). Du schaust nur zu, danach geht es zurück zu AI Snip mit „✅ Eingestellt“. Kommt er nicht weiter, hält er an und sagt, was du tippen musst.
+- 🔍 **Prüfen:** Der Helfer liest in WhatsApp nach, was eingestellt ist – ✅ oder ⚠, kein Raten mehr.
+- 🧭 **Ohne Helfer:** Der Lotse führt erst zum Einschalten. Oder „Selbst einstellen“: die 4 Schritte groß in AI Snip, „WhatsApp öffnen“ und „✅ Hab's eingestellt“ – der Hinweis verschwindet sofort.
+- 🐞 Hinweis blieb stehen, obwohl eingestellt: Alte, nie geladene Fotos zählen nicht mehr.
+- 🐞 Antwort mit Zitat (nach rechts ziehen) bzw. über den Sende-Helfer gesendet: Deine Nachricht steht jetzt auch in AI Snip.
+- 🐞 Zurück aus WhatsApp: Der Chat steht wieder unten bei der letzten Nachricht statt am Anfang, die Emoji-Auswahl geht von selbst zu.
+
 ## Neu in AI Snip 3.32 – Ausschnitte schneiden
 
 - ✂ **Ausschnitt schneiden und teilen:** Im Video über 📤 Teilen → ✂. Auf einem Filmstreifen aus Vorschaubildern ziehst du den Rahmen zusammen – Start, Ende, ganzen Bereich verschieben, Lupe für lange Videos. „Start/Ende = jetzt“, ±1 s und ▶ Vorschau in Schleife. Ausgabe als **Video** (480p/720p, mit oder ohne Ton – wird auf dem Handy geschnitten und liegt unter Filme/AI Snip), als **Link ab Start** oder als **Karte**.
@@ -479,7 +488,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.32
+3.33
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -3532,7 +3541,7 @@ object Antworten {
         val helfer = stufe != "aus" && text.isNotBlank() && SendeHelfer.aktiv(ctx)
         val senden = stufe == "senden"
         fun auftrag(schonImFeld: Boolean) {
-            if (helfer) SendeHelfer.auftrag = SendeAuftrag(pkg, text, senden, System.currentTimeMillis() + 15_000, schonImFeld)
+            if (helfer) SendeHelfer.auftrag = SendeAuftrag(pkg, text, senden, System.currentTimeMillis() + 15_000, schonImFeld, key)
         }
         fun hinweis(normal: String) = when {
             helfer && senden -> "Wird automatisch gesendet …"
@@ -3607,6 +3616,13 @@ object Antworten {
 
 
 /** Selbst gesendete Nachrichten: zählen nicht als „neu“, und der offene Chat scrollt weich zu ihnen. */
+/** Zähler: AI Snip kam wieder nach vorne (z. B. zurück aus WhatsApp) – Ansichten können darauf reagieren */
+object Vordergrund {
+    var zurueck by androidx.compose.runtime.mutableIntStateOf(0)
+    /** AI Snip ist gerade zu sehen (nicht im Hintergrund) */
+    var sichtbar = true
+}
+
 object Eigene {
     private val gesendet = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
     /** Chat-Schlüssel („App · Chat“), der nach dem Senden nach unten scrollen soll */
@@ -3617,6 +3633,24 @@ object Eigene {
         gesendet[key] = text.trim() to System.currentTimeMillis()
         scrollZu = key
         scrollSeit = System.currentTimeMillis()
+    }
+
+    /**
+     * Im Messenger selbst gesendet (Sende-Helfer, Zitat): WhatsApp schickt dafür keine Benachrichtigung zurück –
+     * darum trägt AI Snip die eigene Nachricht selbst in den Chat ein.
+     */
+    fun speichern(ctx: Context, key: String, pkg: String, text: String) {
+        val t = text.trim()
+        if (t.isBlank() || !key.contains(" · ")) return
+        try {
+            val app = key.substringBefore(" · ")
+            val chat = key.substringAfter(" · ")
+            val ts = System.currentTimeMillis()
+            val msg = Msg(pkg = pkg, app = app, chat = chat, sender = "Ich", text = t, ts = ts)
+            if (Db.get(ctx).insertMsg(msg, "$pkg|$chat|Ich|$t|$ts")) Live.rev++
+        } catch (e: Exception) {
+            DevLog.log("E120", "Eigene Nachricht nicht gespeichert", e)
+        }
     }
 
     /** Gerade aus AI Snip gesendet? (Der Messenger schickt sie kurz danach als Benachrichtigung zurück.) */
@@ -6010,8 +6044,9 @@ object WaOrdner {
         }
         // 📥 Erkennen: Fotos, die 10 Min. bis 24 Std. ohne Datei bleiben → Auto-Download wohl aus
         val jetzt = System.currentTimeMillis()
+        val seit = Einst.waAutoSeit.toLongOrNull() ?: 0L
         val fehlend = offen.count {
-            it.id !in zugeordnet && !it.ich && FOTO_TEXT.containsMatchIn(it.text) && !VIDEO_TEXT.containsMatchIn(it.text) &&
+            it.id !in zugeordnet && it.ts > seit && !it.ich && FOTO_TEXT.containsMatchIn(it.text) && !VIDEO_TEXT.containsMatchIn(it.text) &&
                 jetzt - it.ts in 10 * 60_000L..24 * 3_600_000L
         }
         WaAuto.melden(ctx, fehlend, frischOk)
@@ -8467,12 +8502,16 @@ object Einst {
     var videoEinsortieren by BoolP("video_einsortieren", false)
     /** 📥 „In WhatsApp öffnen“ angetippt: "Zeit|Chat" – beim Zurückkommen Bilder zuordnen */
     var waWarten by StrP("wa_warten", "")
-    /** 📥 WhatsApp-Auto-Download: "" unbekannt · "aus" (erkannt) · "ok" (läuft) */
+    /** 📥 WhatsApp-Auto-Download: "" unbekannt · "aus" (erkannt) · "ok" (läuft/geprüft) · "gesagt" (von Hand eingestellt, wird bestätigt) */
     var waAuto by StrP("wa_auto", "")
     /** "nie" = Hinweis nie zeigen */
     var waAutoWille by StrP("wa_auto_wille", "")
     var waAutoSpaeter by StrP("wa_auto_spaeter", "0")
     var waAutoLotse by BoolP("wa_auto_lotse", false)
+    /** Ab hier zählen fehlende Fotos (nach „eingestellt“/Prüfung – ältere zählen nicht mehr) */
+    var waAutoSeit by StrP("wa_auto_seit", "0")
+    /** Einmal zeigen: „Hat leider noch nicht geklappt“ */
+    var waAutoNochNicht by BoolP("wa_auto_noch_nicht", false)
     /** ⏱ Vor dem nächsten Playlist-Video „Als Nächstes … in 5 s“ zeigen */
     var videoCountdown by BoolP("video_countdown", true)
     var videoCountdownSek by IntP("video_countdown_sek", 5)
@@ -12888,10 +12927,13 @@ class MainActivity : FragmentActivity() {
         HintergrundTon.da(this)
         // Zurück aus WhatsApp: nachträglich geladene Bilder den Nachrichten zuordnen
         WaOrdner.zurueck(this)
+        Vordergrund.sichtbar = true
+        Vordergrund.zurueck++
     }
 
     override fun onStop() {
         super.onStop()
+        Vordergrund.sichtbar = false
         // Minimiert: nach 30 s bei YouTube auf „Nur Ton“
         HintergrundTon.weg(this)
     }
@@ -16321,7 +16363,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONObject
 
 /** Auftrag für den Sende-Helfer: in [pkg] Text einsetzen und ggf. senden. */
-class SendeAuftrag(val pkg: String, val text: String, val senden: Boolean, val bis: Long, val schonImFeld: Boolean = false)
+class SendeAuftrag(val pkg: String, val text: String, val senden: Boolean, val bis: Long, val schonImFeld: Boolean = false, val key: String = "")
 
 /**
  * Bedienungshilfe „AI Snip Sende-Helfer“: setzt deinen Text im Messenger ins Eingabefeld und drückt auf Wunsch Senden.
@@ -16330,6 +16372,7 @@ class SendeAuftrag(val pkg: String, val text: String, val senden: Boolean, val b
 class SendeHelfer : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (WaEinrichter.laeuft) return
         // Zitat / Reaktion / Anruf in WhatsApp (geht vor normalem Einsetzen)
         aktion?.let { x ->
             if (event?.packageName?.toString() == x.pkg) {
@@ -16362,7 +16405,10 @@ class SendeHelfer : AccessibilityService() {
                     n.isVisibleToUser && (n.isClickable || n.parent?.isClickable == true) && istSenden(n)
                 } ?: return // Senden-Knopf erscheint oft erst nach dem Einsetzen – nächstes Ereignis abwarten
                 val ziel = if (knopf.isClickable) knopf else knopf.parent
-                if (ziel?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) auftrag = null
+                if (ziel?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
+                    auftrag = null
+                    Eigene.speichern(this, a.key, a.pkg, a.text)
+                }
             } else {
                 auftrag = null
             }
@@ -16372,6 +16418,17 @@ class SendeHelfer : AccessibilityService() {
     }
 
     override fun onInterrupt() {}
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        dienst = this
+    }
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        if (dienst === this) dienst = null
+        WaEinrichter.stopp()
+        return super.onUnbind(intent)
+    }
 
     // ---------- Zitat, Reaktion, Anruf ----------
 
@@ -16588,6 +16645,7 @@ class SendeHelfer : AccessibilityService() {
             3 -> {
                 val knopf = suche(w) { n -> n.isVisibleToUser && istSenden(n) }.firstOrNull() ?: return
                 if (klicken(knopf)) {
+                    Eigene.speichern(this, a.key, a.pkg, a.antwort)
                     fertig(a, true, if (a.ohneZitat) "Gesendet – die Nachricht war in WhatsApp nicht zu finden, daher ohne Zitat" else "↩ Mit Zitat gesendet ✓")
                 }
             }
@@ -16716,6 +16774,10 @@ class SendeHelfer : AccessibilityService() {
     }
 
     companion object {
+        /** Laufender Dienst (für 📥 WhatsApp automatisch einstellen) */
+        @Volatile
+        var dienst: SendeHelfer? = null
+
         @Volatile
         var auftrag: SendeAuftrag? = null
 
@@ -16773,7 +16835,9 @@ class HelferAktion(
     val antwort: String = "",
     val emoji: String = "",
     val video: Boolean = false,
-    var bis: Long
+    var bis: Long,
+    /** Chat-Schlüssel „App · Chat“ – für die eigene Nachricht in AI Snip */
+    val key: String = ""
 ) {
     var schritt = 0
     var scrolls = 0
@@ -22778,6 +22842,12 @@ fun AntwortFeld(
     val quelle = remember { MutableInteractionSource() }
     val gedrueckt by quelle.collectIsPressedAsState()
     LaunchedEffect(gedrueckt) { if (gedrueckt) emojis = false }
+    // Zurück aus dem Messenger: Emoji-Auswahl zu
+    LaunchedEffect(Vordergrund.zurueck) { emojis = false }
+    val senden: () -> Unit = {
+        emojis = false
+        onSenden()
+    }
     BackHandler(enabled = emojis) { emojis = false }
     // Emoji-Auswahl offen: die umgebende Leiste scrollt nicht mit – sonst nimmt sie der Emoji-Liste das Wischen weg
     LaunchedEffect(emojis) { EmojiAuswahl.offen = emojis }
@@ -22826,13 +22896,13 @@ fun AntwortFeld(
             trailingIcon = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     extra?.invoke()
-                    IconButton(onClick = onSenden, enabled = sendenAktiv) {
+                    IconButton(onClick = senden, enabled = sendenAktiv) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Senden", tint = MaterialTheme.colorScheme.primary)
                     }
                 }
             },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(onSend = { if (sendenAktiv) onSenden() }),
+            keyboardActions = KeyboardActions(onSend = { if (sendenAktiv) senden() }),
             modifier = Modifier.fillMaxWidth().focusRequester(fokus).onFocusChanged { hatFokus = it.isFocused }
         )
         if (emojis) {
@@ -22932,7 +23002,7 @@ fun AntwortBereich(
                     Eigene.merken(key, t)
                     SendeHelfer.aktion = HelferAktion(
                         "zitat", pkg, zielText = z.text, zeiten = HelferAktion.zeiten(z.ts), antwort = t,
-                        bis = System.currentTimeMillis() + 25_000
+                        bis = System.currentTimeMillis() + 25_000, key = key
                     )
                     if (HelferAktion.chatOeffnen(ctx, key, pkg, if (einzel) chatName else null)) {
                         Toast.makeText(ctx, "↩ Antwort mit Zitat wird in WhatsApp gesendet …", Toast.LENGTH_SHORT).show()
@@ -25346,6 +25416,7 @@ val FEHLERCODES = listOf(
     "E755" to "Video-Modul: Download fehlgeschlagen",
     "E756" to "YouTube: Abspiel-Anleitung (DASH) unlesbar",
     "E757" to "Videos zum Thema: Suche fehlgeschlagen",
+    "E765" to "WhatsApp automatisch einstellen: Schritt nicht gefunden (andere WhatsApp-Version?)",
     "E764" to "Ausschnitt: Schneiden fehlgeschlagen",
     "E763" to "Video: Premiere bzw. Livestream hat noch nicht begonnen",
     "E762" to "Live-Chat: noch keine Nachrichten für die KI",
@@ -26235,7 +26306,7 @@ val HILFE = listOf(
         "⇅ Sortieren (Wiedergabe und Playlists): Älteste zuerst (richtige Reihenfolge zum Nachschauen), Neueste zuerst, nach Kanal oder kürzeste zuerst – 5 Sekunden lang „↶ Rückgängig“. Beim Ziehen am ☰ scrollt die Liste am Rand mit. Unter 🎬 Video-Player: „Neue Videos automatisch zeitlich einsortieren“.",
         "✂ Ausschnitt schneiden (📤 Teilen → ✂): Auf dem Filmstreifen die Griffe links und rechts ziehen (Mitte ziehen = ganzen Bereich verschieben, 🔍 = Lupe). „Start/Ende = jetzt“, ±1 s, ▶ Vorschau in Schleife. Dann als Video (480p/720p, mit oder ohne Ton), als Link ab Start oder als Karte teilen. Der Clip liegt danach unter Filme/AI Snip.",
         "💡 Kommentar beantworten: lange auf einen Kommentar drücken → „Antwort vorschlagen“ – die KI macht 3 Vorschläge, antippen = kopieren und den Kommentar in YouTube öffnen.",
-        "📥 WhatsApp-Bilder: Ist der automatische Download in WhatsApp für Fotos aus, erscheinen Bilder erst, nachdem du sie in WhatsApp geöffnet hast. AI Snip erkennt das und zeigt oben im Chats-Reiter einen Hinweis mit Lotse (Einstellungen → WhatsApp-Bilder).",
+        "📥 WhatsApp-Bilder: Ist der automatische Download in WhatsApp für Fotos aus, erscheinen Bilder erst, nachdem du sie in WhatsApp geöffnet hast. AI Snip erkennt das und zeigt oben im Chats-Reiter einen Hinweis (auch unter Einstellungen → WhatsApp-Bilder): 🤖 „Automatisch einstellen“ – der Sende-Helfer tippt in WhatsApp für dich, du schaust nur zu. 🔍 „Prüfen“ – er liest nach, was eingestellt ist. Ohne Helfer: „Selbst einstellen“ zeigt die 4 Schritte, danach „✅ Hab's eingestellt“.",
         "📤 Teilen (im Video oder ⋮ an jedem Video): Link teilen · Ab hier teilen (startet an der aktuellen Stelle) · Als Karte · Mit KI-Kurzfassung (3 Stichpunkte) · Link kopieren.",
         "🎞 Playlists: „🕒 Später ansehen“ und eigene Listen. ▶ spielt sie der Reihe nach in der 📺 Wiedergabe ab. 🕒 an jedem Video merkt es für später.",
         "▶ Video-Overlay: Videos öffnen über der aktuellen Seite – Hintergrund weichgezeichnet, Video ganz oben, darunter 📺 Playlist (aufklappbar, zu: „Als Nächstes“ mit ⏭) und die Vorschläge (5 auf einen Blick, ganz unten „⟳ Weitere Videos laden“). Nach unten wischen = Mini-Player, drehen = ganzer Bildschirm. Der Bildschirm bleibt an, solange ein Video mit Bild läuft.",
@@ -30966,22 +31037,28 @@ fun StartScreen(
         var leisteHoehe by remember { mutableStateOf(0) }
         val dichteL = androidx.compose.ui.platform.LocalDensity.current
         // Eigene Nachricht gesendet: offenen Chat weich ans Ende scrollen, damit man sie sieht
-        LaunchedEffect(nachrichten, Eigene.scrollZu) {
+        LaunchedEffect(nachrichten, Eigene.scrollZu, Vordergrund.zurueck) {
             val ziel = Eigene.scrollZu ?: return@LaunchedEffect
-            if (System.currentTimeMillis() - Eigene.scrollSeit > 60_000L) {
+            if (System.currentTimeMillis() - Eigene.scrollSeit > 180_000L) {
                 Eigene.scrollZu = null
                 return@LaunchedEffect
             }
+            // Im Hintergrund (z. B. WhatsApp vorne) nicht scrollen – beim Zurückkommen läuft es erneut
+            if (!Vordergrund.sichtbar) return@LaunchedEffect
             val ac = aktivChat ?: return@LaunchedEffect
             if (ac.first != ziel) return@LaunchedEffect
             val i = eintraege.indexOfFirst { it.key == "inhalt:$ziel" }
             if (i < 0) return@LaunchedEffect
-            kotlinx.coroutines.delay(200)
+            kotlinx.coroutines.delay(250)
             var item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == oben + i }
             if (item == null) {
                 listState.scrollToItem(oben + i)
-                kotlinx.coroutines.delay(60)
-                item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == oben + i }
+                // Nach der Rückkehr aus dem Messenger braucht die Liste ein paar Bilder, bis sie neu vermessen ist
+                for (versuch in 0 until 10) {
+                    kotlinx.coroutines.delay(80)
+                    item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == oben + i }
+                    if (item != null) break
+                }
             }
             if (item != null) {
                 val info = listState.layoutInfo
@@ -30989,7 +31066,7 @@ fun StartScreen(
                 listState.animateScrollToItem(oben + i, (item.size - sicht).coerceAtLeast(0))
             }
             // Erst fertig, wenn die eigene Nachricht wirklich im Chat steht
-            if (ac.second.maxByOrNull { it.ts }?.sender == "Ich") Eigene.scrollZu = null
+            if (item != null && ac.second.maxByOrNull { it.ts }?.sender == "Ich") Eigene.scrollZu = null
         }
         // ---- Neue Nachricht in einem offenen Chat ----
         // Unten im Chat → weich mitscrollen; weiter oben am Lesen → goldener ⤓ mit Zahl, nichts springt weg
@@ -40774,6 +40851,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 
 /**
  * 📥 Automatischer Download in WhatsApp: Ist er für Fotos aus, lädt WhatsApp Bilder erst beim Öffnen –
@@ -40784,18 +40867,41 @@ object WaAuto {
     const val SCHRITTE = "WhatsApp: ⋮ (oben rechts) → Einstellungen → Speicher und Daten → Automatischer Download → " +
         "bei „Bei Nutzung mobiler Daten“ und „Bei WLAN-Verbindung“ jeweils Fotos ✓ (Audio ✓, Videos am besten nur WLAN)"
 
-    /** Vom Zuordnen gemeldet: [fehlend] Fotos ohne Datei (10 Min.–24 Std. alt), [frischOk] = ein Foto kam sofort an */
+    private fun seitJetzt() {
+        Einst.waAutoSeit = System.currentTimeMillis().toString()
+    }
+
+    private fun toast(ctx: Context, t: String) = android.os.Handler(android.os.Looper.getMainLooper()).post {
+        Toast.makeText(ctx.applicationContext, t, Toast.LENGTH_LONG).show()
+    }
+
+    /** Vom Zuordnen gemeldet: [fehlend] Fotos ohne Datei (10 Min.–24 Std. alt, nach dem letzten Einstellen), [frischOk] = ein Foto kam sofort an */
     fun melden(ctx: Context, fehlend: Int, frischOk: Boolean) {
         if (frischOk) {
             if (Einst.waAuto != "ok") {
-                val warLotse = Einst.waAutoLotse
+                val bestaetigt = Einst.waAutoLotse || Einst.waAuto == "gesagt"
                 Einst.waAuto = "ok"
                 Einst.waAutoLotse = false
-                if (warLotse) android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    Toast.makeText(ctx.applicationContext, "✅ Läuft – WhatsApp-Bilder kommen jetzt automatisch", Toast.LENGTH_LONG).show()
-                }
+                Einst.waAutoNochNicht = false
+                seitJetzt()
+                if (bestaetigt) toast(ctx, "✅ Läuft – WhatsApp-Bilder kommen jetzt automatisch")
             }
         } else if (fehlend >= 3 && Einst.waAuto != "aus") {
+            // Nach „Hab's eingestellt“ wieder Fotos ohne Datei → einmal „noch nicht geklappt“
+            if (Einst.waAuto == "gesagt" || Einst.waAuto == "ok") Einst.waAutoNochNicht = true
+            Einst.waAuto = "aus"
+        }
+    }
+
+    /** Ergebnis vom Sende-Helfer (🤖 eingestellt / 🔍 geprüft) */
+    fun ergebnis(ctx: Context, ok: Boolean) {
+        Einst.waAutoLotse = false
+        Lotse.tippWeg(ctx)
+        if (ok) {
+            Einst.waAuto = "ok"
+            Einst.waAutoNochNicht = false
+            seitJetzt()
+        } else {
             Einst.waAuto = "aus"
         }
     }
@@ -40804,14 +40910,31 @@ object WaAuto {
     fun hinweis(): Boolean = WaOrdner.frei() && Einst.waAuto == "aus" && Einst.waAutoWille != "nie" &&
         System.currentTimeMillis() > (Einst.waAutoSpaeter.toLongOrNull() ?: 0L)
 
-    /** 🧭 Lotse: WhatsApp öffnen, Schritte als Benachrichtigung */
-    fun lotse(ctx: Context) {
+    /** 🤖 / 🔍 über den Sende-Helfer; false = Helfer ist nicht an */
+    fun helfer(ctx: Context, nurPruefen: Boolean): Boolean {
+        Einst.waAutoWille = ""
+        return WaEinrichter.starten(ctx, nurPruefen)
+    }
+
+    /** Selbst einstellen: WhatsApp öffnen (Schritte stehen in AI Snip und als Benachrichtigung) */
+    fun whatsappOeffnen(ctx: Context) {
         Einst.waAutoLotse = true
         Lotse.tipp(ctx, SCHRITTE)
         val i = ctx.packageManager.getLaunchIntentForPackage("com.whatsapp")
             ?: ctx.packageManager.getLaunchIntentForPackage("com.whatsapp.w4b")
         if (i != null) ctx.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
         else Toast.makeText(ctx, "WhatsApp nicht gefunden", Toast.LENGTH_SHORT).show()
+    }
+
+    /** ✅ Hab's eingestellt – Hinweis sofort weg, die nächsten Fotos bestätigen es */
+    fun gesagt(ctx: Context) {
+        Einst.waAuto = "gesagt"
+        Einst.waAutoLotse = false
+        Einst.waAutoNochNicht = false
+        Einst.waAutoWille = ""
+        seitJetzt()
+        Lotse.tippWeg(ctx)
+        Toast.makeText(ctx, "👍 Danke! AI Snip prüft es mit den nächsten Fotos", Toast.LENGTH_SHORT).show()
     }
 
     fun spaeter() {
@@ -40821,31 +40944,101 @@ object WaAuto {
     fun status(): String = when {
         Einst.waAutoWille == "nie" -> "🚫 Du möchtest keine automatischen Downloads"
         Einst.waAuto == "ok" -> "✅ Läuft – Bilder kommen automatisch"
+        Einst.waAuto == "gesagt" -> "🕓 Von dir eingestellt – wird mit den nächsten Fotos bestätigt"
         Einst.waAuto == "aus" -> "⚠ Scheint aus – Fotos fehlen, bis du sie in WhatsApp öffnest"
-        else -> "Noch nicht erkannt"
+        else -> "Noch nicht erkannt – mit 🔍 Prüfen sofort nachsehen"
+    }
+}
+
+/** Die vier Schritte zum Selbermachen – groß in AI Snip statt nur in der Benachrichtigung */
+@Composable
+private fun WaSchritte() {
+    val ctx = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        listOf(
+            "In WhatsApp oben rechts ⋮ → „Einstellungen“",
+            "„Speicher und Daten“",
+            "„Bei Nutzung mobiler Daten“ → Fotos ✓ Audio ✓ → OK",
+            "„Bei WLAN-Verbindung“ → Fotos ✓ Audio ✓ Videos ✓ → OK"
+        ).forEachIndexed { i, t ->
+            Text("${i + 1}. $t", style = MaterialTheme.typography.bodyMedium)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { WaAuto.whatsappOeffnen(ctx) }) { Text("WhatsApp öffnen") }
+            FilledTonalButton(onClick = { WaAuto.gesagt(ctx) }) { Text("✅ Hab's eingestellt") }
+        }
+    }
+}
+
+/**
+ * Knöpfe für Karte und Einstellungen: 🤖 Automatisch einstellen · 🔍 Prüfen.
+ * Ist der Sende-Helfer aus, führt der Lotse erst zum Einschalten; daneben „Selbst einstellen“ mit den Schritten.
+ */
+@Composable
+private fun WaAutoAktionen() {
+    val ctx = LocalContext.current
+    val an = sendeHelferLive()
+    // "" · "helfer" (Helfer einschalten) · "selbst" (Schritte zeigen)
+    var offen by remember { mutableStateOf(if (Einst.waAutoLotse) "selbst" else "") }
+    var warteAuf by remember { mutableStateOf<Boolean?>(null) } // nach dem Einschalten automatisch loslegen
+    LaunchedEffect(an) {
+        val w = warteAuf
+        if (an && w != null && offen == "helfer") {
+            kotlinx.coroutines.delay(1_200) // Dienst braucht einen Moment
+            offen = ""
+            warteAuf = null
+            if (!WaAuto.helfer(ctx, w)) Toast.makeText(ctx, "Sende-Helfer startet noch – bitte gleich nochmal tippen", Toast.LENGTH_LONG).show()
+        }
+    }
+    fun los(pruefen: Boolean) {
+        if (an && WaAuto.helfer(ctx, pruefen)) return
+        warteAuf = pruefen
+        offen = "helfer"
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = { los(false) }) { Text("🤖 Automatisch einstellen") }
+            OutlinedButton(onClick = { los(true) }) { Text("🔍 Prüfen") }
+        }
+        when (offen) {
+            "helfer" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "Dafür braucht AI Snip einmal den „Sende-Helfer“ (Bedienungshilfe). Danach tippt er in WhatsApp für dich – du schaust nur zu.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                FreigabeLotse(Lotse.HELFER)
+                TextButton(onClick = { offen = "selbst"; warteAuf = null }) { Text("Lieber selbst einstellen") }
+            }
+            "selbst" -> WaSchritte()
+            else -> TextButton(onClick = { offen = "selbst" }) { Text("Selbst einstellen – Schritte zeigen") }
+        }
     }
 }
 
 /** Hinweis-Karte oben im Chats-Reiter */
 @Composable
 fun WaAutoKarte() {
-    val ctx = LocalContext.current
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("📥 Bilder fehlen?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Text(
-                "WhatsApp lädt Fotos gerade nicht automatisch herunter – darum erscheinen sie hier erst, wenn du sie in WhatsApp öffnest. " +
-                    "Mit dem automatischen Download kommen sie sofort. (AI Snip speichert sie verkleinert und löscht sie nach ${Einst.chatBildTage} Tagen.)",
+                if (Einst.waAutoNochNicht) "📥 Hat leider noch nicht geklappt" else "📥 Bilder fehlen?",
+                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold
+            )
+            Text(
+                if (Einst.waAutoNochNicht) "Fotos kommen immer noch erst nach dem Öffnen in WhatsApp an. Lass es AI Snip am besten automatisch einstellen."
+                else "WhatsApp lädt Fotos nicht automatisch – darum erscheinen sie hier erst, wenn du sie in WhatsApp öffnest.",
                 style = MaterialTheme.typography.bodySmall
             )
+            WaAutoAktionen()
             Row(verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalButton(onClick = { WaAuto.lotse(ctx) }) { Text("🧭 Mit Lotse einrichten") }
                 TextButton(onClick = { WaAuto.spaeter() }) { Text("Später") }
+                TextButton(onClick = { Einst.waAutoWille = "nie" }) {
+                    Text("Nein, will ich nicht", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
-            TextButton(onClick = { Einst.waAutoWille = "nie" }) { Text("Nein, will ich nicht") }
         }
     }
 }
@@ -40853,22 +41046,329 @@ fun WaAutoKarte() {
 /** Zeile in Optionen und Assistent */
 @Composable
 fun WaAutoZeile() {
-    val ctx = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("📥 Automatischer Download in WhatsApp", style = MaterialTheme.typography.labelLarge)
         Text(WaAuto.status(), style = MaterialTheme.typography.bodySmall)
         Text(
-            "Ist er für Fotos an, erscheinen Bilder sofort hier. Ist er aus, erst nachdem du sie in WhatsApp geöffnet hast.",
+            "Ist er für Fotos an, erscheinen Bilder sofort hier. Ist er aus, erst nachdem du sie in WhatsApp geöffnet hast. " +
+                "(AI Snip speichert sie verkleinert und löscht sie nach ${Einst.chatBildTage} Tagen.)",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (Einst.waAuto != "ok") FilledTonalButton(onClick = {
-                Einst.waAutoWille = ""
-                WaAuto.lotse(ctx)
-            }) { Text("🧭 Einrichten mit Lotse") }
-            if (Einst.waAutoWille != "nie") TextButton(onClick = { Einst.waAutoWille = "nie" }) { Text("🚫 Ich möchte keine") }
-            else TextButton(onClick = { Einst.waAutoWille = "" }) { Text("Hinweis wieder zeigen") }
+        WaAutoAktionen()
+        if (Einst.waAutoWille != "nie") TextButton(onClick = { Einst.waAutoWille = "nie" }) { Text("🚫 Ich möchte keine") }
+        else TextButton(onClick = { Einst.waAutoWille = "" }) { Text("Hinweis wieder zeigen") }
+    }
+}
+AISNIP_EOF
+
+mkdir -p "$(dirname "app/src/main/java/com/mishkarockheart/aisnip/WaEinrichter.kt")"
+cat > 'app/src/main/java/com/mishkarockheart/aisnip/WaEinrichter.kt' <<'AISNIP_EOF'
+package com.mishkarockheart.aisnip
+
+import android.accessibilityservice.AccessibilityService
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
+
+/**
+ * 🤖 Der Sende-Helfer stellt in WhatsApp den automatischen Download ein ([pruefen] = false)
+ * oder liest nur nach, was eingestellt ist ([pruefen] = true).
+ * Weg: ⋮ → Einstellungen → Speicher und Daten → „Bei Nutzung mobiler Daten“ / „Bei WLAN-Verbindung“.
+ * Jeder Schritt wird am Bildschirm erkannt (Deutsch und Englisch). Klappt etwas nicht, hält er an und sagt, was zu tippen ist.
+ */
+object WaEinrichter {
+    @Volatile
+    var laeuft = false
+        private set
+
+    private val h = Handler(Looper.getMainLooper())
+    private var pruefen = false
+    private var start = 0L
+    private var zuletztFortschritt = 0L
+    private var phase = "start" // start · menue · einstellungen · speicher · dialog
+    private var ziel = ""       // "mobil" oder "wlan" (offener Dialog)
+    private var zielSeit = 0L
+    private val versuche = HashMap<String, Int>()
+    private var zurueck = 0
+    private var scrolls = 0
+    private var pkg = "com.whatsapp"
+
+    private val MEHR = listOf("weitere optionen", "more options", "mehr optionen", "menü", "menu")
+    private val EINST = listOf("einstellungen", "settings")
+    private val SPEICHER = listOf("speicher und daten", "storage and data")
+    private val MOBIL = listOf("bei nutzung mobiler daten", "when using mobile data", "mobile daten", "mobile data")
+    private val WLAN = listOf("bei wlan-verbindung", "bei wlan verbindung", "when connected on wi-fi", "when connected on wifi", "wlan", "wi-fi")
+    private val AUTO = listOf("automatischer download", "media auto-download", "automatischer medien-download")
+    private val FOTOS = listOf("fotos", "photos", "bilder")
+    private val AUDIO = listOf("audio")
+    private val VIDEOS = listOf("videos")
+    private val ALLE = listOf("alle medien", "all media")
+    private val OK = listOf("ok")
+
+    /** Startet; false = Sende-Helfer läuft nicht oder WhatsApp fehlt */
+    fun starten(ctx: android.content.Context, nurPruefen: Boolean): Boolean {
+        val d = SendeHelfer.dienst ?: return false
+        val p = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull { ctx.packageManager.getLaunchIntentForPackage(it) != null }
+        if (p == null) {
+            Toast.makeText(ctx, "WhatsApp nicht gefunden", Toast.LENGTH_SHORT).show()
+            return true
         }
+        pkg = p
+        stopp()
+        pruefen = nurPruefen
+        start = System.currentTimeMillis()
+        zuletztFortschritt = start
+        phase = "start"
+        ziel = ""
+        versuche.clear()
+        zurueck = 0
+        scrolls = 0
+        laeuft = true
+        // WhatsApp frisch auf der Startseite öffnen (nicht im zuletzt offenen Chat)
+        val i = ctx.packageManager.getLaunchIntentForPackage(pkg)!!
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        ctx.startActivity(i)
+        Toast.makeText(
+            ctx, if (nurPruefen) "🔍 AI Snip schaut in WhatsApp nach … bitte kurz nichts antippen" else "🤖 AI Snip stellt WhatsApp ein … bitte kurz zusehen, nichts antippen",
+            Toast.LENGTH_LONG
+        ).show()
+        h.postDelayed({ takt(d) }, 1_500)
+        return true
+    }
+
+    fun stopp() {
+        laeuft = false
+        h.removeCallbacksAndMessages(null)
+    }
+
+    private fun takt(d: AccessibilityService) {
+        if (!laeuft) return
+        try {
+            schritt(d)
+        } catch (e: Exception) {
+            DevLog.log("E765", "WhatsApp automatisch einstellen: Fehler in Phase $phase", e)
+            anhalten(d)
+            return
+        }
+        if (!laeuft) return
+        val jetzt = System.currentTimeMillis()
+        if (jetzt - zuletztFortschritt > 12_000 || jetzt - start > 60_000) {
+            DevLog.log("E765", "WhatsApp automatisch einstellen: hängt in Phase $phase")
+            anhalten(d)
+            return
+        }
+        h.postDelayed({ takt(d) }, 800)
+    }
+
+    // ---------- Bildschirm lesen ----------
+
+    private fun wurzeln(d: AccessibilityService): List<AccessibilityNodeInfo> {
+        val w = try {
+            d.windows.mapNotNull { it.root }.filter { it.packageName?.toString() == pkg }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return w.ifEmpty { listOfNotNull(d.rootInActiveWindow).filter { it.packageName?.toString() == pkg } }
+    }
+
+    private fun alle(n: AccessibilityNodeInfo?, aus: MutableList<AccessibilityNodeInfo> = mutableListOf()): List<AccessibilityNodeInfo> {
+        if (n == null) return aus
+        aus += n
+        for (i in 0 until n.childCount) alle(n.getChild(i), aus)
+        return aus
+    }
+
+    private fun text(n: AccessibilityNodeInfo): String = (n.text ?: n.contentDescription ?: "").toString().trim().lowercase()
+
+    private fun gleich(n: AccessibilityNodeInfo, l: List<String>) = n.isVisibleToUser && text(n) in l
+
+    private fun klicken(n: AccessibilityNodeInfo): Boolean {
+        var x: AccessibilityNodeInfo? = n
+        repeat(5) {
+            val k = x ?: return false
+            if (k.isClickable) return k.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            x = k.parent
+        }
+        return false
+    }
+
+    /** Untertitel unter einem Eintrag, z. B. „Fotos, Audio“ oder „Keine Medien“ */
+    private fun zusammenfassung(titel: AccessibilityNodeInfo): String {
+        var p: AccessibilityNodeInfo? = titel.parent
+        repeat(2) {
+            val k = p ?: return ""
+            val t = alle(k).map { text(it) }.filter { it.isNotBlank() && it != text(titel) }.distinct()
+            if (t.size > 3) return "" // schon die ganze Liste – nichts Eindeutiges
+            if (t.isNotEmpty()) return t.joinToString(", ")
+            p = k.parent
+        }
+        return ""
+    }
+
+    private fun hat(s: String, l: List<String>) = l.any { s.contains(it) }
+    private fun fotosOk(s: String) = hat(s, ALLE) || hat(s, FOTOS)
+    private fun vollOk(s: String, wlan: Boolean) = hat(s, ALLE) || (hat(s, FOTOS) && hat(s, AUDIO) && (!wlan || hat(s, VIDEOS)))
+
+    private fun weiter(neu: String) {
+        if (neu != phase) zuletztFortschritt = System.currentTimeMillis()
+        phase = neu
+    }
+
+    private fun mehrmals(k: String, max: Int): Boolean {
+        val n = (versuche[k] ?: 0) + 1
+        versuche[k] = n
+        return n > max
+    }
+
+    // ---------- Ein Schritt ----------
+
+    private fun schritt(d: AccessibilityService) {
+        val w = wurzeln(d)
+        if (w.isEmpty()) return // WhatsApp noch nicht vorne
+        val knoten = w.flatMap { alle(it) }.filter { it.isVisibleToUser }
+
+        // ① Auswahl-Dialog offen (Kästchen Fotos/Audio/Videos …)
+        val kaestchen = knoten.filter { it.isCheckable }.map { k ->
+            k to text(k).ifBlank { k.parent?.let { p -> alle(p).map { text(it) }.firstOrNull { it.isNotBlank() } } ?: "" }
+        }
+        if (!pruefen && ziel.isNotEmpty() && kaestchen.any { it.second in FOTOS || it.second in VIDEOS }) {
+            weiter("dialog")
+            val wollen = if (ziel == "wlan") FOTOS + AUDIO + VIDEOS else FOTOS + AUDIO
+            for ((k, name) in kaestchen) {
+                if (name in wollen && !k.isChecked) {
+                    if (mehrmals("k_$ziel$name", 3)) {
+                        anhalten(d)
+                        return
+                    }
+                    klicken(k)
+                    return // nächster Takt prüft neu
+                }
+            }
+            val ok = knoten.firstOrNull { gleich(it, OK) }
+            if (ok != null) klicken(ok) else d.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            zuletztFortschritt = System.currentTimeMillis()
+            ziel = ""
+            return
+        }
+
+        // ② Seite „Speicher und Daten“: Zusammenfassungen lesen
+        val mobil = knoten.firstOrNull { gleich(it, MOBIL.take(2)) } ?: knoten.firstOrNull { text(it).startsWith("bei nutzung mobiler") || text(it).startsWith("when using mobile") }
+        val wlan = knoten.firstOrNull { gleich(it, WLAN.take(4)) } ?: knoten.firstOrNull { text(it).startsWith("bei wlan") || text(it).startsWith("when connected on wi") }
+        if (mobil != null && wlan != null) {
+            weiter("speicher")
+            if (ziel.isNotEmpty() && System.currentTimeMillis() - zielSeit < 2_500) return // Dialog geht gerade auf
+            val sm = zusammenfassung(mobil)
+            val sw = zusammenfassung(wlan)
+            if (pruefen || (vollOk(sm, false) && vollOk(sw, true))) {
+                fertig(d, fotosOk(sm) && fotosOk(sw), sm, sw)
+                return
+            }
+            val wo = if (!vollOk(sm, false)) "mobil" else "wlan"
+            if (mehrmals("d_$wo", 2)) {
+                // Einstellung ließ sich nicht lesen/setzen – Fotos reichen auch
+                if (fotosOk(sm) && fotosOk(sw)) fertig(d, true, sm, sw) else anhalten(d)
+                return
+            }
+            ziel = wo
+            zielSeit = System.currentTimeMillis()
+            klicken(if (wo == "mobil") mobil else wlan)
+            return
+        }
+        if (knoten.any { gleich(it, AUTO) } || phase == "speicher") {
+            // Überschrift da, Einträge noch unten → scrollen
+            if (scrolls++ < 3) {
+                knoten.firstOrNull { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                return
+            }
+        }
+
+        // ③ Einstellungen: „Speicher und Daten“
+        knoten.firstOrNull { gleich(it, SPEICHER) }?.let {
+            weiter("einstellungen")
+            if (mehrmals("speicher", 3)) {
+                anhalten(d)
+                return
+            }
+            scrolls = 0
+            klicken(it)
+            return
+        }
+        if (phase == "einstellungen" || phase == "menue" && knoten.any { gleich(it, EINST) && !it.isClickable && it.parent?.isClickable != true }) {
+            // Einstellungs-Seite offen, Eintrag noch unten
+            if (scrolls++ < 4) {
+                knoten.firstOrNull { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                return
+            }
+        }
+
+        // ④ Menü offen: „Einstellungen“
+        knoten.firstOrNull { gleich(it, EINST) && (it.isClickable || it.parent?.isClickable == true) }?.let {
+            weiter("menue")
+            if (mehrmals("einst", 3)) {
+                anhalten(d)
+                return
+            }
+            scrolls = 0
+            klicken(it)
+            phase = "einstellungen"
+            return
+        }
+
+        // ⑤ Startseite: ⋮
+        knoten.firstOrNull { gleich(it, MEHR) }?.let {
+            weiter("start")
+            if (mehrmals("mehr", 3)) {
+                anhalten(d)
+                return
+            }
+            klicken(it)
+            return
+        }
+
+        // Unbekannte Seite (z. B. ein Chat) → zurück
+        if (zurueck++ < 3) d.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+    }
+
+    // ---------- Ende ----------
+
+    private fun fertig(d: AccessibilityService, ok: Boolean, mobil: String, wlan: String) {
+        stopp()
+        WaAuto.ergebnis(d, ok)
+        val meldung = when {
+            ok && pruefen -> "✅ Geprüft: WhatsApp lädt Fotos automatisch"
+            ok -> "✅ Eingestellt – WhatsApp-Bilder kommen jetzt automatisch"
+            else -> "⚠ Noch aus – mobil: ${mobil.ifBlank { "?" }} · WLAN: ${wlan.ifBlank { "?" }}"
+        }
+        zuAiSnip(d, meldung)
+    }
+
+    /** Hängt: in WhatsApp stehen bleiben und sagen, was als Nächstes zu tippen ist */
+    private fun anhalten(d: AccessibilityService) {
+        stopp()
+        val naechstes = when (phase) {
+            "start" -> "Tippe oben rechts auf ⋮ und dann auf „Einstellungen“."
+            "menue", "einstellungen" -> "Tippe auf „Speicher und Daten“."
+            "speicher" -> "Tippe auf „Bei Nutzung mobiler Daten“ → Fotos ✓ Audio ✓ → OK, dann „Bei WLAN-Verbindung“ → Fotos ✓ Audio ✓ Videos ✓ → OK."
+            else -> "Setze Fotos ✓ und Audio ✓ (bei WLAN auch Videos ✓) und tippe OK."
+        }
+        Toast.makeText(d, "✋ Hier komme ich nicht weiter.\n👉 $naechstes", Toast.LENGTH_LONG).show()
+        Lotse.tipp(d, "Bitte selbst weiter: $naechstes\n\nGanzer Weg: ${WaAuto.SCHRITTE}")
+        Einst.waAutoLotse = true
+    }
+
+    private fun zuAiSnip(d: AccessibilityService, meldung: String) {
+        h.postDelayed({
+            try {
+                d.startActivity(
+                    Intent(d, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                )
+            } catch (_: Exception) {
+            }
+            Toast.makeText(d, meldung, Toast.LENGTH_LONG).show()
+        }, 600)
     }
 }
 AISNIP_EOF
