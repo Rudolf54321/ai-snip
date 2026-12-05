@@ -41633,13 +41633,14 @@ fun VideoSpieler(
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp)) {
                         Text(
                             Sprecher.zeit(ziehMs?.toLong() ?: Sprecher.posMs) + " / " + Sprecher.zeit(Sprecher.dauerMs),
-                            color = Color.White, style = MaterialTheme.typography.labelMedium
+                            color = Color.White, style = MaterialTheme.typography.titleMedium,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
                         )
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = { Sprecher.tempoSetzen(ctx, Sprecher.naechstesTempo()); beruehrt = System.currentTimeMillis() }) {
-                            Text(tempoText(Einst.tempo), color = Color.White)
+                            Text(tempoText(Einst.tempo), color = Color.White, fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
                         }
-                        TextButton(onClick = onVollbild) { Text(if (vollbild) "⛶ ✕" else "⛶", color = Color.White, fontSize = 18.sp) }
+                        TextButton(onClick = onVollbild) { Text(if (vollbild) "⛶ ✕" else "⛶", color = Color.White, fontSize = 28.sp) }
                     }
                     // Dünne Linie, aber große Greif-Fläche · Ziehen = Vorschaubild · nach oben wegziehen = Feinsuche
                     Zeitleiste(Modifier.padding(horizontal = 4.dp), vollbild) { m, _ ->
@@ -42307,7 +42308,7 @@ fun Zeitleiste(modifier: Modifier, vollbild: Boolean, ziehen: (Long?, Boolean) -
     var fein by remember { mutableStateOf(false) }
     val feinGrenze = with(dichte) { 48.dp.toPx() }
     val blasenBreite = if (vollbild) 220.dp else 160.dp
-    Box(modifier.fillMaxWidth().height(36.dp)) {
+    Box(modifier.fillMaxWidth().height(40.dp)) {
         // Vorschau-Blase über dem Finger, immer ganz im Bild (ragt nach oben, ohne das Layout zu verschieben)
         if (zieht) {
             val blasePx = with(dichte) { (blasenBreite + 8.dp).toPx() }
@@ -42357,8 +42358,8 @@ fun Zeitleiste(modifier: Modifier, vollbild: Boolean, ziehen: (Long?, Boolean) -
                     }
                 }
         ) {
-            val y = size.height - 10.dp.toPx()
-            val dick = if (zieht) 5.dp.toPx() else 3.dp.toPx()
+            val y = size.height - 12.dp.toPx()
+            val dick = if (zieht) 7.dp.toPx() else 5.dp.toPx()
             val w = size.width
             fun xVon(t: Long) = (t.toFloat() / dauer * w).coerceIn(0f, w)
             // Hintergrund mit Kapitel-Lücken
@@ -42374,7 +42375,7 @@ fun Zeitleiste(modifier: Modifier, vollbild: Boolean, ziehen: (Long?, Boolean) -
             // SponsorBlock-Abschnitte grün
             Sprecher.sbAbschnitte.forEach { a -> drawLine(Color(0xFF00C853), Offset(xVon(a.start), y), Offset(xVon(a.ende), y), dick) }
             // Pin
-            drawCircle(akzent, radius = if (zieht) 9.dp.toPx() else 6.dp.toPx(), center = Offset(xVon(pos), y))
+            drawCircle(akzent, radius = if (zieht) 12.dp.toPx() else 9.dp.toPx(), center = Offset(xVon(pos), y))
         }
     }
 }
