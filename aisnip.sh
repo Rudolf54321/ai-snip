@@ -30,6 +30,7 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - 🎤 **Neue Audio-Karte:** Profilbild mit grünem 🎤, ▶ und die **echte Tonwelle** der Nachricht – der gespielte Teil wird grün, ein Punkt wandert mit. Antippen in der Welle springt an die Stelle.
 - ⏩ **1× · 1,5× · 2×** zum Antippen, solange die Nachricht läuft. Beim Abspielen zählt die Zeit mit.
 - 🟢 **Ungehört / gehört:** Neue Sprachnachrichten haben einen grünen Punkt, bis du sie abspielst.
+- 📖 **Chat aufklappen:** Alles gelesen → er springt ans Ende, die letzte Nachricht steht direkt über dem Schreibfeld. Gibt es Neues → die erste neue Nachricht steht oben, du kannst gleich loslesen.
 - 🙋 **Deine eigenen** stehen rechts in deiner Farbe – mit der Tonwelle deiner Aufnahme und „✓ übergeben“.
 
 ## Neu in AI Snip 3.35 – Lebendige 🎤-Taste & Foto-Collagen
@@ -6735,13 +6736,13 @@ fun SprachZeile(
                 Spacer(Modifier.width(6.dp))
             }
             Box(
-                Modifier.size(34.dp).clip(CircleShape).clickable {
+                Modifier.size(42.dp).clip(CircleShape).clickable {
                     gehoertMerken()
                     SprachPlayer.umschalten(pfad)
                 },
                 contentAlignment = Alignment.Center
-            ) { WiedergabeSymbol(meins && SprachPlayer.spielt, androidx.compose.material3.LocalContentColor.current, 18.dp) }
-            Column(Modifier.weight(1f).padding(start = 4.dp)) {
+            ) { WiedergabeSymbol(meins && SprachPlayer.spielt, androidx.compose.material3.LocalContentColor.current, 22.dp) }
+            Column(Modifier.weight(1f).padding(start = 8.dp)) {
                 TonBalken(
                     welle ?: List(40) { 0.12f }, anteil, farbe, grau,
                     Modifier.fillMaxWidth().height(28.dp), punkt = true
@@ -18666,6 +18667,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.compositeOver
 import java.io.File
 import androidx.compose.foundation.gestures.detectTapGestures
 
@@ -18823,8 +18826,8 @@ fun msDauer(ms: Long): String = "%d:%02d".format(ms / 60_000, (ms / 1000) % 60)
 fun MikroKnopf(onDiktat: (String) -> Unit) {
     val ctx = LocalContext.current
     val dichte = LocalDensity.current
-    val linksPx = with(dichte) { 110.dp.toPx() }
-    val obenPx = with(dichte) { 60.dp.toPx() }
+    val linksPx = with(dichte) { 130.dp.toPx() }
+    val obenPx = with(dichte) { 100.dp.toPx() }
     val diktat = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(onDiktat)
     }
@@ -18952,13 +18955,20 @@ fun MikroKnopf(onDiktat: (String) -> Unit) {
             },
         contentAlignment = Alignment.Center
     ) {
-        // 🔒-Säule über der Taste: füllt sich grün, je weiter du nach oben ziehst
-        androidx.compose.animation.AnimatedVisibility(
-            visible = haelt,
-            enter = androidx.compose.animation.fadeIn(tween(200)) + androidx.compose.animation.slideInVertically(tween(260)) { it / 2 },
-            exit = androidx.compose.animation.fadeOut(tween(150)),
-            modifier = Modifier.offset(y = (-62).dp)
-        ) { SchlossSaeule(hoch, hellgruen) }
+        // Wegweiser in einer eigenen Ebene über allem (nichts schneidet sie ab), mit Abstand zum Daumen:
+        // 🔒 oben – füllt sich grün; 🗑 ‹ ‹ ‹ links – färbt sich rot
+        if (haelt) {
+            androidx.compose.ui.window.Popup(
+                alignment = Alignment.BottomCenter,
+                offset = with(dichte) { androidx.compose.ui.unit.IntOffset(0, -(56.dp + 30.dp).roundToPx()) },
+                properties = androidx.compose.ui.window.PopupProperties(focusable = false, clippingEnabled = false)
+            ) { Einblenden { SchlossSaeule(hoch, hellgruen) } }
+            androidx.compose.ui.window.Popup(
+                alignment = Alignment.CenterEnd,
+                offset = with(dichte) { androidx.compose.ui.unit.IntOffset(-(56.dp + 30.dp).roundToPx(), 0) },
+                properties = androidx.compose.ui.window.PopupProperties(focusable = false, clippingEnabled = false)
+            ) { Einblenden { PapierkorbSpur(links, rot) } }
+        }
         Box(
             Modifier
                 .size(44.dp)
@@ -18999,15 +19009,28 @@ fun MikroKnopf(onDiktat: (String) -> Unit) {
     }
 }
 
-/** Kleine Säule mit 🔒 und wandernden ˄ – zeigt den Weg nach oben (freihändig). */
+/** Weich einblenden und leicht hineingleiten */
+@Composable
+private fun Einblenden(inhalt: @Composable () -> Unit) {
+    val a = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { a.animateTo(1f, tween(220)) }
+    Box(Modifier.graphicsLayer {
+        alpha = a.value
+        scaleX = 0.85f + 0.15f * a.value
+        scaleY = scaleX
+    }) { inhalt() }
+}
+
+/** Säule mit 🔒 und wandernden ˄ – zeigt den Weg nach oben (freihändig weiter aufnehmen). */
 @Composable
 private fun SchlossSaeule(anteil: Float, farbe: Color) {
     val lauf = androidx.compose.animation.core.rememberInfiniteTransition(label = "hoch")
     val t by lauf.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(tween(900)), label = "t")
     Box(
         Modifier
-            .size(width = 34.dp, height = 56.dp)
-            .clip(RoundedCornerShape(17.dp))
+            .size(width = 52.dp, height = 96.dp)
+            .shadow(6.dp, RoundedCornerShape(26.dp))
+            .clip(RoundedCornerShape(26.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
             .drawBehind {
                 // grüne Füllung von unten
@@ -19015,11 +19038,38 @@ private fun SchlossSaeule(anteil: Float, farbe: Color) {
             },
         contentAlignment = Alignment.TopCenter
     ) {
-        Text(if (anteil >= 1f) "🔒" else "🔓", fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+        Text(if (anteil >= 1f) "🔒" else "🔓", fontSize = 24.sp, modifier = Modifier.padding(top = 8.dp))
         Text(
-            "˄", fontSize = 16.sp, fontWeight = FontWeight.Bold,
+            "˄", fontSize = 26.sp, fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 26.dp).offset(y = (-8 * t).dp).alpha(1f - t)
+            modifier = Modifier.padding(top = 48.dp).offset(y = (-12 * t).dp).alpha(1f - t)
+        )
+    }
+}
+
+/** Spur nach links: 🗑 ‹ ‹ ‹ – der Papierkorb wächst und die Pfeile werden rot, je weiter du ziehst. */
+@Composable
+private fun PapierkorbSpur(anteil: Float, rot: Color) {
+    val lauf = androidx.compose.animation.core.rememberInfiniteTransition(label = "links")
+    val t by lauf.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(tween(900)), label = "t")
+    val grau = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier
+            .shadow(6.dp, RoundedCornerShape(28.dp))
+            .clip(RoundedCornerShape(28.dp))
+            .background(androidx.compose.ui.graphics.lerp(MaterialTheme.colorScheme.surfaceContainerHighest, rot.copy(alpha = 0.35f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHighest), anteil))
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            "🗑", fontSize = (26 + 12 * anteil).sp,
+            modifier = Modifier.graphicsLayer { rotationZ = if (anteil > 0.85f) 12f * kotlin.math.sin(t * 6.28f * 3) else 0f }
+        )
+        Text(
+            "‹ ‹ ‹", fontSize = 24.sp, fontWeight = FontWeight.Bold,
+            color = androidx.compose.ui.graphics.lerp(grau, rot, anteil),
+            modifier = Modifier.offset(x = (-8 * t).dp).alpha(0.4f + 0.6f * (1f - t))
         )
     }
 }
@@ -19033,17 +19083,23 @@ fun TonBalken(
     androidx.compose.foundation.Canvas(
         modifier.then(
             if (onSprung != null) Modifier.pointerInput(Unit) {
-                detectTapGestures { o -> onSprung((o.x / size.width).coerceIn(0f, 1f)) }
+                detectTapGestures { o ->
+                    val rand = if (punkt) 7.dp.toPx() else 0f
+                    onSprung(((o.x - rand) / (size.width - 2 * rand).coerceAtLeast(1f)).coerceIn(0f, 1f))
+                }
             } else Modifier
         )
     ) {
         if (werte.isEmpty()) return@Canvas
         val n = werte.size
-        val schritt = size.width / n
+        // Rand links/rechts: der Abspielpunkt ragt nicht über die Welle hinaus
+        val rand = if (punkt) 7.dp.toPx() else 0f
+        val breiteNutz = (size.width - 2 * rand).coerceAtLeast(1f)
+        val schritt = breiteNutz / n
         val breite = (schritt * 0.55f).coerceAtLeast(1.5f)
         werte.forEachIndexed { i, w ->
             val h = (size.height * (0.15f + 0.85f * w.coerceIn(0f, 1f)))
-            val x = i * schritt + schritt / 2f
+            val x = rand + i * schritt + schritt / 2f
             drawLine(
                 if ((i + 0.5f) / n <= gespielt) farbe else grau,
                 androidx.compose.ui.geometry.Offset(x, (size.height - h) / 2f),
@@ -19052,7 +19108,7 @@ fun TonBalken(
             )
         }
         // Abspielpunkt wie bei WhatsApp
-        if (punkt) drawCircle(farbe, radius = 6.dp.toPx(), center = androidx.compose.ui.geometry.Offset(size.width * gespielt.coerceIn(0f, 1f), size.height / 2f))
+        if (punkt) drawCircle(farbe, radius = 6.dp.toPx(), center = androidx.compose.ui.geometry.Offset(rand + breiteNutz * gespielt.coerceIn(0f, 1f), size.height / 2f))
     }
 }
 
@@ -19064,6 +19120,32 @@ fun verdichten(werte: List<Float>, anzahl: Int): List<Float> {
         val von = i * werte.size / anzahl
         val bis = ((i + 1) * werte.size / anzahl).coerceAtLeast(von + 1)
         werte.subList(von, bis).max()
+    }
+}
+
+/**
+ * Inhalt schwebt in einer eigenen Ebene direkt über dem Elternteil (gleiche Breite, 8 dp Abstand) –
+ * nichts darunter verschiebt sich. Ohne Inhalt (Größe 0) fängt die Ebene keine Berührungen ab.
+ */
+@Composable
+fun SchwebeUeber(breitePx: Int, inhalt: @Composable () -> Unit) {
+    val dichte = LocalDensity.current
+    val abstand = with(dichte) { 8.dp.roundToPx() }
+    val lage = remember(abstand) {
+        object : androidx.compose.ui.window.PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: androidx.compose.ui.unit.IntRect,
+                windowSize: androidx.compose.ui.unit.IntSize,
+                layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+                popupContentSize: androidx.compose.ui.unit.IntSize
+            ) = androidx.compose.ui.unit.IntOffset(anchorBounds.left, anchorBounds.top - popupContentSize.height - abstand)
+        }
+    }
+    androidx.compose.ui.window.Popup(
+        popupPositionProvider = lage,
+        properties = androidx.compose.ui.window.PopupProperties(focusable = false, clippingEnabled = false)
+    ) {
+        Box(Modifier.width(with(dichte) { breitePx.toDp() })) { inhalt() }
     }
 }
 
@@ -19089,13 +19171,14 @@ fun AufnahmeLeiste(onSenden: (File, Long) -> Unit) {
     val rot = Color(0xFFE53935)
     androidx.compose.animation.AnimatedVisibility(
         visible = z != "aus",
-        enter = androidx.compose.animation.expandVertically(tween(200)) + androidx.compose.animation.fadeIn(tween(200)),
-        exit = androidx.compose.animation.shrinkVertically(tween(180)) + androidx.compose.animation.fadeOut(tween(150))
+        enter = androidx.compose.animation.slideInVertically(spring(dampingRatio = 0.7f, stiffness = 500f)) { it / 2 } +
+            androidx.compose.animation.fadeIn(tween(180)) + androidx.compose.animation.scaleIn(tween(220), initialScale = 0.92f),
+        exit = androidx.compose.animation.slideOutVertically(tween(180)) { it / 2 } + androidx.compose.animation.fadeOut(tween(150))
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(bottom = 6.dp)
+                .shadow(8.dp, RoundedCornerShape(24.dp))
                 .clip(RoundedCornerShape(24.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                 .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -19109,19 +19192,6 @@ fun AufnahmeLeiste(onSenden: (File, Long) -> Unit) {
                     Box(Modifier.size(10.dp).clip(CircleShape).background(rot).alpha(if (an) 1f else 0.35f))
                     Text(msDauer(zeit), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     if (z == "laeuft") {
-                        // Weg nach links: wandernde ‹ ‹ ‹ zum 🗑 – der wird größer, je näher du kommst
-                        val lauf = androidx.compose.animation.core.rememberInfiniteTransition(label = "links")
-                        val t by lauf.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(tween(900)), label = "t")
-                        val links = (-Aufnahme.zugX).coerceIn(0f, 1f)
-                        Text(
-                            "🗑", fontSize = (16 + 10 * links).sp,
-                            modifier = Modifier.graphicsLayer { rotationZ = if (links > 0.85f) 12f * kotlin.math.sin(t * 6.28f * 3) else 0f }
-                        )
-                        Text(
-                            "‹ ‹ ‹", style = MaterialTheme.typography.titleSmall,
-                            color = androidx.compose.ui.graphics.lerp(MaterialTheme.colorScheme.onSurfaceVariant, rot, links),
-                            modifier = Modifier.offset(x = (-6 * t).dp).alpha(0.4f + 0.6f * (1f - t))
-                        )
                         TonBalken(
                             Aufnahme.verlauf.takeLast(28), 1f, Color(0xFF66BB6A), Color.Transparent,
                             Modifier.weight(1f).heightIn(min = 22.dp, max = 22.dp)
@@ -19131,7 +19201,10 @@ fun AufnahmeLeiste(onSenden: (File, Long) -> Unit) {
                             Aufnahme.verlauf.takeLast(40), 1f, Color(0xFF66BB6A), Color.Transparent,
                             Modifier.weight(1f).heightIn(min = 22.dp, max = 22.dp)
                         )
-                        TextButton(onClick = { Aufnahme.verwerfen(fliegen = true) }) { Text("🗑") }
+                        Box(
+                            Modifier.size(44.dp).clip(CircleShape).clickable { Aufnahme.verwerfen(fliegen = true) },
+                            contentAlignment = Alignment.Center
+                        ) { Text("🗑", fontSize = 24.sp) }
                         Text("✓ = fertig", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -19146,16 +19219,19 @@ fun AufnahmeLeiste(onSenden: (File, Long) -> Unit) {
                         }
                     }
                     Box(
-                        Modifier.size(34.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).clickable { SprachPlayer.umschalten(pfad) },
+                        Modifier.size(46.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).clickable { SprachPlayer.umschalten(pfad) },
                         contentAlignment = Alignment.Center
-                    ) { WiedergabeSymbol(spielt, MaterialTheme.colorScheme.onPrimary, 14.dp) }
+                    ) { WiedergabeSymbol(spielt, MaterialTheme.colorScheme.onPrimary, 20.dp) }
                     TonBalken(
                         verdichten(Aufnahme.verlauf, 36), if (meins) SprachPlayer.anteil else 0f,
                         MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                        Modifier.weight(1f).heightIn(min = 26.dp, max = 26.dp), punkt = true
+                        Modifier.weight(1f).padding(start = 6.dp).heightIn(min = 28.dp, max = 28.dp), punkt = true
                     ) { a -> SprachPlayer.springen(pfad, a) }
                     Text(msDauer(Aufnahme.dauerMs), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                    TextButton(onClick = { Aufnahme.verwerfen(fliegen = false) }) { Text("🗑") }
+                    Box(
+                        Modifier.size(44.dp).clip(CircleShape).clickable { Aufnahme.verwerfen(fliegen = false) },
+                        contentAlignment = Alignment.Center
+                    ) { Text("🗑", fontSize = 26.sp) }
                     FilledTonalButton(
                         onClick = {
                             val ms = Aufnahme.dauerMs
@@ -24015,6 +24091,8 @@ cat > 'app/src/main/java/com/mishkarockheart/aisnip/UiAntwort.kt' <<'AISNIP_EOF'
 
 package com.mishkarockheart.aisnip
 
+import androidx.compose.ui.layout.onSizeChanged
+
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -24137,10 +24215,10 @@ fun AntwortFeld(
     val platzhalter: (@Composable () -> Unit)? = if (!kompakt) null else {
         { Text(label, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
     }
-    Column(modifier.bringIntoViewRequester(sichtbar)) {
-        if (onSprachnachricht != null) {
-            AufnahmeLeiste(onSprachnachricht)
-        }
+    var feldBreite by remember { mutableStateOf(0) }
+    Column(modifier.bringIntoViewRequester(sichtbar).onSizeChanged { feldBreite = it.width }) {
+        // 🎤 Aufnahme-Leiste schwebt über dem Feld (eigene Ebene) – das Schreibfeld bleibt stehen
+        if (onSprachnachricht != null) SchwebeUeber(feldBreite) { AufnahmeLeiste(onSprachnachricht) }
         OutlinedTextField(
             value = wert,
             onValueChange = {
@@ -32301,6 +32379,27 @@ fun StartScreen(
                                 listState.animateScrollToItem((oben + i - 1).coerceAtLeast(0))
                             }
                         }
+                    } else if (sprungZiel.startsWith("ende:")) {
+                        // Alles gelesen: so weit runter, dass die letzte Nachricht direkt über dem Schreibfeld steht
+                        val k = sprungZiel.removePrefix("ende:")
+                        val i = eintraege.indexOfFirst { it.key == "inhalt:$k" }
+                        if (i >= 0) {
+                            listState.scrollToItem(oben + i)
+                            // Das Schreibfeld unten taucht gerade erst auf – kurz warten, bis die Liste neu vermessen ist
+                            kotlinx.coroutines.delay(180)
+                            var item: androidx.compose.foundation.lazy.LazyListItemInfo? = null
+                            for (versuch in 0 until 10) {
+                                item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == oben + i }
+                                if (item != null) break
+                                kotlinx.coroutines.delay(40)
+                            }
+                            val it0 = item
+                            if (it0 != null) {
+                                val info = listState.layoutInfo
+                                val sicht = info.viewportSize.height - info.beforeContentPadding - info.afterContentPadding
+                                listState.animateScrollToItem(oben + i, (it0.size - sicht).coerceAtLeast(0))
+                            }
+                        }
                     } else {
                         val i = eintraege.indexOfFirst { it.key == sprungZiel }
                         if (i >= 0) listState.animateScrollToItem(oben + i)
@@ -33059,8 +33158,8 @@ fun ChatKarte(
         ChatZustand.aktiv = schluessel
         ChatZustand.trennY.remove(schluessel)
         ChatZustand.inhaltY.remove(schluessel)
-        // Neue Nachrichten da: direkt zur Trennlinie springen, sonst zum Anfang des Chats
-        ChatZustand.springen = if (neu > 0) "neu:$schluessel" else "kopf:$schluessel"
+        // Neue Nachrichten da: die erste neue steht oben unter der Kopfzeile – sonst ans Ende (letzte Nachricht unten)
+        ChatZustand.springen = if (neu > 0) "neu:$schluessel" else "ende:$schluessel"
     }
 
     /** Waren beim Öffnen neue Nachrichten da, werden nur diese zusammengefasst – sonst der ganze Chat. */
