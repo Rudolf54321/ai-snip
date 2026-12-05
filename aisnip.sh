@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.46 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.47 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,14 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.47 – Kommentare: mehr Wissen, mehrere Auswertungen
+
+- 💬 **Die KI kennt viel mehr Kommentare:** AI Snip lädt bis 1.000 Kommentare langsam von selbst nach (wie ein Mensch beim Scrollen) – dazu die **Antworten** der meistdiskutierten Kommentare (YouTube zählt sie in der Gesamtzahl mit, deshalb stand vorher „144 von 244“). „Alle auswerten“ geht bis 3.000. Bei einer YouTube-Sperre hört AI Snip sofort auf; das Video-Modul versucht es dann über Mobilfunk.
+- 💾 **Zwischenspeicher:** Kommentare der letzten 8 Videos bleiben geladen – beim zweiten Öffnen keine neuen Anfragen.
+- ✨ **Mehr ▾ mit Mehrfachauswahl:** Stimmung, Fragen, Pro & Contra … antippen = an/aus (Akzent-Hintergrund), dann „▶ Auswerten“. Alles kommt in **einer** Antwort mit Abschnitten – schont dein KI-Limit, 🔊 liest alles am Stück. Die Auswahl bleibt gemerkt.
+- 📜 **Video scrollt mit weg:** Beim Runterscrollen schiebt sich das Video nach oben weg, der Ton läuft weiter. Oben erscheint eine schmale Leiste mit ⏯ – antippen holt das Video zurück.
+- ⓘ **Bedienungs-Hinweis als Pille** rechts neben „Kanal ansehen“.
+
 ## Neu in AI Snip 3.46 – Kommentare vorlesen
 
 - 🔊 **Vorlesen:** Neben „Kurz · Mittel · Ausführlich“ liest ein auffälliger Knopf die Auswertung der Kommentare vor – mit deiner gewohnten Stimme, ohne [#12]-Nummern. Läuft: grün mit Zeit und tanzenden Balken, antippen = Pause. Das Video hält dafür an und läuft danach an derselben Stelle weiter. Noch keine Auswertung da? Dann fasst AI Snip erst zusammen und liest dann vor.
@@ -605,7 +613,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.46
+3.47
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -9237,6 +9245,8 @@ object Einst {
     var videoFuellen by StrP("video_fuellen", "auto")
     /** 3.43: aufgeklappte Playlists (IDs, „wiedergabe“) */
     var playlistsOffen by StrP("playlists_offen", "")
+    /** 3.47: ✨ Mehr – angewählte Auswertungen (Kommentare) */
+    var kommentarMehr by StrP("kommentar_mehr", "")
     var videoMini by BoolP("video_mini", true)
     /** 3.27: 📺 Playlist automatisch weiter · ⏭ SponsorBlock */
     var videoAutoWeiter by BoolP("video_auto_weiter", true)
@@ -37707,18 +37717,46 @@ object Kommentare {
 
     fun mehrDa() = weiter.isNotBlank()
 
+    /** Alles, was die KI kennt: Kommentare + geladene Antworten */
+    fun bekannt() = liste.size + antworten.values.sumOf { it.size }
+
+    /** Zwischenspeicher der letzten Videos – beim zweiten Öffnen keine neuen Anfragen */
+    private class Stand(
+        val liste: List<VideoModul.Kommentar>, val weiter: String, val gesamt: Long, val aus: Boolean,
+        val antworten: Map<String, List<VideoModul.Kommentar>>
+    )
+    private val speicher = LinkedHashMap<String, Stand>()
+
+    private fun sichern() {
+        if (url.isBlank() || liste.isEmpty()) return
+        speicher.remove(url)
+        speicher[url] = Stand(liste, weiter, gesamt, aus, antworten.toMap())
+        while (speicher.size > 8) speicher.remove(speicher.keys.first())
+    }
+
     fun fuer(ctx: Context, u: String) {
         if (u == url && (liste.isNotEmpty() || laedt)) return
         job?.cancel()
+        sichern()
         url = u
+        fehler = null
+        antworten.clear()
+        val c = ctx.applicationContext
+        speicher[u]?.let { s ->
+            liste = s.liste
+            weiter = s.weiter
+            gesamt = s.gesamt
+            aus = s.aus
+            antworten.putAll(s.antworten)
+            laedt = false
+            mehrLaden(c, AUTO)
+            return
+        }
         liste = emptyList()
         gesamt = -1
         weiter = ""
-        fehler = null
         aus = false
-        antworten.clear()
         laedt = true
-        val c = ctx.applicationContext
         bereich.launch {
             try {
                 val s = VideoModul.kommentare(c, u)
@@ -37732,9 +37770,12 @@ object Kommentare {
             }
             laedt = false
             // Ruhig weiterladen, damit die KI mehr sieht
-            mehrLaden(c, 200)
+            mehrLaden(c, AUTO)
         }
     }
+
+    /** Bis hierhin lädt AI Snip von selbst nach (langsam, wie ein Mensch beim Scrollen) */
+    const val AUTO = 1000
 
     private fun modulText(e: Exception): String =
         if (e is AiFehler && (e.message ?: "").contains("Unbekannte Anfrage")) "Für Kommentare bitte das Video-Modul auf 1.3 aktualisieren (Einstellungen → 🔄 Updates)"
@@ -37742,31 +37783,58 @@ object Kommentare {
 
     /** Im Hintergrund bis [bis] Kommentare laden (ruhiges Tempo – sonst sperrt YouTube) */
     fun mehrLaden(ctx: Context, bis: Int): Job? {
-        if (job?.isActive == true) return job
-        if (weiter.isBlank() || liste.size >= bis) return null
+        if (job?.isActive == true) {
+            if (bis <= ziel) return job
+            job?.cancel() // mehr gewünscht („Alle auswerten“) → mit größerem Ziel neu
+        }
+        val offeneAntworten = liste.any { it.antwortenZahl > 0 && it.antworten.isNotBlank() && !antworten.containsKey(it.id) }
+        if ((weiter.isBlank() || liste.size >= bis) && !offeneAntworten) return null
         val u = url
+        val c = ctx.applicationContext
+        ziel = bis
         job = bereich.launch {
             hintergrund = true
+            // Langsam: eine Anfrage alle ~2,5 s (bei einer Sperre sofort aufhören)
+            suspend fun ruhig(): Boolean {
+                if (YtBremse.gesperrt()) return false
+                delay(1_800)
+                return YtBremse.warten(nutzer = true)
+            }
             while (isActive && url == u && weiter.isNotBlank() && liste.size < bis) {
-                // Bis 200 im Hintergrund; mehr nur, wenn du „Alle auswerten“ / „10 weitere“ tippst
-                if (!YtBremse.warten(nutzer = bis > 200)) break
+                if (!ruhig()) break
                 val s = try {
-                    VideoModul.kommentareWeiter(ctx, weiter)
+                    VideoModul.kommentareWeiter(c, weiter)
                 } catch (_: Exception) {
                     break
                 }
                 if (url != u) break
                 liste = (liste + s.liste).distinctBy { it.id.ifBlank { it.autor + it.text.take(40) } }
                 weiter = s.weiter
+                sichern()
+            }
+            // Danach die Antworten der meistdiskutierten Kommentare (YouTube zählt sie in der Gesamtzahl mit)
+            val faeden = liste.filter { it.antwortenZahl > 0 && it.antworten.isNotBlank() && !antworten.containsKey(it.id) }
+                .sortedByDescending { it.antwortenZahl }.take(if (bis > AUTO) 120 else 40)
+            for (k in faeden) {
+                if (!isActive || url != u || !ruhig()) break
+                try {
+                    antworten[k.id] = VideoModul.kommentareWeiter(c, k.antworten).liste
+                } catch (_: Exception) {
+                    break
+                }
+                sichern()
             }
             hintergrund = false
         }
         return job
     }
 
+    /** Warten, bis [n] Kommentare da sind (oder es keine weiteren gibt) – das Nachladen läuft danach weiter */
     suspend fun mindestens(ctx: Context, n: Int) {
-        mehrLaden(ctx, n)?.join()
+        val j = mehrLaden(ctx, maxOf(n, AUTO)) ?: return
+        while (j.isActive && liste.size < n && weiter.isNotBlank()) delay(300)
     }
+    private var ziel = 0
 
     fun antwortenLaden(ctx: Context, k: VideoModul.Kommentar) {
         if (k.antworten.isBlank() || antworten.containsKey(k.id) || antwortenLaedt[k.id] == true) return
@@ -37892,7 +37960,11 @@ object KommentarVorleser {
 
 private fun kommentarZeile(i: Int, k: VideoModul.Kommentar) =
     "[#${i + 1}] ${k.autor}" + (if (k.besitzer) " (Kanal)" else "") + (if (k.likes > 0) " 👍${k.likes}" else "") + ": " +
-        k.text.replace('\n', ' ').take(1500)
+        k.text.replace('\n', ' ').take(1500) +
+        // Antworten darunter eingerückt
+        Kommentare.antworten[k.id].orEmpty().joinToString("") { a ->
+            "\n   ↳ ${a.autor}" + (if (a.besitzer) " (Kanal)" else "") + (if (a.likes > 0) " 👍${a.likes}" else "") + ": " + a.text.replace('\n', ' ').take(600)
+        }
 
 /** Auswertung starten – [quelle] „k“ (Kommentare), „v“ (Video), „b“ (beides) */
 private suspend fun kiFragen(ctx: Context, url: String, titel: String, frage: String, auftrag: String, quelle: String, alle: Boolean) {
@@ -37900,7 +37972,7 @@ private suspend fun kiFragen(ctx: Context, url: String, titel: String, frage: St
     try {
         if (quelle != "v") Kommentare.mindestens(ctx, if (alle) 3000 else 200)
         val liste = Kommentare.liste
-        val schluessel = sha("$url|$auftrag|$quelle|${liste.size / 50}|${Einst.anbieter}|${Einst.sprache}")
+        val schluessel = sha("$url|$auftrag|$quelle|${Kommentare.bekannt() / 50}|${Einst.anbieter}|${Einst.sprache}")
         val schon = KommentarKi.gemerkt(ctx, schluessel)
         val text = if (schon != null) schon else {
             val abschrift = if (quelle == "k") null else KommentarKi.abschrift ?: try {
@@ -37917,7 +37989,7 @@ private suspend fun kiFragen(ctx: Context, url: String, titel: String, frage: St
             KommentarKi.merken(ctx, schluessel, e.text)
             e.text
         }
-        KommentarKi.antworten = listOf(KiAntwort(frage, text, if (schon != null) "gemerkt" else "", if (quelle == "v") 0 else liste.size)) + KommentarKi.antworten
+        KommentarKi.antworten = listOf(KiAntwort(frage, text, if (schon != null) "gemerkt" else "", if (quelle == "v") 0 else Kommentare.bekannt())) + KommentarKi.antworten
     } catch (e: Exception) {
         KommentarKi.antworten = listOf(KiAntwort(frage, "⚠ " + fehlerText(e), "", 0)) + KommentarKi.antworten
     }
@@ -38026,8 +38098,6 @@ private object KommentarAnsicht {
     var quelle by mutableStateOf("k")
     var laenge by mutableStateOf("mittel")
     var frage by mutableStateOf("")
-    /** Zuletzt im ✨ Mehr-Menü gewählt */
-    var mehr by mutableStateOf("")
     var fuer = ""
 }
 
@@ -38138,14 +38208,25 @@ private fun KommentarKiBereich(url: String, titel: String) {
                 modifier = chip.clickable { los("📝 Zusammenfassen", auftragText("zus", KommentarAnsicht.laenge)) }.padding(horizontal = 12.dp, vertical = 6.dp)
             )
             var mehrOffen by remember { mutableStateOf(false) }
-            val letzte = MEHR.firstOrNull { it.first == KommentarAnsicht.mehr }
+            // Mehrfachauswahl – bleibt für die nächsten Videos gemerkt
+            val gewaehlt = Einst.kommentarMehr.split(',').filter { k -> MEHR.any { it.first == k } }
+            val wahl = MEHR.filter { it.first in gewaehlt }
+            fun auswerten() {
+                if (wahl.isEmpty()) return
+                val frage = wahl.joinToString(" · ") { it.second }
+                val auftrag = if (wahl.size == 1) auftragText(wahl[0].first, KommentarAnsicht.laenge)
+                else "Beantworte nacheinander, jeweils mit eigener ## Überschrift:\n" +
+                    wahl.joinToString("\n") { (k, n) -> "## $n: " + auftragText(k, KommentarAnsicht.laenge) }
+                los(frage, auftrag)
+            }
+            val akzent = MaterialTheme.colorScheme.primary
             Box {
                 Row(chip, verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        letzte?.second ?: "✨ Mehr", color = Color.White, style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.clickable {
-                            if (letzte != null) los(letzte.second, auftragText(letzte.first, KommentarAnsicht.laenge)) else mehrOffen = true
-                        }.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                        if (wahl.isEmpty()) "✨ Mehr" else wahl[0].second + if (wahl.size > 1) " +${wahl.size - 1}" else "",
+                        color = Color.White, style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                        modifier = Modifier.clickable { if (wahl.isNotEmpty()) auswerten() else mehrOffen = true }
+                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
                     )
                     Text(
                         "▾", color = Color.White, style = MaterialTheme.typography.labelLarge,
@@ -38154,12 +38235,28 @@ private fun KommentarKiBereich(url: String, titel: String) {
                 }
                 DropdownMenu(expanded = mehrOffen, onDismissRequest = { mehrOffen = false }) {
                     MEHR.forEach { (k, n) ->
-                        DropdownMenuItem(text = { Text(n) }, onClick = {
-                            mehrOffen = false
-                            KommentarAnsicht.mehr = k
-                            los(n, auftragText(k, KommentarAnsicht.laenge))
-                        })
+                        val an = k in gewaehlt
+                        // Antippen = an/aus (Menü bleibt offen) – Angewählte mit Akzent-Hintergrund
+                        DropdownMenuItem(
+                            text = { Text((if (an) "✓ " else "") + n, fontWeight = if (an) FontWeight.Bold else FontWeight.Normal) },
+                            modifier = Modifier.background(if (an) akzent.copy(alpha = 0.35f) else Color.Transparent),
+                            onClick = { Einst.kommentarMehr = (if (an) gewaehlt - k else gewaehlt + k).joinToString(",") }
+                        )
                     }
+                    androidx.compose.material3.HorizontalDivider()
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (wahl.isEmpty()) "Oben antippen zum Auswählen" else "▶ Auswerten (${wahl.size})",
+                                color = if (wahl.isEmpty()) Color.Gray else akzent, fontWeight = FontWeight.Bold
+                            )
+                        },
+                        enabled = wahl.isNotEmpty(),
+                        onClick = {
+                            mehrOffen = false
+                            auswerten()
+                        }
+                    )
                 }
             }
         }
@@ -38196,7 +38293,7 @@ private fun KommentarKiBereich(url: String, titel: String) {
         if (Kommentare.url == url && Kommentare.liste.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "🤖 KI kennt ${Kommentare.liste.size}" + (if (Kommentare.gesamt > 0) " von " + zahlKurzText(Kommentare.gesamt) else "") + " Kommentaren" +
+                    "🤖 KI kennt ${Kommentare.bekannt()}" + (if (Kommentare.gesamt > 0) " von " + zahlKurzText(Kommentare.gesamt) else "") + " Kommentaren" +
                         if (Kommentare.hintergrund) " · lädt weiter …" else "",
                     color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f)
                 )
@@ -39814,6 +39911,11 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.material3.IconButton
 
 /** Treffer aus dem Modul → Video-Zeile */
 fun VideoModul.Treffer.alsTreffer() = VideoTreffer(url, titel, kanal, bild, dauer, datum, live, "yt")
@@ -40166,6 +40268,35 @@ private fun OverlayInhalt() {
     LaunchedEffect(VideoOverlay.seite) { Hochkant.klein = false }
 
     var zug by remember { mutableFloatStateOf(0f) }
+    // ---- Beim Runterscrollen schiebt sich das Video nach oben weg (Ton läuft weiter) ----
+    val dichte = androidx.compose.ui.platform.LocalDensity.current
+    val bildPx = with(dichte) { bildH.toPx() }
+    val maxWeg by androidx.compose.runtime.rememberUpdatedState(bildPx)
+    var weg by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(VideoOverlay.seite) { weg = 0f }
+    val wegJetzt = weg.coerceIn(0f, bildPx)
+    val verbindung = remember {
+        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): Offset {
+                val dy = available.y
+                if (dy >= 0f) return Offset.Zero
+                val alt = weg.coerceIn(0f, maxWeg)
+                val neu = (alt - dy).coerceIn(0f, maxWeg)
+                weg = neu
+                return Offset(0f, -(neu - alt))
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): Offset {
+                val dy = available.y
+                if (dy <= 0f) return Offset.Zero
+                val alt = weg.coerceIn(0f, maxWeg)
+                val neu = (alt - dy).coerceIn(0f, maxWeg)
+                weg = neu
+                return Offset(0f, alt - neu)
+            }
+        }
+    }
+    val wegScope = rememberCoroutineScope()
     Column(
         Modifier
             .fillMaxSize()
@@ -40174,10 +40305,12 @@ private fun OverlayInhalt() {
             .statusBarsPadding()
     ) {
         // ---- Video ganz oben – nach unten wischen = Mini-Player ----
+        Box(Modifier.fillMaxWidth().height(with(dichte) { (bildPx - wegJetzt).toDp() }).clipToBounds()) {
         Bild(
             Modifier
                 .fillMaxWidth()
                 .height(bildH)
+                .offset { androidx.compose.ui.unit.IntOffset(0, -wegJetzt.toInt()) }
                 .graphicsLayer { translationY = zug.coerceAtLeast(0f) * 0.5f }
                 .pointerInput(Unit) {
                     detectVerticalDragGestures(
@@ -40202,13 +40335,34 @@ private fun OverlayInhalt() {
                 }
             }) else null
         )
+        }
         Column(
             Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .background(Brush.verticalGradient(listOf(Color(0xF2201D2B), Color(0xFA14121B))))
                 .navigationBarsPadding()
+                .nestedScroll(verbindung)
         ) {
+            // Video ganz weggescrollt: schmale Leiste mit Bild, Titel, ⏯ und ▲ (zurück zum Video)
+            AnimatedVisibility(wegJetzt >= bildPx - 1f && bildPx > 0f) {
+                Row(
+                    Modifier.fillMaxWidth().background(Color(0xFF14121B)).clickable {
+                        wegScope.launch { androidx.compose.animation.core.animate(weg.coerceIn(0f, bildPx), 0f, animationSpec = tween(300)) { v, _ -> weg = v } }
+                    }.padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    VideoVorschau(Video.bild, 0L, Modifier.size(width = 64.dp, height = 36.dp).clip(RoundedCornerShape(6.dp)))
+                    Text(
+                        Sprecher.titel.ifBlank { Video.titel }, color = Color.White, style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
+                    )
+                    IconButton(onClick = { if (Sprecher.spricht) Sprecher.pause() else Sprecher.weiter(ctx) }) {
+                        WiedergabeSymbol(Sprecher.spricht, Color.White)
+                    }
+                    Text("▲", color = Color.White, fontSize = 18.sp, modifier = Modifier.padding(horizontal = 8.dp))
+                }
+            }
             InfoZeile()
             VideoExtrasKurz()
             // ✂ Nach dem Start öffnen, wenn „Ausschnitt schneiden“ gewählt war
@@ -40286,8 +40440,12 @@ private fun InfoZeile() {
                 Sprecher.ausklingen(ctx)
             }
         }
-        // ＋ Abonnieren / Kanal ansehen
+        // ＋ Abonnieren / Kanal ansehen · ⓘ Bedienung als Pille
         val kanalId = kanalIdAus(yt?.optString("kanalUrl").orEmpty())
+        val info = ganz && yt != null
+        var infoOffen by remember { mutableStateOf(false) }
+        val infoText = "📝 = Worum geht's? (KI-Zusammenfassung aus den Untertiteln, mit Fragen-Chat) · 🎧 = Nur Ton · 📺＋ = Playlist"
+        if (kanalId == null && info) Row(Modifier.padding(top = 2.dp)) { InfoPilleKnopf("ⓘ", infoOffen, dunkel = true) { infoOffen = !infoOffen } }
         if (kanalId != null) {
             Abos.laden(ctx)
             val hat = Abos.hat(kanalId)
@@ -40310,14 +40468,10 @@ private fun InfoZeile() {
                         Navi.tab("videos")
                     }.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
+                if (info) InfoPilleKnopf("ⓘ", infoOffen, dunkel = true) { infoOffen = !infoOffen }
             }
         }
-        if (ganz && yt != null) {
-            Text(
-                "📝 = Worum geht's? (KI-Zusammenfassung aus den Untertiteln, mit Fragen-Chat) · 🎧 = Nur Ton · 📺＋ = Playlist",
-                color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp)
-            )
-        }
+        if (info) InfoPilleText(infoText, infoOffen, dunkel = true)
     }
 }
 
