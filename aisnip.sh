@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.45 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.46 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,14 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.46 – Kommentare vorlesen
+
+- 🔊 **Vorlesen:** Neben „Kurz · Mittel · Ausführlich“ liest ein auffälliger Knopf die Auswertung der Kommentare vor – mit deiner gewohnten Stimme, ohne [#12]-Nummern. Läuft: grün mit Zeit und tanzenden Balken, antippen = Pause. Das Video hält dafür an und läuft danach an derselben Stelle weiter. Noch keine Auswertung da? Dann fasst AI Snip erst zusammen und liest dann vor.
+- ✨ **Mehr ▾:** Stimmung, Häufigste Fragen, Pro & Contra, Korrekturen – neu: 🔥 Meistgelikte Meinungen und 💡 Was fehlt im Video? Die zuletzt gewählte steht auf dem Knopf und lässt sich direkt wiederholen.
+- 🔊 📋 **In jeder Antwort-Karte:** vorlesen oder kopieren.
+- ⌨ **Großer Anfangsbuchstabe:** Im Antwortfeld der Chats (und beim Fragen an die KI, Übersetzer, Playlist-Namen) beginnt die Tastatur jetzt mit einem Großbuchstaben.
+- 🐞 **Falscher Titel nach dem Weiterspringen der Playlist:** Titel, Kanal und Kommentare folgen jetzt dem laufenden Video.
+
 ## Neu in AI Snip 3.45 – Videos laufen weiter
 
 - 🐞 **„Das Video lässt sich hier nicht abspielen (ERROR_CODE_IO_BAD_HTTP_STATUS)“:** YouTube-Adressen laufen nach einiger Zeit ab, oder das Netz wechselt (WLAN ↔ Mobil). AI Snip holt jetzt automatisch eine frische Adresse und spielt an derselben Stelle weiter – ohne Fehlermeldung.
@@ -596,7 +604,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.45
+3.46
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -3318,7 +3326,7 @@ private fun AndereAppKarte(pkg: String, l: List<Msg>) {
                             if (laeuft) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                             else IconButton(onClick = { fragen(frage) }, enabled = frage.isNotBlank()) { Text("➤") }
                         },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardOptions = KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { fragen(frage) }),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -10765,7 +10773,7 @@ fun FeilenLeiste(
                         }
                     }
                 },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardOptions = KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { eigenerWunsch(eigen) }),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -11914,6 +11922,8 @@ object Hoerliste {
 
     /** Ein Artikel ist zu Ende vorgelesen (vom Sprecher). */
     fun ende(ctx: Context) {
+        // 🔊 Kommentar-Zusammenfassung zu Ende vorgelesen → Video läuft weiter
+        KommentarVorleser.fertig(ctx)
         val a = aktuell ?: return
         if (Sprecher.textId != a) return
         val c = ctx.applicationContext
@@ -24967,6 +24977,7 @@ fun UebersetzerScreen(onBack: () -> Unit, oeffne: (String) -> Unit = {}, scroll:
 
     Seite("🌍 Übersetzer", onBack, scroll, hinweis = hinweis) {
         OutlinedTextField(
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
             value = eingabe,
             onValueChange = { eingabe = it },
             label = { Text("Text in beliebiger Sprache") },
@@ -25407,7 +25418,7 @@ fun AntwortFeld(
                     }
                 }
             },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardOptions = KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { if (sendenAktiv) senden() }),
             modifier = Modifier.fillMaxWidth().focusRequester(fokus).onFocusChanged { hatFokus = it.isFocused }
         )
@@ -28838,6 +28849,7 @@ val HILFE = listOf(
         "⏭ SponsorBlock: überspringt Sponsor, Eigenwerbung, Abo-Bitten (einstellbar unter 🎬 Video-Player). Nach dem Sprung kurz „↶“ = doch ansehen. „ohne Sponsor 8:40“ zeigt vorher die echte Länge.",
         "🖼 Zeitleiste: Die dünne Linie ganz unten im Video lässt sich trotzdem gut greifen. Beim Ziehen zeigt eine Blase ein kleines Bild der Stelle, Zeit und Kapitel; grüne Stücke = SponsorBlock, kleine Lücken = Kapitel. Finger beim Ziehen nach oben wegziehen = Feinsuche (5× langsamer). Antippen = direkt dorthin springen. Bilder bei YouTube ab Video-Modul 1.4.",
         "📖 Im Video den Titel antippen: ganzer Titel, Beschreibung, Aufrufe und Likes – darunter 💬 Kommentare (aufklappbar) bzw. bei Livestreams der 🔴 Live-Chat. Nochmal antippen = zurück zu den Vorschlägen.",
+        "🔊 Kommentare vorlesen: Knopf rechts neben „Kurz · Mittel · Ausführlich“ (oder 🔊 in einer Antwort-Karte). Das Video pausiert und läuft danach weiter. ✨ Mehr ▾ = Stimmung, Fragen, Pro & Contra, Korrekturen, Meistgelikte, Was fehlt.",
         "💬 Kommentare mit KI: Oben das Fragefeld (Fragen an 🎬 Video · 💬 Kommentare · Beides), darunter Schnellknöpfe (Zusammenfassen in Kurz/Mittel/Ausführlich, Stimmung, häufigste Fragen, Pro & Contra, Korrekturen). Angezeigt werden 10 Kommentare, „▾ 10 weitere“ lädt nach – die KI sieht im Hintergrund viel mehr (Anzeige „KI kennt …“, „Alle auswerten“ = bis 3.000). Nummern wie #12 in der Antwort antippen = Kommentar ansehen. Lange drücken auf einen Kommentar = Kopieren, Übersetzen, KI fragen.",
         "🔍 Zoomen im Video: zwei Finger spreizen = hineinzoomen (bis 4×, zur Stelle zwischen den Fingern), mit zwei Fingern ziehen = Ausschnitt verschieben. Rastet bei „⤢ Füllt“ und 1× ein, zwei Finger doppelt tippen = 1×. Oben links zeigt ein Mini-Bild den Ausschnitt. Gilt nur fürs aktuelle Video.",
         "⤢ Schwarze Ränder: Hat ein Video eingebaute schwarze Balken, erkennt AI Snip sie nach ein paar Sekunden und blendet sie aus – im Vollbild und im Hochformat (der Player wird dann flacher, mehr Platz für die Liste). Knopf unten rechts: Auto · Füllen (ganzer Bildschirm, schneidet ggf. etwas ab) · Ganz (nie zoomen).",
@@ -37604,6 +37616,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import androidx.compose.foundation.layout.Spacer
 
 // =====================================================================
 // 🎨 Kanalfarben – jeder Kanal hat seine eigene Farbe (wählbar unter Abos → ⋮ → 🎨)
@@ -37775,6 +37788,8 @@ private class KiAntwort(val frage: String, val text: String, val herkunft: Strin
 private object KommentarKi {
     var antworten by mutableStateOf<List<KiAntwort>>(emptyList())
     var laeuft by mutableStateOf<String?>(null)
+    /** Neueste brauchbare Antwort (zum 🔊 Vorlesen) */
+    fun neueste() = antworten.firstOrNull { !it.text.startsWith("⚠") }
     var fuer = ""
     var abschrift: String? = null
     private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences("kommentar_ki", Context.MODE_PRIVATE)
@@ -37811,13 +37826,65 @@ private fun auftragText(art: String, laenge: String = "mittel"): String = when (
     "fragen" -> "Welche Fragen stellen die Zuschauer am häufigsten? Gruppiere ähnliche Fragen und nenne grob, wie oft sie vorkommen."
     "procontra" -> "Stelle die Argumente der Zuschauer dafür und dagegen gegenüber (## Pro, ## Contra)."
     "korrektur" -> "Welche Korrekturen, Ergänzungen oder Widersprüche zum Video nennen die Zuschauer? Schätze ein, wie plausibel sie sind."
+    "likes" -> "Welche Meinungen bekommen die meisten Likes? Nenne die 5 meistgelikten Kommentare sinngemäß mit Like-Zahl und worauf sie sich beziehen."
+    "fehlt" -> "Was vermissen die Zuschauer im Video? Welche Themen, Belege oder Gegenstimmen fehlen ihrer Meinung nach?"
     else -> art
 }
 
-private val SCHNELL = listOf(
-    "zus" to "📝 Zusammenfassen", "stimmung" to "😊 Stimmung", "fragen" to "❓ Häufigste Fragen",
-    "procontra" to "⚖ Pro & Contra", "korrektur" to "🔍 Korrekturen"
+/** ✨ Mehr ▾ – weitere Auswertungen neben „📝 Zusammenfassen“ */
+private val MEHR = listOf(
+    "stimmung" to "😊 Stimmung", "fragen" to "❓ Häufigste Fragen", "procontra" to "⚖ Pro & Contra",
+    "korrektur" to "✏ Korrekturen", "likes" to "🔥 Meistgelikte Meinungen", "fehlt" to "💡 Was fehlt im Video?"
 )
+
+/**
+ * 🔊 Kommentar-Auswertung vorlesen (gleiche Stimme wie bei den News).
+ * Läuft das Video, wird es dafür angehalten und nach dem Vorlesen an derselben Stelle fortgesetzt.
+ */
+object KommentarVorleser {
+    var id by mutableStateOf<String?>(null)
+        private set
+    private var video: String? = null
+    private var vTitel = ""
+    private var vBild = ""
+    private val bereich = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    fun aktiv() = id != null && Sprecher.textId == id
+
+    /** [#12]-Verweise und Ähnliches weglassen */
+    private fun sauber(t: String) = t.replace(Regex("\\s*\\[#\\d+(?:\\s*,\\s*#\\d+)*]"), "")
+
+    fun lesen(ctx: Context, frage: String, text: String) {
+        val c = ctx.applicationContext
+        if (Sprecher.modus == Modus.VIDEO && Sprecher.videoSeite.isNotEmpty()) {
+            // Nur fortsetzen, wenn das Video gerade lief
+            video = Sprecher.videoSeite.takeIf { Sprecher.spricht }
+            vTitel = Sprecher.titel
+            vBild = Video.bild
+        } else if (!aktiv()) video = null
+        val tid = "kommentare:" + System.currentTimeMillis()
+        id = tid
+        Sprecher.vorlesen(c, tid, "💬 " + frage.ifBlank { "Kommentare" }, sauber(text))
+    }
+
+    fun umschalten(ctx: Context) {
+        if (Sprecher.spricht) Sprecher.pause() else Sprecher.weiter(ctx)
+    }
+
+    /** Vom Sprecher am Textende gemeldet */
+    fun fertig(ctx: Context) {
+        val tid = id ?: return
+        if (Sprecher.textId != tid) return
+        id = null
+        val v = video ?: return
+        video = null
+        val c = ctx.applicationContext
+        bereich.launch {
+            delay(400)
+            VideoStart.laden(c, v, vTitel, vBild)
+        }
+    }
+}
 
 private fun kommentarZeile(i: Int, k: VideoModul.Kommentar) =
     "[#${i + 1}] ${k.autor}" + (if (k.besitzer) " (Kanal)" else "") + (if (k.likes > 0) " 👍${k.likes}" else "") + ": " +
@@ -37955,6 +38022,8 @@ private object KommentarAnsicht {
     var quelle by mutableStateOf("k")
     var laenge by mutableStateOf("mittel")
     var frage by mutableStateOf("")
+    /** Zuletzt im ✨ Mehr-Menü gewählt */
+    var mehr by mutableStateOf("")
     var fuer = ""
 }
 
@@ -38035,7 +38104,7 @@ private fun KommentarKiBereich(url: String, titel: String) {
                 }) { Text("➤", fontSize = 18.sp) }
             },
             colors = weiss, shape = RoundedCornerShape(24.dp), maxLines = 4,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardOptions = KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = {
                 val f = KommentarAnsicht.frage.trim()
                 if (f.isNotBlank()) {
@@ -38057,14 +38126,45 @@ private fun KommentarKiBereich(url: String, titel: String) {
                 )
             }
         }
-        // Schnellknöpfe
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SCHNELL.forEach { (k, n) ->
-                Text(
-                    n, color = Color.White, style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                        .clickable { los(n, auftragText(k, KommentarAnsicht.laenge)) }.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
+        // 📝 Zusammenfassen · ✨ Mehr ▾ (zuletzt gewählte Auswertung direkt wiederholen)
+        val chip = Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                "📝 Zusammenfassen", color = Color.White, style = MaterialTheme.typography.labelLarge,
+                modifier = chip.clickable { los("📝 Zusammenfassen", auftragText("zus", KommentarAnsicht.laenge)) }.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+            var mehrOffen by remember { mutableStateOf(false) }
+            val letzte = MEHR.firstOrNull { it.first == KommentarAnsicht.mehr }
+            Box {
+                Row(chip, verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        letzte?.second ?: "✨ Mehr", color = Color.White, style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.clickable {
+                            if (letzte != null) los(letzte.second, auftragText(letzte.first, KommentarAnsicht.laenge)) else mehrOffen = true
+                        }.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                    )
+                    Text(
+                        "▾", color = Color.White, style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.clickable { mehrOffen = true }.padding(start = 4.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
+                    )
+                }
+                DropdownMenu(expanded = mehrOffen, onDismissRequest = { mehrOffen = false }) {
+                    MEHR.forEach { (k, n) ->
+                        DropdownMenuItem(text = { Text(n) }, onClick = {
+                            mehrOffen = false
+                            KommentarAnsicht.mehr = k
+                            los(n, auftragText(k, KommentarAnsicht.laenge))
+                        })
+                    }
+                }
+            }
+        }
+        // Länge · 🔊 Vorlesen
+        var nachherLesen by remember { mutableStateOf(false) }
+        LaunchedEffect(KommentarKi.laeuft, KommentarKi.antworten.size) {
+            if (nachherLesen && KommentarKi.laeuft == null) {
+                nachherLesen = false
+                KommentarKi.neueste()?.let { KommentarVorleser.lesen(ctx, it.frage, it.text) }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -38076,6 +38176,16 @@ private fun KommentarKiBereich(url: String, titel: String) {
                     modifier = Modifier.clip(RoundedCornerShape(50)).background(if (an) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.1f))
                         .clickable { KommentarAnsicht.laenge = k }.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
+            }
+            Spacer(Modifier.weight(1f))
+            VorleseKnopf {
+                val a = KommentarKi.neueste()
+                if (a != null) KommentarVorleser.lesen(ctx, a.frage, a.text)
+                else {
+                    // Noch nichts da: erst zusammenfassen, dann vorlesen
+                    nachherLesen = true
+                    los("📝 Zusammenfassen", auftragText("zus", KommentarAnsicht.laenge))
+                }
             }
         }
         // Was kennt die KI?
@@ -38115,16 +38225,60 @@ private fun KommentarKiBereich(url: String, titel: String) {
     }
 }
 
+/** 🔊 Vorlesen – während es läuft grün mit Zeit und tanzenden Balken (antippen = Pause/weiter) */
+@Composable
+private fun VorleseKnopf(starten: () -> Unit) {
+    val ctx = LocalContext.current
+    val aktiv = KommentarVorleser.aktiv()
+    val spricht = aktiv && Sprecher.spricht
+    var sek by remember(KommentarVorleser.id) { mutableStateOf(0) }
+    LaunchedEffect(spricht) {
+        while (spricht) {
+            delay(1_000)
+            sek++
+        }
+    }
+    val akzent = MaterialTheme.colorScheme.primary
+    Row(
+        Modifier.clip(RoundedCornerShape(50)).background(if (aktiv) SPIELT_GRUEN.copy(alpha = 0.25f) else akzent)
+            .clickable { if (aktiv) KommentarVorleser.umschalten(ctx) else starten() }
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (aktiv) {
+            SpieltBalken(laeuft = spricht)
+            Text(
+                (if (spricht) "  ⏸ " else "  ▶ ") + "%d:%02d".format(sek / 60, sek % 60),
+                color = SPIELT_GRUEN, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold
+            )
+        } else {
+            Text("🔊 Vorlesen", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
 @Composable
 private fun KiAntwortKarte(a: KiAntwort) {
+    val ctx = LocalContext.current
+    val ablage = LocalClipboardManager.current
     var zeige by remember { mutableStateOf<Int?>(null) }
     val nummern = remember(a.text) { Regex("\\[#(\\d+)]").findAll(a.text).map { it.groupValues[1].toInt() }.distinct().take(12).toList() }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                "❓ " + a.frage + (if (a.basis > 0) " · aus ${a.basis} Kommentaren" else "") + (if (a.herkunft.isNotBlank()) " · ${a.herkunft}" else ""),
-                style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "❓ " + a.frage + (if (a.basis > 0) " · aus ${a.basis} Kommentaren" else "") + (if (a.herkunft.isNotBlank()) " · ${a.herkunft}" else ""),
+                    style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
+                )
+                // 🔊 diese Antwort vorlesen · 📋 kopieren
+                Text("🔊", fontSize = 18.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                    KommentarVorleser.lesen(ctx, a.frage, a.text)
+                }.padding(6.dp))
+                Text("📋", fontSize = 18.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                    ablage.setText(AnnotatedString(a.frage + "\n\n" + a.text))
+                    android.widget.Toast.makeText(ctx, "Kopiert", android.widget.Toast.LENGTH_SHORT).show()
+                }.padding(6.dp))
+            }
             Formatiert(a.text)
             if (nummern.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 nummern.forEach { n ->
@@ -38864,6 +39018,7 @@ object VideoListe {
         }
         val e = liste.firstOrNull { it.url == url } ?: return
         aktuell = url
+        VideoOverlay.folgen(e)
         VideoStart.starten(ctx, e.url, e.titel, e.bild, Sprecher.nurTon && Sprecher.modus == Modus.VIDEO)
     }
 
@@ -39692,6 +39847,14 @@ object VideoOverlay {
     private var aehnlichFuer = ""
     /** Videos, deren „Ähnliche“ schon geholt wurden (für endloses Nachladen) */
     private val erweitert = mutableSetOf<String>()
+
+    /** 📺 Playlist ist automatisch weitergesprungen: Titel, Kanal, Kommentare folgen dem laufenden Video */
+    fun folgen(e: VideoEintrag) {
+        if (seite == e.url) return
+        seite = e.url
+        treffer = VideoTreffer(e.url, e.titel, e.kanal, e.bild, e.dauer, e.datum, false, "yt")
+        fehler = null
+    }
 
     /** Ein Video aus der Liste darunter nehmen (z. B. aus „Weiterschauen“ ausgeblendet) */
     fun ausListe(url: String) {
@@ -41911,7 +42074,7 @@ private fun AboZeile(a: Abo) {
                             FilterChip(selected = neu == g, onClick = { neu = g }, label = { Text(g.ifBlank { "Ohne" }) })
                         }
                     }
-                    OutlinedTextField(neu, { neu = it }, singleLine = true, placeholder = { Text("Neue Gruppe, z. B. Nachrichten") })
+                    OutlinedTextField(neu, { neu = it }, singleLine = true, placeholder = { Text("Neue Gruppe, z. B. Nachrichten") }, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences))
                 }
             },
             confirmButton = {
@@ -42161,7 +42324,7 @@ private fun PlaylistKarte(p: Playlists.Pl, rollen: LazyListState) {
         AlertDialog(
             onDismissRequest = { umbenennen = false },
             title = { Text("Playlist umbenennen") },
-            text = { OutlinedTextField(n, { n = it }, singleLine = true) },
+            text = { OutlinedTextField(n, { n = it }, singleLine = true, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences)) },
             confirmButton = { TextButton(onClick = { Playlists.umbenennen(p.id, n); umbenennen = false }) { Text("OK") } },
             dismissButton = { TextButton(onClick = { umbenennen = false }) { Text("Abbrechen") } }
         )
@@ -42178,7 +42341,7 @@ private fun NeuePlaylist() {
         AlertDialog(
             onDismissRequest = { offen = false },
             title = { Text("Neue Playlist") },
-            text = { OutlinedTextField(n, { n = it }, singleLine = true, placeholder = { Text("z. B. Doku-Abend") }) },
+            text = { OutlinedTextField(n, { n = it }, singleLine = true, placeholder = { Text("z. B. Doku-Abend") }, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences)) },
             confirmButton = { TextButton(onClick = { Playlists.neu(ctx, n); offen = false }) { Text("Anlegen") } },
             dismissButton = { TextButton(onClick = { offen = false }) { Text("Abbrechen") } }
         )
@@ -42207,7 +42370,7 @@ fun PlaylistWahlDialog(e: VideoEintrag, schliessen: () -> Unit) {
                     ) { Text((if (drin) "✓ " else "") + p.name) }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(neu, { neu = it }, singleLine = true, placeholder = { Text("Neue Playlist") }, modifier = Modifier.weight(1f))
+                    OutlinedTextField(neu, { neu = it }, singleLine = true, placeholder = { Text("Neue Playlist") }, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences), modifier = Modifier.weight(1f))
                     TextButton(enabled = neu.isNotBlank(), onClick = {
                         val id = Playlists.neu(ctx, neu)
                         Playlists.dazu(ctx, id, e)
