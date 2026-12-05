@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.41 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.42 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,12 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.42 – Feed kompakter
+
+- 📐 **Mehr Platz für Videos:** Karten gehen bis 5 dp an den Rand, weniger Innenabstand, kleinere Lücke über „Heute“ & Co.
+- 📝 **Titel dreizeilig**, die Symbole darunter eine Stufe kleiner.
+- 🐞 **Absturz beim Video behoben:** Bei manchen Videos mit schwarzen Rändern beendete sich die App (Rundungsfehler beim automatischen Zoom).
+
 ## Neu in AI Snip 3.41 – Beendete Lives
 
 - ✅ **„Beendet“ statt LIVE:** Ist ein Livestream vorbei, steht auf dem Bild ein grünes „✓ Beendet“ mit der Länge – und er verschwindet aus „🔴 Jetzt live“.
@@ -569,7 +575,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.41
+3.42
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -27642,7 +27648,7 @@ val FEHLERCODES = listOf(
     "E755" to "Video-Modul: Download fehlgeschlagen",
     "E756" to "YouTube: Abspiel-Anleitung (DASH) unlesbar",
     "E757" to "Videos zum Thema: Suche fehlgeschlagen",
-    "E770" to "Video-Zoom: Standbild zur Rand-Erkennung nicht lesbar",
+    "E770" to "Video-Zoom: Standbild nicht lesbar oder Zoom-Berechnung fehlgeschlagen",
     "E769" to "Live-Chat nicht abrufbar (vom Kanal abgeschaltet oder YouTube antwortet nicht)",
     "E768" to "Link-Vorschau: Seite nicht ladbar (Karte zeigt nur die Adresse)",
     "E767" to "Sprachnachricht: Tonwelle nicht berechenbar (Datei unlesbar)",
@@ -37026,7 +37032,7 @@ fun VideoKachel(t0: VideoTreffer, kanalId: String? = null, ausblenden: (() -> Un
             Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        t.titel, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        t.titel, style = MaterialTheme.typography.bodyLarge, maxLines = 3, overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (gesehen) 0.6f else 1f)
                     )
                     Meta()
@@ -37044,7 +37050,7 @@ fun VideoKachel(t0: VideoTreffer, kanalId: String? = null, ausblenden: (() -> Un
                 Column(Modifier.weight(1f).heightIn(min = bildH).padding(start = 10.dp), verticalArrangement = Arrangement.SpaceBetween) {
                     Column {
                         Text(
-                            t.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            t.titel, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (gesehen) 0.6f else 1f)
                         )
                         Meta()
@@ -37061,19 +37067,19 @@ fun VideoKachel(t0: VideoTreffer, kanalId: String? = null, ausblenden: (() -> Un
 private fun KachelSymbol(text: String, an: Boolean, punkte: Boolean = false, tun: () -> Unit) {
     val farbe = if (an) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
     Box(
-        Modifier.size(42.dp).clip(RoundedCornerShape(50)).clickable { tun() },
+        Modifier.size(36.dp).clip(RoundedCornerShape(50)).clickable { tun() },
         contentAlignment = Alignment.Center
     ) {
         if (punkte) {
             // ⋮ kräftig gezeichnet: drei dicke Punkte
-            androidx.compose.foundation.Canvas(Modifier.size(width = 8.dp, height = 22.dp)) {
-                val r = 2.7.dp.toPx()
+            androidx.compose.foundation.Canvas(Modifier.size(width = 7.dp, height = 19.dp)) {
+                val r = 2.4.dp.toPx()
                 listOf(r, size.height / 2f, size.height - r).forEach { y ->
                     drawCircle(farbe, radius = r, center = androidx.compose.ui.geometry.Offset(size.width / 2f, y))
                 }
             }
         } else {
-            Text(text, fontSize = 20.sp, color = farbe)
+            Text(text, fontSize = 17.sp, color = farbe)
         }
         if (an) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 1.dp).size(6.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary))
     }
@@ -40318,6 +40324,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import androidx.compose.ui.layout.layout
 
 // =====================================================================
 // 📺 Reiter „Videos“: Feed · Abos · Playlists · Suche
@@ -41323,7 +41330,7 @@ private fun LazyListScope.feedListe() {
         if (g != letzte) {
             letzte = g
             item(key = "tag_" + g) {
-                Text(g, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
+                Text(g, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
             }
         }
         item(key = "f_" + v.t.url) {
@@ -41385,7 +41392,7 @@ private fun FeedZeile(t: VideoTreffer, kanalId: String, liste: List<VideoTreffer
     val ctx = LocalContext.current
     val akzent = MaterialTheme.colorScheme.primary
     WischWeg(
-        onWeg = { VideoFeed.ausblenden(ctx, t.url) }, text = "Ausblenden",
+        onWeg = { VideoFeed.ausblenden(ctx, t.url) }, text = "Ausblenden", modifier = Modifier.randNah(),
         onLinks = { VideoListe.dazu(ctx, t.eintrag()) }, linksText = "📺 In die Wiedergabe", linksFarbe = akzent
     ) {
         if (neu) LaunchedEffect(t.url) { VideoFeed.zeigen(t.url) }
@@ -41635,7 +41642,7 @@ private fun KanalAnsicht(id: String, name: String) {
         }
         if (laedt) VideoPlatzhalter(4)
         videos.forEachIndexed { i, t ->
-            KachelFlaeche(false, i % 2 == 1) {
+            KachelFlaeche(false, i % 2 == 1, Modifier.randNah()) {
                 VideoKachel(t, id) {
                     VideoListe.verlassen()
                     VideoOverlay.oeffnen(ctx, t, videos, titel)
@@ -41929,7 +41936,7 @@ private fun SuchKopf(listState: LazyListState) {
 @Composable
 private fun SuchZeile(t: VideoTreffer, liste: List<VideoTreffer>, dunkel: Boolean) {
     val ctx = LocalContext.current
-    KachelFlaeche(false, dunkel) {
+    KachelFlaeche(false, dunkel, Modifier.randNah()) {
         VideoKachel(t) {
             VideoListe.verlassen()
             VideoOverlay.oeffnen(ctx, t, liste, "Suche") {
@@ -41954,7 +41961,7 @@ fun GemerktChips(anzahlGemerkt: Int? = null) {
 
 /** Dezent getönte Fläche um ein Video (🆕 neu: kräftiger, mit Farbstreifen links) – mit Luft zum nächsten */
 @Composable
-fun KachelFlaeche(neu: Boolean, dunkel: Boolean = false, inhalt: @Composable () -> Unit) {
+fun KachelFlaeche(neu: Boolean, dunkel: Boolean = false, modifier: Modifier = Modifier, inhalt: @Composable () -> Unit) {
     val akzent = MaterialTheme.colorScheme.primary
     // Im Wechsel hell / dunkel – so sind die Videos klar getrennt
     val grund = when {
@@ -41964,12 +41971,20 @@ fun KachelFlaeche(neu: Boolean, dunkel: Boolean = false, inhalt: @Composable () 
     }
     // Ohne Intrinsics gemessen (sonst werden Zeilen mit langem Titel unten abgeschnitten); 🆕-Streifen wird gezeichnet
     Box(
-        Modifier.fillMaxWidth().padding(vertical = 1.dp)
+        modifier.fillMaxWidth().padding(vertical = 1.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(grund)
             .drawBehind { if (neu) drawRect(akzent, size = androidx.compose.ui.geometry.Size(4.dp.toPx(), size.height)) }
-            .padding(start = if (neu) 12.dp else 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
+            .padding(start = if (neu) 9.dp else 5.dp, end = 5.dp, top = 5.dp, bottom = 5.dp)
     ) { inhalt() }
+}
+
+/** Video-Karten näher an den Bildschirmrand: 5 dp statt 16 dp (Suchfeld & Reiter bleiben eingerückt) */
+fun Modifier.randNah(): Modifier = layout { m, c ->
+    val extra = 11.dp.roundToPx()
+    val breit = if (c.hasBoundedWidth) c.maxWidth + 2 * extra else c.maxWidth
+    val p = m.measure(c.copy(minWidth = breit, maxWidth = breit))
+    layout(c.maxWidth, p.height) { p.place(-extra, 0) }
 }
 
 /** ⟳ dreht sich, solange geladen wird */
@@ -43919,14 +43934,24 @@ object Zoom {
     /** Verschiebung so begrenzen, dass kein Schwarz hereinrutscht */
     fun begrenzen(bw: Float, bh: Float, s: Float, tx: Float, ty: Float): Triple<Float, Float, Float> {
         val r = inhaltRechteck(bw, bh)
-        fun eine(a: Float, b: Float, t: Float, platz: Float): Float =
-            if (s * (b - a) >= platz) t.coerceIn(platz / 2f - s * b, -platz / 2f - s * a) else -s * (a + b) / 2f
+        // Rundungssicher: ist der Bereich (fast) leer, einfach mittig – nie ein Absturz
+        fun eine(a: Float, b: Float, t: Float, platz: Float): Float {
+            val min = platz / 2f - s * b
+            val max = -platz / 2f - s * a
+            val mitte = -s * (a + b) / 2f
+            if (t.isNaN() || min.isNaN() || max.isNaN()) return 0f
+            return if (min < max) t.coerceIn(min, max) else mitte
+        }
         return Triple(s, eine(r[0], r[2], tx, bw), eine(r[1], r[3], ty, bh))
     }
 
     /** Wirksamer Zoom (Skala, X, Y) */
-    fun aktuell(bw: Float, bh: Float): Triple<Float, Float, Float> =
+    fun aktuell(bw: Float, bh: Float): Triple<Float, Float, Float> = try {
         if (manuell) Triple(skala, versatzX, versatzY) else auto(bw, bh)
+    } catch (e: Exception) {
+        DevLog.log("E770", "Video-Zoom: Berechnung fehlgeschlagen", e)
+        Triple(1f, 0f, 0f)
+    }
 
     /** Seitenverhältnis des sichtbaren Inhalts (für die Player-Höhe im Hochformat) – null = normal */
     fun inhaltVerhaeltnis(): Float? {
