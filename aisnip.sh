@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI Snip 3.44 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
+# AI Snip 3.45 – erzeugt das komplette Android-Projekt im Ordner "aisnip".
 # Entwickelt von Mishka Rockheart.
 set -e
 rm -rf aisnip
@@ -25,6 +25,10 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "NEUES.md")"
 cat > 'NEUES.md' <<'AISNIP_EOF'
+## Neu in AI Snip 3.45 – Videos laufen weiter
+
+- 🐞 **„Das Video lässt sich hier nicht abspielen (ERROR_CODE_IO_BAD_HTTP_STATUS)“:** YouTube-Adressen laufen nach einiger Zeit ab, oder das Netz wechselt (WLAN ↔ Mobil). AI Snip holt jetzt automatisch eine frische Adresse und spielt an derselben Stelle weiter – ohne Fehlermeldung.
+
 ## Neu in AI Snip 3.44 – Playlists: großer ▶ & Aufräumen
 
 - ▶ **Großer Abspiel-Knopf:** runder Knopf mit großem Dreieck. Beim Start leuchtet das Dreieck grün auf, ein Ring pulst nach außen, der Knopf federt.
@@ -591,7 +595,7 @@ AISNIP_EOF
 
 mkdir -p "$(dirname "VERSION")"
 cat > 'VERSION' <<'AISNIP_EOF'
-3.44
+3.45
 AISNIP_EOF
 
 mkdir -p "$(dirname "app/build.gradle.kts")"
@@ -21136,6 +21140,33 @@ object Sprecher {
 
                 override fun onPlayerError(error: PlaybackException) {
                     if (gen != generation) return
+                    // YouTube-Adressen laufen nach einiger Zeit ab (HTTP 403) oder das Netz wechselt:
+                    // einmal still neu holen und an derselben Stelle weitermachen
+                    val seite = videoSeite
+                    val netz = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                    val jetzt = System.currentTimeMillis()
+                    if (ytDaten != null && netz && seite.isNotEmpty() && jetzt - (neuGeholt[seite] ?: 0L) > 120_000L) {
+                        neuGeholt[seite] = jetzt
+                        VideoModul.vergessen(seite)
+                        DevLog.log("E488", "Video-Adresse abgelaufen (${error.errorCodeName}) – wird neu geholt")
+                        exo?.let { if (it.currentPosition > 0) posMs = it.currentPosition }
+                        laedt = true
+                        val t = titel
+                        val nt = nurTon
+                        bereich.launch {
+                            allesStoppen() // merkt die Stelle
+                            laedt = true
+                            val r = VideoStart.laden(c, seite, t, Video.bild, nt)
+                            laedt = false
+                            if (r != null && r != "YT_APP") {
+                                DevLog.log("E488", "Video neu holen fehlgeschlagen: $r")
+                                Toast.makeText(c, "Video: " + r.substringAfter(": "), Toast.LENGTH_LONG).show()
+                            }
+                        }
+                        return
+                    }
                     laedt = false
                     spricht = false
                     videoFehler = "Das Video lässt sich hier nicht abspielen (${error.errorCodeName})."
@@ -21170,6 +21201,9 @@ object Sprecher {
         // Steuerung in Benachrichtigung & Sperrbildschirm (hält auch den Ton im Hintergrund am Leben)
         if (Einst.videoBenachrichtigung) VorleseService.start(c)
     }
+
+    /** Wann ein Video zuletzt wegen abgelaufener Adresse neu geholt wurde (höchstens alle 2 Min.) */
+    private val neuGeholt = mutableMapOf<String, Long>()
 
     private val flaechen = mutableListOf<Surface>()
 
