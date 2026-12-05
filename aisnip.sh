@@ -18667,6 +18667,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import java.io.File
+import androidx.compose.foundation.gestures.detectTapGestures
 
 /**
  * 🎙 Eigene Sprachnachricht aufnehmen (Opus/OGG wie bei WhatsApp).
@@ -19032,7 +19033,7 @@ fun TonBalken(
     androidx.compose.foundation.Canvas(
         modifier.then(
             if (onSprung != null) Modifier.pointerInput(Unit) {
-                androidx.compose.foundation.gestures.detectTapGestures { o -> onSprung((o.x / size.width).coerceIn(0f, 1f)) }
+                detectTapGestures { o -> onSprung((o.x / size.width).coerceIn(0f, 1f)) }
             } else Modifier
         )
     ) {
