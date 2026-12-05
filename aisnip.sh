@@ -32,6 +32,7 @@ cat > 'NEUES.md' <<'AISNIP_EOF'
 - 🔎 **„Was ist das?“** statt „Lohnt sich?“ – die KI erklärt das Produkt kurz: was es ist, wofür, das Besondere, Preis.
 - 🐞 Bei „Lohnt sich?“ erschien unsauberer Code-Text, und Preise aus manchen Shops waren 100-mal zu hoch – behoben.
 - 🐞 **Zitat auf Links:** Antwortest du per Wischen auf einen Link, findet der Sende-Helfer die Nachricht in WhatsApp jetzt über den Titel der Vorschau bzw. die Seite – das Zitat kommt mit.
+- ✍ **Leichtere Schrift in den Sprechblasen** – normale Stärke, neue Nachrichten nur leicht hervorgehoben.
 - ⚡ **KI-Wechsel ohne Warten:** Ist „automatisch wechseln“ an, springt AI Snip bei Limit oder Überlastung sofort zum nächsten Anbieter – auch bei Fragen mit Websuche. Hängt ein Anbieter, wird nach spätestens 45 Sekunden gewechselt.
 
 ## Neu in AI Snip 3.37 – Links als schöne Karten
@@ -34183,7 +34184,7 @@ fun ChatKarte(
                                 // Uhrzeit klein unten rechts – in der letzten Zeile, wenn Platz ist
                                 TextMitZeit(
                                     anzeige, zeitFmt.format(Date(m.ts)),
-                                    fett = if (istNeu) FontWeight.SemiBold else FontWeight.Medium
+                                    fett = if (istNeu) FontWeight.Medium else FontWeight.Normal
                                 )
                             } else if (!zeitAufFoto && !zeitInTon) {
                                 Text(
@@ -34348,7 +34349,7 @@ fun absenderFarbe(name: String): Color {
  * sonst in einer eigenen kleinen Zeile darunter.
  */
 @Composable
-fun TextMitZeit(text: String, zeit: String, fett: FontWeight = FontWeight.Medium) {
+fun TextMitZeit(text: String, zeit: String, fett: FontWeight = FontWeight.Normal) {
     val farbe = LocalContentColor.current.copy(alpha = 0.65f)
     var textLayout: androidx.compose.ui.text.TextLayoutResult? = null
     androidx.compose.ui.layout.Layout(content = {
